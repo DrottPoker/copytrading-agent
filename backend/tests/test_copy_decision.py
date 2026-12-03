@@ -388,3 +388,28 @@ def test_source_loss_limit_scales_with_equity_and_can_be_disabled() -> None:
 
     assert source_loss_limit_usd(equity_usd=Decimal("1000"), settings=enabled) == Decimal("50")
     assert source_loss_limit_usd(equity_usd=Decimal("1000"), settings=disabled) is None
+
+
+def test_an_entry_follows_activation_only_when_traded_and_stored_after_it() -> None:
+    activated_at = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    activation_ms = int(activated_at.timestamp() * 1000)
+
+    def follows(*, traded_ms: int, stored_at: datetime | None) -> bool:
+        return copy_decision.entry_follows_activation(
+            source_timestamp_ms=traded_ms,
+            first_observed_at=stored_at,
+            activated_at=activated_at,
+        )
+
+    after = activated_at + timedelta(seconds=2)
+    assert follows(traded_ms=activation_ms, stored_at=activated_at)
+    assert follows(traded_ms=activation_ms + 1000, stored_at=after)
+    # Traded before the account followed the source, whenever it was stored.
+    assert not follows(traded_ms=activation_ms - 1, stored_at=after)
+    # Stored before the activation: the account never saw it arrive.
+    assert not follows(
+        traded_ms=activation_ms + 1000, stored_at=activated_at - timedelta(seconds=1)
+    )
+    assert not follows(traded_ms=activation_ms + 1000, stored_at=None)
+    # A stored time without a zone is UTC.
+    assert follows(traded_ms=activation_ms, stored_at=after.replace(tzinfo=None))

@@ -1,0 +1,384 @@
+"""A paper account copies a source from its start on, like a live account."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import PaperTradingAccountConfig, Settings
+from app.db.models import (
+    PaperCopyFill,
+    PaperPosition,
+    PaperTradingAccount,
+    WalletFill,
+    WatchedWallet,
+)
+from app.services import paper_trading_service
+from app.services.copy_signal_service import (
+    ExecutionMarketPrices,
+    SourceAccountState,
+    SourceCurrentPosition,
+    SourceFillPart,
+    plan_source_fill,
+)
+from app.services.copy_types import CopySourceAllocation
+from app.services.paper_trading_service import (
+    PaperFillScope,
+    paper_fill_copy_scope,
+    process_paper_copy_fills,
+    set_paper_trading_account_enabled,
+    sync_paper_trading_accounts,
+)
+
+pytestmark = pytest.mark.integration
+
+ACCOUNT = "paper_activation"
+SOURCE = "0x" + "7" * 40
+# The account was started here; the source traded before and after.
+STARTED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+BEFORE = STARTED_AT - timedelta(hours=6)
+AFTER = STARTED_AT + timedelta(minutes=5)
+PRICES = ExecutionMarketPrices(prices={"BTC": Decimal("100")}, sources={"BTC": "test"})
+
+
+def settings(**overrides: object) -> Settings:
+    values: dict = {
+        "_env_file": None,
+        "paper_copy_slippage_bps": Decimal("0"),
+        "paper_copy_latency_ms": 0,
+        "paper_copy_fee_rate": Decimal("0"),
+        "live_trading_limit_slippage_bps": Decimal("20"),
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def account(**overrides: object) -> PaperTradingAccount:
+    values: dict = {
+        "key": ACCOUNT,
+        "label": "Paper activation",
+        "starting_balance_usd": Decimal("1000"),
+        "cash_balance_usd": Decimal("1000"),
+        "equity_usd": Decimal("1000"),
+        "realized_pnl_usd": Decimal("0"),
+        "fee_usd": Decimal("0"),
+        "enabled": True,
+        "copy_started_at": STARTED_AT,
+    }
+    values.update(overrides)
+    return PaperTradingAccount(**values)
+
+
+def position(*, opened_at: datetime, side: str = "long") -> PaperPosition:
+    return PaperPosition(
+        account_key=ACCOUNT,
+        source_wallet=SOURCE,
+        coin="BTC",
+        side=side,
+        size=Decimal("1"),
+        entry_price=Decimal("100"),
+        notional_usd=Decimal("100"),
+        leverage=Decimal("10"),
+        margin_usd=Decimal("10"),
+        margin_mode="isolated",
+        opened_at=opened_at,
+    )
+
+
+def source_fill(
+    fill_id: str,
+    *,
+    at: datetime,
+    direction: str = "Open Long",
+    start_position: str = "0",
+) -> dict[str, Any]:
+    return {
+        "externalFillId": fill_id,
+        "coin": "BTC",
+        "size": "1",
+        "price": "100",
+        "timestampMs": int(at.timestamp() * 1000),
+        "rawJson": {"dir": direction, "startPosition": start_position},
+    }
+
+
+def stored_fill(fill: dict[str, Any]) -> WalletFill:
+    """The source fill as the realtime feed stored it, two seconds after the trade."""
+
+    filled_at = datetime.fromtimestamp(fill["timestampMs"] / 1000, tz=UTC)
+    return WalletFill(
+        wallet_address=SOURCE,
+        external_fill_id=fill["externalFillId"],
+        coin=fill["coin"],
+        side="buy",
+        price=Decimal(fill["price"]),
+        size=Decimal(fill["size"]),
+        timestamp_ms=fill["timestampMs"],
+        received_at=filled_at + timedelta(seconds=2),
+        raw_json=fill["rawJson"],
+    )
+
+
+def parts(fill: dict[str, Any]) -> list[SourceFillPart]:
+    planned = plan_source_fill(fill)
+    assert planned
+    return planned
+
+
+async def seed(session: AsyncSession, *items: object, **account_overrides: object) -> None:
+    session.add_all([WatchedWallet(address=SOURCE, enabled=True), account(**account_overrides)])
+    await session.flush()
+    session.add_all(list(items))
+    await session.commit()
+
+
+async def scope_of(
+    session: AsyncSession,
+    fill: dict[str, Any],
+    *,
+    source_selected_at: datetime | None = None,
+    observed: bool = True,
+) -> PaperFillScope:
+    paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+    assert paper_account is not None
+    filled_at = datetime.fromtimestamp(fill["timestampMs"] / 1000, tz=UTC)
+    return await paper_fill_copy_scope(
+        session,
+        account=paper_account,
+        source_wallet=SOURCE,
+        fill=fill,
+        first_observed_at=filled_at + timedelta(seconds=2) if observed else None,
+        source_selected_at=source_selected_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_fill_from_before_the_account_started_is_none_of_its_business(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    earlier_open = source_fill("earlier-open", at=BEFORE)
+    earlier_close = source_fill(
+        "earlier-close", at=BEFORE, direction="Close Long", start_position="1"
+    )
+    later_open = source_fill("later-open", at=AFTER)
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        before = await scope_of(session, earlier_open)
+        before_close = await scope_of(session, earlier_close)
+        after = await scope_of(session, later_open)
+        # A fill without a stored first observation is judged by its time alone.
+        unobserved_before = await scope_of(session, earlier_open, observed=False)
+        unobserved_after = await scope_of(session, later_open, observed=False)
+
+    assert [before.admits(part) for part in parts(earlier_open)] == [False]
+    assert [before_close.admits(part) for part in parts(earlier_close)] == [False]
+    assert [after.admits(part) for part in parts(later_open)] == [True]
+    assert unobserved_before.follows_activation is False
+    assert unobserved_after.follows_activation is True
+
+
+@pytest.mark.asyncio
+async def test_a_source_selected_later_starts_the_account_on_it_later(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    fill = source_fill("between", at=AFTER)
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        selected_before = await scope_of(session, fill, source_selected_at=BEFORE)
+        selected_after = await scope_of(
+            session, fill, source_selected_at=AFTER + timedelta(minutes=1)
+        )
+
+    assert selected_before.follows_activation is True
+    assert selected_after.follows_activation is False
+
+
+@pytest.mark.asyncio
+async def test_a_copy_the_account_holds_is_followed_through_an_earlier_fill(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    held_since = BEFORE - timedelta(hours=1)
+    close = source_fill("held-close", at=BEFORE, direction="Close Long", start_position="2")
+    add = source_fill("held-add", at=BEFORE, direction="Open Long", start_position="2")
+    flip = source_fill("held-flip", at=BEFORE, direction="Long > Short", start_position="1")
+    flip["size"] = "3"
+    async with integration_sessionmaker() as session:
+        await seed(session, position(opened_at=held_since))
+        close_scope = await scope_of(session, close)
+        add_scope = await scope_of(session, add)
+        flip_scope = await scope_of(session, flip)
+
+    assert close_scope.owned_side == "long"
+    assert [close_scope.admits(part) for part in parts(close)] == [True]
+    assert [add_scope.admits(part) for part in parts(add)] == [True]
+    # The exit of the held side is followed; the new side would open a market.
+    assert {part.action: flip_scope.admits(part) for part in parts(flip)} == {
+        "flip_close": True,
+        "flip_open": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_copy_opened_after_the_fill_does_not_claim_it(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    # The source added to its position before the account started; the account
+    # opened its own copy afterwards.
+    add = source_fill("old-add", at=BEFORE, direction="Open Long", start_position="2")
+    async with integration_sessionmaker() as session:
+        await seed(session, position(opened_at=AFTER))
+        scope = await scope_of(session, add)
+
+    assert scope.owned_side is None
+    assert [scope.admits(part) for part in parts(add)] == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_replay_opens_only_what_the_source_did_after_the_account_started(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    earlier = source_fill("replayed-earlier", at=BEFORE)
+    later = source_fill("replayed-later", at=AFTER)
+    earlier["coin"] = "ETH"
+    allocation = CopySourceAllocation(
+        source_wallet=SOURCE,
+        source_label="Source",
+        rank=1,
+        pool_rank=1,
+        score=Decimal("90"),
+        allocation_pct=Decimal("0.2"),
+        active=True,
+        has_realtime_slot=True,
+        status_reason="copy_candidate",
+    )
+    source_state = SourceAccountState(
+        dex="",
+        perp_equity=Decimal("10000"),
+        leverage_by_coin={"BTC": Decimal("10"), "ETH": Decimal("10")},
+        positions_by_coin={
+            "BTC": SourceCurrentPosition(coin="BTC", side="long", size=Decimal("1")),
+            "ETH": SourceCurrentPosition(coin="ETH", side="long", size=Decimal("1")),
+        },
+        margin_mode_by_coin={"BTC": "isolated", "ETH": "isolated"},
+    )
+
+    async def allocations(*_: object, **__: object) -> dict[str, CopySourceAllocation]:
+        return {SOURCE: allocation}
+
+    async def source_states(**_: object) -> dict[str, SourceAccountState]:
+        return {"": source_state}
+
+    async def market_prices(**_: object) -> ExecutionMarketPrices:
+        return ExecutionMarketPrices(
+            prices={"BTC": Decimal("100"), "ETH": Decimal("100")},
+            sources={"BTC": "test", "ETH": "test"},
+        )
+
+    async def order_books(*_: object, **__: object) -> dict[str, object]:
+        return {}
+
+    class NoFees:
+        async def terms_for(self, *_: object) -> dict[str, object]:
+            return {}
+
+    monkeypatch.setattr(paper_trading_service, "copy_allocations", allocations)
+    monkeypatch.setattr(paper_trading_service, "load_source_account_states", source_states)
+    monkeypatch.setattr(paper_trading_service, "load_execution_market_prices", market_prices)
+    monkeypatch.setattr(paper_trading_service, "load_paper_order_books", order_books)
+
+    async with integration_sessionmaker() as session:
+        # Both fills were stored on time back then, so the entry age rule lets a
+        # replay of either through.
+        await seed(session, stored_fill(earlier), stored_fill(later))
+        result = await process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=[earlier, later],
+            settings=settings(),
+            client=object(),  # type: ignore[arg-type]
+            fee_schedule=NoFees(),  # type: ignore[arg-type]
+        )
+        await session.commit()
+        positions = list((await session.scalars(select(PaperPosition))).all())
+        records = list((await session.scalars(select(PaperCopyFill))).all())
+
+    assert result.processed_fills == 1
+    assert result.skipped_fills == 1
+    assert [(row.coin, row.opened_at) for row in positions] == [("BTC", AFTER)]
+    # The earlier fill leaves no record on the account, not even a skip.
+    assert [row.source_fill_id for row in records] == ["replayed-later"]
+
+
+@pytest.mark.asyncio
+async def test_starting_a_paper_account_moves_its_copy_start(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    config = settings()
+    restart = STARTED_AT + timedelta(days=2)
+
+    async def switch(enabled: bool, now: datetime) -> datetime:
+        async with integration_sessionmaker() as session:
+            updated = await set_paper_trading_account_enabled(
+                session,
+                account_key=ACCOUNT,
+                enabled=enabled,
+                settings=config,
+                now=now,
+            )
+            await session.commit()
+            return updated.copy_started_at
+
+    async with integration_sessionmaker() as session:
+        await seed(session)
+
+    # Starting a running account again is no new start, and neither is a stop.
+    assert await switch(True, STARTED_AT + timedelta(days=1)) == STARTED_AT
+    assert await switch(False, STARTED_AT + timedelta(days=1)) == STARTED_AT
+    assert await switch(True, restart) == restart
+
+    async with integration_sessionmaker() as session:
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+        # A tripped loss limit leaves the account exit only until it is started again.
+        paper_account.exit_only_at = restart + timedelta(hours=1)
+        paper_account.exit_only_reason = "daily_loss_limit"
+        await session.commit()
+    lifted = restart + timedelta(hours=2)
+    assert await switch(True, lifted) == lifted
+
+
+@pytest.mark.asyncio
+async def test_a_new_account_and_a_configured_start_get_a_copy_start(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    def configured(*, enabled: bool) -> Settings:
+        return settings(
+            paper_copy_accounts=[
+                PaperTradingAccountConfig(
+                    key="paper_configured",
+                    label="Configured",
+                    starting_balance_usd=Decimal("1000"),
+                    enabled=enabled,
+                )
+            ]
+        )
+
+    async def copy_start(config: Settings) -> datetime:
+        async with integration_sessionmaker() as session:
+            await sync_paper_trading_accounts(session, settings=config)
+            await session.commit()
+            created = await session.get(PaperTradingAccount, "paper_configured")
+            assert created is not None
+            return created.copy_started_at
+
+    created_at = await copy_start(configured(enabled=False))
+    unchanged = await copy_start(configured(enabled=False))
+    started_at = await copy_start(configured(enabled=True))
+
+    assert created_at is not None
+    assert unchanged == created_at
+    assert started_at > created_at

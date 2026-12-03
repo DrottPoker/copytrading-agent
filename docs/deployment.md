@@ -613,7 +613,9 @@ dashboard's exposure history starts at the update, the cost coverage of
 each wallet score (`d5f7a9c1e3b4`), which the next scoring run fills, and
 the paper experiment columns (`e6a8c0d2f4b5`): the experiment rules of a
 paper account, empty for every existing account, which stays on the live
-rules, and the late-join and time limit markers of paper positions. The
+rules, and the late-join and time limit markers of paper positions, and the
+copy start of a paper account (`f1c3e5a7b9d2`), which an existing account
+gets from its last balance reset or its creation. The
 equity scoring migration marks every materialized source trade set for one
 rebuild, so the first scoring run after it takes longer than usual. The paper
 and cache migrations only add columns and small tables; existing paper
