@@ -1633,6 +1633,20 @@ and `paper_risk_service.py` applies them to stored paper state.
   The same snapshots draw the dashboard's equity curve and drawdown. A reset
   deletes them and stores `paper_trading_accounts.balance_reset_at`, from
   which paper statistics, source PnL, and closed trades are counted.
+  `paper_trading_accounts.copy_started_at` is when the account was last
+  started: set at creation, on every start of a stopped or exit-only account,
+  and when a changed configuration enables it. `process_paper_copy_fills`
+  asks `paper_fill_copy_scope` for every account and fill. An entry needs the
+  source to have traded, and the fill to have been first stored, at or after
+  the later of that start and the source's
+  `watched_wallets.copy_eligibility_started_at`, by the same
+  `entry_follows_activation` rule live applies to its lane. A fill from
+  before is skipped without a `paper_copy_fills` row, unless the account
+  held a copy of that source and coin when the source traded: then exits and
+  same-side adds are applied and only a new market or the new side of a flip
+  is left out. A stopped account without positions is not loaded for a
+  source's fills, so this start is what keeps recovery from entering what
+  the source did while the account was stopped.
   A breach of the 24 hour, 7 day, or drawdown limit sets
   `exit_only_at` and `exit_only_reason` on the account and writes an audit log
   row. An exit-only paper account still reduces and closes positions but takes

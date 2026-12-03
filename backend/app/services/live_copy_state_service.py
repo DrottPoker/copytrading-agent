@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         SourceFillPart,
     )
 
+from app.services.copy_decision import entry_follows_activation
 from app.services.source_fill_ordering import (
     SOURCE_CLOSE_DIRECTIONS,
     source_fill_order_components,
@@ -744,14 +745,12 @@ def is_live_copy_fill_post_baseline(
     """
 
     del origin, observed_at
-    if first_observed_at is None:
-        return False
-    activated_at = ensure_utc(source_state.activated_at)
-    if ensure_utc(first_observed_at) < activated_at:
-        return False
-    source_timestamp_ms = live_copy_fill_timestamp_ms(fill)
-    activation_timestamp_ms = int(activated_at.timestamp() * 1000)
-    return source_timestamp_ms >= activation_timestamp_ms
+    # The rule paper applies as well, from its own account start and source selection.
+    return entry_follows_activation(
+        source_timestamp_ms=live_copy_fill_timestamp_ms(fill),
+        first_observed_at=first_observed_at,
+        activated_at=source_state.activated_at,
+    )
 
 
 async def live_copy_entry_follows_owned_position_lifecycle(

@@ -6,6 +6,35 @@ used to live in the README.
 
 ## 2026-12-03
 
+### A paper account starts flat, like a live one
+
+A new paper account opened twelve positions in its first minute, dated up to
+eight days back, and listed closed trades from before it existed.
+
+- **The cause.** Recovery replays the stored fills of a source for every
+  paper account, and the entry age rule judges a fill by when it was first
+  stored. An account without a record of a fill therefore copied it as an
+  entry, at today's price and with the source's old time: a new account, and
+  equally an account started again after a stop, because a stopped account
+  without positions is not loaded for a source's fills. The price drift rule
+  let through only the markets that had since moved against the source, and
+  round trips the source had already finished cost their fees.
+- **The rule live already had.** A live account copies a source's entries
+  only from when its lane was activated: the later of the account's Start and
+  the source's selection. That rule now lives in `copy_decision.py` as
+  `entry_follows_activation` and both engines call it. Paper takes the moment
+  from the new `paper_trading_accounts.copy_started_at`, set at creation and
+  on every start, and from `watched_wallets.copy_eligibility_started_at`.
+  Earlier fills leave no decision and no record on the account. A copy the
+  account held when the source traded is still followed through such a fill:
+  exits and same-side adds apply, the new side of a flip does not.
+- **Existing accounts.** The migration sets the start of an existing account
+  to its last balance reset, or its creation, so nothing it already holds
+  changes. Positions an account opened through the fault stay until they
+  close; a balance reset gives such an account a clean measurement.
+- **Copy engine version `2026-12-03.5`.** Paper accounts enter less than
+  before, so results from here on form a new policy segment.
+
 ### A performance chart that explains its curve
 
 The PnL view of a paper account showed one line, so a dip could be an open

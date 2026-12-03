@@ -171,6 +171,10 @@ An entry is skipped when:
 - it was first observed more than 20 seconds after the source traded
   (`trading_copy_max_entry_age_seconds`), so restarts and recoveries never open
   stale positions;
+- the source traded before the account began copying it, which is the later
+  of the account's last start and the source's selection. A new account, and
+  one started again after a stop, therefore begin flat instead of entering
+  what its sources already hold at today's price;
 - the price has moved more than 30 bps against us since the source's fill
   (`trading_copy_max_price_drift_bps`);
 - the fill adds to a source position that we never copied, for example one
@@ -298,7 +302,8 @@ A strategy that only works on paper because paper ignores one of these is not
 a strategy we want live.
 
 Both engines also judge an entry's age from the same first observation of
-the source fill, close a copy whose source went flat only after the same
+the source fill, copy a source's entries only from when the account began
+copying it, close a copy whose source went flat only after the same
 60 second grace period, and give the realtime slots in the same order.
 
 One difference is deliberate. Reserving a coin for one source can block every

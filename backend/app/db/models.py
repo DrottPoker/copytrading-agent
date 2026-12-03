@@ -1658,6 +1658,13 @@ class PaperTradingAccount(Base, TimestampMixin, UpdatedAtMixin):
     loss_limits_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A reset keeps the fills, so account statistics count only fills after it.
     balance_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the account was last started. It copies entries from here on only,
+    # like a live account from its Start.
+    copy_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
     config_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # The app version and copy policy the trading worker decides with, and when
     # the account moved onto that policy.

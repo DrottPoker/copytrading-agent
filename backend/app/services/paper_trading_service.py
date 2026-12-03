@@ -53,6 +53,7 @@ from app.services.copy_decision import (
     decide_close,
     decide_entry,
     entry_admission_reason,
+    entry_follows_activation,
     entry_precheck,
     source_flat_close_due,
 )
@@ -79,6 +80,7 @@ from app.services.copy_signal_service import (
     decimal_or_zero,
     dex_from_coin,
     fill_datetime,
+    is_preexisting_source_add,
     leverage_for_fill,
     load_execution_market_prices,
     load_mark_prices,
@@ -1823,6 +1825,11 @@ async def process_paper_copy_fills(
     )
     if not accounts:
         return CopyBatchResult(skipped_fills=len(fills))
+    source_selected_at = await session.scalar(
+        select(WatchedWallet.copy_eligibility_started_at).where(
+            WatchedWallet.address == normalized_source_wallet
+        )
+    )
 
     processed = 0
     skipped = 0
@@ -1854,8 +1861,22 @@ async def process_paper_copy_fills(
             source_leverages = source_account_state.leverage_by_coin
             source_state_skip_reason = source_account_state.skip_reason
 
+        fill_first_observed_at = first_observed_at.get(str(fill.get("externalFillId") or ""))
         for account in accounts:
+            scope = await paper_fill_copy_scope(
+                session,
+                account=account,
+                source_wallet=normalized_source_wallet,
+                fill=fill,
+                first_observed_at=fill_first_observed_at,
+                source_selected_at=source_selected_at,
+            )
             for part in parts:
+                if not scope.admits(part):
+                    # From before the account copied this source: no decision
+                    # and no record, as live leaves such fills out of its scope.
+                    skipped += 1
+                    continue
                 if not account.enabled and part_requires_source_equity(part):
                     fill_result = await record_skip(
                         session,
@@ -1895,7 +1916,7 @@ async def process_paper_copy_fills(
                     source_leverages=source_leverages,
                     market_prices=market_prices,
                     settings=resolved_settings,
-                    first_observed_at=first_observed_at.get(str(fill.get("externalFillId") or "")),
+                    first_observed_at=fill_first_observed_at,
                     order_book=order_books.get(str(fill.get("coin") or "")),
                     mark_prices=risk_mark_prices,
                     fee_terms=fee_terms,
@@ -1952,6 +1973,92 @@ async def load_paper_first_observations(
             }
         )
     return first_observed_at
+
+
+@dataclass(frozen=True)
+class PaperFillScope:
+    """What one account copies of a source fill, by when it began copying the source."""
+
+    follows_activation: bool
+    # Side of the copy the account already held when the source traded.
+    owned_side: str | None = None
+
+    def admits(self, part: SourceFillPart) -> bool:
+        if self.follows_activation:
+            return True
+        if self.owned_side is None:
+            return False
+        if not part_requires_source_equity(part):
+            # The exits of a copy the account holds are followed whenever they happened.
+            return True
+        # So is an add to it. Opening a market, or the new side of a flip, is not.
+        return (
+            part.action in {"open", "add"}
+            and part.side == self.owned_side
+            and is_preexisting_source_add(part.start_position, side=part.side)
+        )
+
+
+def paper_copy_activation(
+    account: PaperTradingAccount,
+    *,
+    source_selected_at: datetime | None,
+) -> datetime | None:
+    """When the account began copying the source, by live's rule.
+
+    The later of the account's last start and the source's selection as an
+    active copy source. None when neither is known, as for an account that was
+    never stored.
+    """
+
+    moments = [
+        moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+        for moment in (account.copy_started_at, source_selected_at)
+        if moment is not None
+    ]
+    return max(moments, default=None)
+
+
+async def paper_fill_copy_scope(
+    session: AsyncSession,
+    *,
+    account: PaperTradingAccount,
+    source_wallet: str,
+    fill: dict[str, Any],
+    first_observed_at: datetime | None,
+    source_selected_at: datetime | None,
+) -> PaperFillScope:
+    """Decide whether a source fill is the account's business at all.
+
+    Recovery replays the stored fills of a source for every account. An account
+    that was created, started, or given the source after a fill must not copy
+    that fill as an entry, however promptly the fill was stored back then.
+    """
+
+    activated_at = paper_copy_activation(account, source_selected_at=source_selected_at)
+    if activated_at is None:
+        return PaperFillScope(follows_activation=True)
+    filled_at = fill_datetime(fill)
+    if first_observed_at is None:
+        # The admission rule reports a fill whose first observation is missing.
+        follows_activation = filled_at >= activated_at
+    else:
+        follows_activation = entry_follows_activation(
+            source_timestamp_ms=timestamp_ms(filled_at),
+            first_observed_at=first_observed_at,
+            activated_at=activated_at,
+        )
+    if follows_activation:
+        return PaperFillScope(follows_activation=True)
+    owned_side = await session.scalar(
+        select(PaperPosition.side).where(
+            PaperPosition.account_key == account.key,
+            PaperPosition.source_wallet == source_wallet,
+            PaperPosition.coin == str(fill.get("coin") or ""),
+            PaperPosition.opened_at <= filled_at,
+        )
+    )
+    return PaperFillScope(follows_activation=False, owned_side=owned_side)
 
 
 async def process_paper_copy_recovery(
@@ -2895,15 +3002,16 @@ async def sync_paper_trading_accounts(
             enabled=account_enabled,
             config_payload=config_payload,
         )
+        update_values: dict[str, Any] = {
+            "label": stmt.excluded.label,
+            "enabled": stmt.excluded.enabled,
+            "config_payload": stmt.excluded.config_payload,
+        }
+        if existing_account is not None and account_enabled and not existing_account.enabled:
+            # A changed configuration starts the account, so it copies entries from now on.
+            update_values["copy_started_at"] = func.now()
         await session.execute(
-            stmt.on_conflict_do_update(
-                index_elements=["key"],
-                set_={
-                    "label": stmt.excluded.label,
-                    "enabled": stmt.excluded.enabled,
-                    "config_payload": stmt.excluded.config_payload,
-                },
-            )
+            stmt.on_conflict_do_update(index_elements=["key"], set_=update_values)
         )
 
     result = await session.execute(
@@ -3177,6 +3285,11 @@ async def set_paper_trading_account_enabled(
     if account is None:
         raise PaperAccountControlNotFoundError("Paper account was not found.")
 
+    resolved_now = now or datetime.now(UTC)
+    if enabled and (not account.enabled or account.exit_only_at is not None):
+        # A start is a fresh baseline, as for live: what the sources did while
+        # the account was stopped is never entered afterwards.
+        account.copy_started_at = resolved_now
     account.enabled = enabled
     if enabled:
         # Starting the account again lifts a tripped loss limit, as for live accounts.
@@ -3185,7 +3298,7 @@ async def set_paper_trading_account_enabled(
             session,
             account=account,
             settings=settings,
-            now=now or datetime.now(UTC),
+            now=resolved_now,
         )
     await sync_paper_trading_account_mirrors(
         session,

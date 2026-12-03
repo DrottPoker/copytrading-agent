@@ -131,6 +131,34 @@ def entry_admission_reason(
     return None
 
 
+def entry_follows_activation(
+    *,
+    source_timestamp_ms: int,
+    first_observed_at: datetime | None,
+    activated_at: datetime,
+) -> bool:
+    """Whether an entry fill falls in the time an account copies its source.
+
+    ``activated_at`` is when the account began copying the source: the later of
+    the account's start and the source's selection. The source must have traded
+    at or after it, and the fill must have been first stored at or after it. A
+    replay of stored fills therefore never opens what a source did before the
+    account followed it, however promptly those fills were stored back then.
+    """
+
+    if first_observed_at is None:
+        return False
+    activation = activated_at.replace(tzinfo=UTC) if activated_at.tzinfo is None else activated_at
+    observed_at = (
+        first_observed_at.replace(tzinfo=UTC)
+        if first_observed_at.tzinfo is None
+        else first_observed_at
+    )
+    if observed_at < activation:
+        return False
+    return source_timestamp_ms >= int(activation.timestamp() * 1000)
+
+
 def entry_precheck(
     *,
     part: SourceFillPart,

@@ -1135,6 +1135,20 @@ What it does:
   Older close and reduce fills can still be processed to catch up existing
   exposure. Live copy stores stale entries as terminal per-fill dispositions
   with separate source, observation, and decision timestamps.
+- Copies a source's entries only from when the account began copying it: the
+  later of the account's last start and the source's selection as an active
+  copy source. The source must have traded, and the fill must have been first
+  stored, at or after that moment, by the shared `entry_follows_activation`
+  rule. A live account takes the moment from its lane
+  (`LiveCopySourceState.activated_at`), a paper account from
+  `paper_trading_accounts.copy_started_at`, set when the account is created
+  and on every start, and `watched_wallets.copy_eligibility_started_at`. So a
+  new account, or one started again after a stop, begins flat: recovery
+  replays the stored fills of a source for every account, and without this
+  rule a fill stored on time days ago would open at today's price. Earlier
+  fills leave no decision and no record on the account. A copy the account
+  held when the source traded is still followed through such a fill: its
+  exits and same-side adds are copied, the new side of a flip is not.
 - Queues each live source fill once in the durable `live_copy_work` table.
   Realtime ingestion and all recovery origins use the same unique work item,
   so periodic recovery cannot independently race realtime execution for a fresh
