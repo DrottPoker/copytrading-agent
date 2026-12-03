@@ -6,6 +6,35 @@ used to live in the README.
 
 ## 2026-12-03
 
+### A score cap for edges too thin to copy
+
+Every copied trade pays a taker fee and slippage on the way in and out, so a
+wallet whose trades earn little more than that leaves its copies nothing. In
+three weeks of paper trading, the copied sources' BTC trades earned less per
+dollar than the fee of a copied round trip alone, and the score could not see
+it.
+
+- **Cost coverage.** Scoring divides each wallet's gross realized PnL, before
+  its own fees, by what copying the same trades costs: the taker fee paper and
+  live pay on each market, HIP-3 fee terms included, plus 5 bps of slippage
+  per fill (`copyability.cost_coverage_cap.slippage_bps`). It uses gross PnL
+  because a copy pays its own fees, so the wallet's fees would otherwise count
+  twice. PnL and cost scale alike with the traded notional, so the ratio
+  describes the wallet's trading at any copy size, not the copy's results.
+- **The cap.** Below 1.5x (`copyability.cost_coverage_cap.min_ratio`) the
+  final score is capped proportionally from 45 down to 0, below the copy floor
+  of 50, as the small-copy cap does. A wallet that loses money before costs
+  is capped at 0.
+- **Where it shows.** The wallet page lists Edge over copy cost among the risk
+  signals and names every active copy cap, including the small-copy cap,
+  which it did not show before. The score dialog has a Copy cap summary and
+  lists the coverage as an input. `wallet_scores.cost_coverage_ratio`
+  (migration `d5f7a9c1e3b4`) and the daily snapshots store it, and the score
+  backtest applies the same cap to recomputed scores.
+- The wallet ranking is not part of the copy policy, so the copy engine
+  version stays `2026-12-03.2`. Paper and live rank sources from the same
+  scores, so the parity registry lists no new difference.
+
 ### How far the account leans, and caps on it
 
 The paper account's results move with the market, but the trading page showed

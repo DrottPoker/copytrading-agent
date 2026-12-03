@@ -36,6 +36,7 @@ export type WalletScore = {
   equityReturnPct?: string | null;
   copySizeRatio?: string | null;
   underwaterAddRatio?: string | null;
+  costCoverageRatio?: string | null;
   currentDrawdownPct: string | null;
   openPositionStressPct: string | null;
   currentDrawdownStatus: string;
@@ -56,11 +57,11 @@ export type WalletScoreDetailItem = {
   key: string;
   label: string;
   value: string | null;
-  valueKind: "currency" | "days" | "integer" | "number" | "penalty" | "percent" | string;
+  valueKind: "currency" | "days" | "integer" | "multiple" | "number" | "penalty" | "percent" | string;
   score: string | null;
   weight: string | null;
   contribution: string | null;
-  effect: "add" | "subtract" | string;
+  effect: "add" | "cap" | "reference" | "subtract" | string;
   detail: string;
 };
 
@@ -100,6 +101,8 @@ export type WalletScoreDetail = {
   copySizeRatio?: string | null;
   underwaterAddRatio?: string | null;
   smallCopyScoreCap?: string | null;
+  costCoverageRatio?: string | null;
+  costCoverageScoreCap?: string | null;
   sampleCredibility?: string;
   currentDrawdownPct: string | null;
   openPositionStressPct: string | null;

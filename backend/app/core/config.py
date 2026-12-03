@@ -310,6 +310,15 @@ SCORING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ),
     ("copyability", "small_copy_cap", "min_ratio"): "scoring_copyability_small_copy_min_ratio",
     ("copyability", "small_copy_cap", "max_score"): "scoring_copyability_small_copy_max_score",
+    ("copyability", "cost_coverage_cap", "min_ratio"): (
+        "scoring_copyability_cost_coverage_min_ratio"
+    ),
+    ("copyability", "cost_coverage_cap", "max_score"): (
+        "scoring_copyability_cost_coverage_max_score"
+    ),
+    ("copyability", "cost_coverage_cap", "slippage_bps"): (
+        "scoring_copyability_cost_coverage_slippage_bps"
+    ),
     ("copyability", "execution_simplicity", "full_score_fills_per_trade_at_or_below"): (
         "scoring_copyability_execution_full_score_fills_per_trade_at_or_below"
     ),
@@ -915,6 +924,24 @@ class Settings(BaseSettings):
         default=Decimal("45"),
         ge=0,
         le=100,
+    )
+    # Gross realized PnL over the modeled cost of copying the same trades; below
+    # the minimum the final score is capped proportionally from max_score to 0.
+    scoring_copyability_cost_coverage_min_ratio: Decimal = Field(
+        default=Decimal("1.5"),
+        ge=0,
+        le=100,
+    )
+    scoring_copyability_cost_coverage_max_score: Decimal = Field(
+        default=Decimal("45"),
+        ge=0,
+        le=100,
+    )
+    # Adverse price per copied fill on top of the taker fee, against the source's price.
+    scoring_copyability_cost_coverage_slippage_bps: Decimal = Field(
+        default=Decimal("5"),
+        ge=0,
+        le=1000,
     )
     scoring_copyability_execution_full_score_fills_per_trade_at_or_below: Decimal = Field(
         default=Decimal("4"),

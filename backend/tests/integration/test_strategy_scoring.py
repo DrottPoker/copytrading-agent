@@ -565,9 +565,12 @@ async def test_scoring_run_persists_scores_snapshots_and_new_columns(
     assert score.realized_drawdown_pct is not None
     assert score.max_drawdown_pct is None
     assert score.underwater_add_ratio == Decimal("0")
+    # 250 USD gross on 50,250 USD traded against a 0.095% copy cost per traded dollar.
+    assert score.cost_coverage_ratio == Decimal("5.2370")
     assert [snapshot.wallet_address for snapshot in snapshots] == [WALLET]
     assert snapshots[0].score_payload["tradeCount"] == 25
     assert snapshots[0].score_payload["equityStatus"] == "missing"
+    assert snapshots[0].score_payload["costCoverageRatio"] == "5.2370"
 
 
 def ranked_wallet(rank: int) -> str:

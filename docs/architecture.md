@@ -985,6 +985,23 @@ those trades up to the minimum would overweight them heavily. Very large
 wallets whose trades map to cents at our size therefore cannot rank into the
 copy set.
 
+Cost coverage caps wallets whose edge is too thin to copy. Reconstruction
+records the realized entry and close notional per coin
+(`WalletScoreMetrics.traded_notional_by_coin`), the same trading that produced
+the realized PnL. After reconstruction, scoring reads the fee terms of the
+HIP-3 markets among those coins through the shared `MARKET_FEE_SCHEDULE` and
+prices every traded dollar at the taker fee paper charges on that market
+(`paper_fee_usd`) plus `copyability.cost_coverage_cap.slippage_bps`. Cost
+coverage is the gross realized PnL, before the wallet's own fees, divided by
+that cost; the copy pays its own fees, so the wallet's fees would otherwise
+count twice. Below `copyability.cost_coverage_cap.min_ratio` (1.5x) the final
+score is capped proportionally from `copyability.cost_coverage_cap.max_score`
+(45) down to 0. The cap is not a weighted copyability input, so it leaves the
+copyability component unchanged, and the detail modal lists it as an input
+with the `cap` effect. Changing it changes which wallets rank into the copy set, for
+paper and live alike, so it is not a parity gap, and the wallet ranking is not
+part of the copy policy fingerprint (see `copy_policy.py`).
+
 Sample size is handled by a minimum of 20 closed trades (sample cap and
 low-sample penalty below it) and by shrinkage: profitability, consistency, and
 risk scores are pulled toward the neutral score 50 in proportion to missing
@@ -994,7 +1011,7 @@ live state are configurable.
 
 Every scoring run upserts one `wallet_score_snapshots` row per wallet and day
 with the score, component scores, trade count, equity inputs, account value,
-and copy-size ratio. These snapshots are the point-in-time record a score
+copy-size ratio, and cost coverage. These snapshots are the point-in-time record a score
 backtest needs.
 Ignored fills are kept as diagnostic reconstruction metadata and do not reduce
 wallet score.
@@ -1010,8 +1027,9 @@ closed trades.
 Wallet detail pages use `GET /scores/{address}/detail` for the Detailed scoring
 modal. The endpoint recalculates the current wallet score from the same
 materialized trade metrics, then returns gross score, penalty, final score
-before caps, live risk score cap, sample cap, small-copy cap, sample
-credibility, equity inputs, component weights, weighted scores, and input-level
+before caps, live risk score cap, sample cap, small-copy cap, cost coverage
+and its cap, sample credibility, equity inputs, component weights, weighted
+scores, and input-level
 explanations for each scoring part. Profitability, risk, and copyability scores
 are computed from the same detail items the modal shows, so the explanation
 cannot drift from the score. The modal is explanatory only and does not write
@@ -1025,7 +1043,9 @@ available at that time only: the stored daily snapshot when one exists,
 otherwise a recompute from reconstructed trades that closed inside the scoring
 window before the cutoff, using equity inputs from the latest snapshot within a
 week. Historical live equity is unknown, so recomputed copy sizes use
-`copyability.reference_equity_usd`. The outcome is each wallet's realized net
+`copyability.reference_equity_usd`, and historical fee terms are unknown, so
+the cost coverage cap prices recomputed trades with today's market fee terms,
+read once per run. The outcome is each wallet's realized net
 PnL over the horizon divided by its equity at the cutoff. The report compares
 the mean outcome of the top-ranked wallets with all evaluable wallets, gives the
 percentile of the top selection among seeded random selections of the same

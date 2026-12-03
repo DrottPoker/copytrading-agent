@@ -6,7 +6,7 @@ import { Dialog } from "@/components/ui/client";
 import { buttonClass, Meter, scoreTone } from "@/components/ui/primitives";
 import { toneText, type Tone } from "@/components/ui/tone";
 import { cx } from "@/lib/cx";
-import { decimal, formatInteger, formatNumber, formatPercent, formatScore, formatUsd } from "@/lib/format";
+import { decimal, formatInteger, formatMultiple, formatNumber, formatPercent, formatScore, formatUsd } from "@/lib/format";
 import type { WalletScore, WalletScoreDetail, WalletScoreDetailItem } from "@/types/wallet";
 
 /** Every scoring input, its value, its weight, and how much it adds to the final score. */
@@ -19,6 +19,7 @@ export function ScoreDetailsDialog({
 }) {
   const [open, setOpen] = useState(false);
   const components = scoreDetail?.componentDetails ?? [];
+  const copyCap = lowestCopyCap(scoreDetail);
   return (
     <>
       <button
@@ -37,7 +38,7 @@ export function ScoreDetailsDialog({
         description={<span className="font-mono">{score.walletAddress}</span>}
       >
         <div className="overflow-hidden rounded-md border border-line">
-          <dl className="-mb-px -mr-px grid grid-cols-2 sm:grid-cols-5">
+          <dl className="-mb-px -mr-px grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
             <Summary label="Final score" tone={scoreTone(score.score)} value={formatScore(score.score)} detail="Stored rank score" />
             <Summary
               label="Weighted components"
@@ -62,6 +63,12 @@ export function ScoreDetailsDialog({
               tone={scoreDetail?.sampleCap ? "warning" : "neutral"}
               value={scoreDetail?.sampleCap ? formatScore(scoreDetail.sampleCap) : "None"}
               detail={`Applied below ${formatInteger(scoreDetail?.minTrades)} closed trades`}
+            />
+            <Summary
+              label="Copy cap"
+              tone={copyCap ? "warning" : "neutral"}
+              value={copyCap ? formatScore(copyCap.value) : "None"}
+              detail={copyCap?.reason ?? "Applied to trades too small or too thin to copy"}
             />
           </dl>
         </div>
@@ -153,6 +160,15 @@ function Summary({
   );
 }
 
+/** The lower of the two copyability caps, with what triggers it. */
+function lowestCopyCap(scoreDetail: WalletScoreDetail | null) {
+  const caps = [
+    { reason: "Most trades fall below our minimum order", value: scoreDetail?.smallCopyScoreCap },
+    { reason: "Realized edge too thin for copy costs", value: scoreDetail?.costCoverageScoreCap },
+  ].filter((cap): cap is { reason: string; value: string } => cap.value != null);
+  return caps.sort((left, right) => decimal(left.value) - decimal(right.value))[0] ?? null;
+}
+
 function formatDetailValue(item: WalletScoreDetailItem) {
   if (item.value === null) {
     return "-";
@@ -164,6 +180,8 @@ function formatDetailValue(item: WalletScoreDetailItem) {
       return `${formatNumber(item.value, 1)} days`;
     case "integer":
       return formatInteger(item.value);
+    case "multiple":
+      return formatMultiple(item.value);
     case "percent":
       return formatPercent(item.value);
     case "penalty":

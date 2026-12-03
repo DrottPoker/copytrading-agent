@@ -289,6 +289,9 @@ def test_strategy_scoring_config_is_loaded_from_files(monkeypatch: pytest.Monkey
     assert settings.scoring_risk_underwater_add_penalty_max == Decimal("35")
     assert settings.scoring_copyability_reference_equity_usd == Decimal("1000")
     assert settings.scoring_copyability_small_copy_min_ratio == Decimal("0.5")
+    assert settings.scoring_copyability_cost_coverage_min_ratio == Decimal("1.5")
+    assert settings.scoring_copyability_cost_coverage_max_score == Decimal("45")
+    assert settings.scoring_copyability_cost_coverage_slippage_bps == Decimal("5")
     assert settings.scoring_shrinkage_full_credibility_trades == 40
     assert settings.discovery_quality_min_closed_trades == 20
     assert settings.discovery_quality_max_drawdown_pct == Decimal("0.4")

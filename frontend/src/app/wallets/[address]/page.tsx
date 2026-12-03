@@ -211,6 +211,12 @@ function ScorePanel({
     scoreDetail?.liveRiskScoreCap
       ? `Capped at ${formatScore(scoreDetail.liveRiskScoreCap)} while the wallet is in a deep drawdown.`
       : null,
+    scoreDetail?.smallCopyScoreCap
+      ? `Capped at ${formatScore(scoreDetail.smallCopyScoreCap)}: most closed trades fall below our minimum order at our copy size.`
+      : null,
+    scoreDetail?.costCoverageScoreCap
+      ? `Capped at ${formatScore(scoreDetail.costCoverageScoreCap)}: the realized edge covers the cost of copying it only ${formatMultiple(scoreDetail.costCoverageRatio)}.`
+      : null,
   ].filter(Boolean);
 
   return (
@@ -294,6 +300,12 @@ function ScorePanel({
               hint: "Share of closed trades that still reach the $10 minimum order at our copy size",
               label: "Trades copyable at our size",
               value: formatPercent(scoreDetail?.copySizeRatio ?? score.copySizeRatio),
+            },
+            {
+              hint: "Gross realized PnL divided by the taker fees and slippage of copying the same trades",
+              label: "Edge over copy cost",
+              tone: scoreDetail?.costCoverageScoreCap ? "negative" : "neutral",
+              value: formatMultiple(scoreDetail?.costCoverageRatio ?? score.costCoverageRatio),
             },
             {
               hint: "Share of adds made while the position was losing",
