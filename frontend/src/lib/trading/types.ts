@@ -14,6 +14,8 @@ export type AccountState = "trading" | "stopped" | "exit_only" | "entries_paused
 export type AccountSummary = {
   accountType: AccountType;
   equityUsd: number;
+  /** A paper experiment changes copy rules on purpose, so its results never stand for live. */
+  experiment: boolean;
   feeUsd: number;
   fundingUsd: number;
   grossRealizedPnlUsd: number;
@@ -42,6 +44,8 @@ export type PositionRow = {
   coin: string;
   entryExecutionDelayMs: number | null;
   entryPrice: string | number | null;
+  /** What a paper experiment rule does to this position, such as when its time limit closes it. */
+  experimentDetail: string | null;
   fundingUsd: number | null;
   id: string;
   isExchange: boolean;

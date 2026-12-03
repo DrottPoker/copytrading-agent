@@ -16,6 +16,7 @@ from app.services.copy_policy import (
     copy_policy_fingerprint,
     record_copy_policy,
 )
+from app.services.paper_experiments import PaperExperimentRules
 from app.services.paper_performance_service import load_paper_policy_segments
 from app.services.paper_trading_service import get_paper_account_performance
 
@@ -133,6 +134,62 @@ async def test_recording_the_policy_moves_accounts_only_when_the_policy_changes(
     assert copy_policy_changes(policies[first.fingerprint], policies[changed.fingerprint]) == [
         "trading_copy_max_entry_age_seconds"
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_experiment_account_runs_a_policy_of_its_own(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    rules = PaperExperimentRules(join_preexisting_on_add=True)
+    experiment_key = "experiment_policy"
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                paper_account(),
+                paper_account(
+                    key=experiment_key,
+                    label="Experiment policy",
+                    experiment_rules=rules.payload(),
+                ),
+            ]
+        )
+        await session.commit()
+
+    async def experiment_account() -> PaperTradingAccount:
+        async with integration_sessionmaker() as session:
+            account = await session.get(PaperTradingAccount, experiment_key)
+        assert account is not None
+        return account
+
+    first_config = settings(app_version="v1")
+    first, account = await record(integration_sessionmaker, first_config, at=FIRST_RECORDED_AT)
+    experiment = await experiment_account()
+
+    # The account on the live rules runs the shared policy the recording returns.
+    assert first.fingerprint == copy_policy_fingerprint(first_config)
+    assert account.policy_fingerprint == first.fingerprint
+    assert experiment.policy_fingerprint == copy_policy_fingerprint(first_config, rules)
+    assert experiment.policy_started_at == FIRST_RECORDED_AT
+    assert experiment.app_version == "v1"
+    async with integration_sessionmaker() as session:
+        policies = {
+            policy.fingerprint: policy for policy in await session.scalars(select(CopyPolicy))
+        }
+    assert set(policies) == {first.fingerprint, experiment.policy_fingerprint}
+    assert copy_policy_changes(
+        policies[first.fingerprint], policies[experiment.policy_fingerprint]
+    ) == ["experiment.join_preexisting_on_add"]
+
+    # A changed shared rule moves both accounts; the experiment keeps its rule.
+    changed_config = settings(app_version="v2", trading_copy_max_entry_age_seconds=15)
+    changed_at = FIRST_RECORDED_AT + timedelta(hours=1)
+    changed, account = await record(integration_sessionmaker, changed_config, at=changed_at)
+    experiment = await experiment_account()
+
+    assert account.policy_fingerprint == changed.fingerprint
+    assert experiment.policy_fingerprint == copy_policy_fingerprint(changed_config, rules)
+    assert experiment.policy_started_at == changed_at
+    assert experiment.app_version == "v2"
 
 
 @pytest.mark.asyncio

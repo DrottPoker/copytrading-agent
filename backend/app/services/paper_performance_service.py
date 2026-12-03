@@ -22,7 +22,9 @@ from app.db.models import (
     PaperTradingAccount,
     WalletFill,
 )
+from app.services.copy_outcomes import TIME_LIMIT_CLOSE_FILL_ID_PREFIX
 from app.services.copy_policy import copy_policy_changes, copy_policy_fingerprint
+from app.services.paper_experiments import account_experiment_rules
 
 ZERO = Decimal("0")
 PAPER_TRADE_END_ACTIONS = ("close", "flip_close", "liquidation")
@@ -497,6 +499,7 @@ def paper_round_trip_read(
         "close_fill_count": trade.close_fill_count,
         "is_source_liquidation": is_source_liquidation,
         "is_paper_liquidation": trade.close_type == "liquidation",
+        "is_time_limit_close": trade.source_fill_id.startswith(TIME_LIMIT_CLOSE_FILL_ID_PREFIX),
         "opened_at": trade.opened_at,
         "closed_at": trade.closed_at,
         "duration_ms": (
@@ -532,7 +535,9 @@ async def build_paper_account_performance(
     stats = paper_trade_stats(round_trips)
     recent_trades = round_trips[:closed_trade_limit]
     # The worker moves the account onto its policy; until then the configured one.
-    policy_fingerprint = account.policy_fingerprint or copy_policy_fingerprint(settings)
+    policy_fingerprint = account.policy_fingerprint or copy_policy_fingerprint(
+        settings, account_experiment_rules(account)
+    )
     policy_segments = await load_paper_policy_segments(
         session,
         account_key=account.key,

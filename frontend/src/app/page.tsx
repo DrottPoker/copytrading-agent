@@ -30,7 +30,7 @@ import { buildAttentionItems } from "@/lib/attention";
 import { cx } from "@/lib/cx";
 import { eventKey, eventTone, eventTypeLabel } from "@/lib/events";
 import { decimal, formatInteger, formatPercent, formatScore, formatTime, pluralize } from "@/lib/format";
-import { accountSummaryFor, buildAccountOptions } from "@/lib/trading/accounts";
+import { accountKind, accountSummaryFor, buildAccountOptions } from "@/lib/trading/accounts";
 import type { AccountSummary } from "@/lib/trading/types";
 import type { Wallet } from "@/types/wallet";
 
@@ -236,9 +236,7 @@ function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
                   className="inline-flex items-center gap-2 font-medium text-fg hover:underline"
                 >
                   {account.label}
-                  <Badge tone={account.accountType === "live" ? "negative" : "neutral"}>
-                    {account.accountType === "live" ? "Live" : "Paper"}
-                  </Badge>
+                  <Badge tone={accountKind(account).tone}>{accountKind(account).label}</Badge>
                 </Link>
               </td>
               <td>

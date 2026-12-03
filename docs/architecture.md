@@ -1621,6 +1621,35 @@ and manual closes use, so the loop, fill processing, and dashboard closes
 cannot deadlock. The copy engine finishes its network reads before it takes
 these locks.
 
+### Paper Experiments
+
+`paper_experiments.py` defines the copy rules a paper experiment account
+changes on purpose. `PaperExperimentRules` is stored as JSONB in
+`paper_trading_accounts.experiment_rules` when the account is created and never
+changes; SQL NULL keeps the account on the live rules.
+
+- Policy: `copy_policy_settings` adds an experiment's rules as `experiment.`
+  settings, so each experiment account has a fingerprint of its own and a
+  `copy_policies` row, which `record_copy_policy` registers next to the shared
+  policy. Paper fills, liquidations, and performance segments use the
+  account's own fingerprint.
+- Late join: `entry_precheck` and `decide_entry` take `join_preexisting` and
+  `follow_fill_only`, both off for live. A joined entry and every later add of
+  a position with `paper_positions.joined_preexisting` are sized by
+  `plan_entry_sizing(fill_only=True)`: the fill's proportional share, rounded
+  like an add and bounded by the exposure caps, without catching up to the
+  target position.
+- Time limit: after the hard stops, the `paper-risk` loop runs
+  `run_paper_retained_source_time_limits`. A source is reduce only while
+  `watched_wallets.copy_eligibility_started_at` is NULL. The loop stamps
+  `paper_positions.source_retained_at` on the experiment's copies of such a
+  source, clears it when the source is copied again, and closes a copy at
+  market through `close_paper_position_manually` with the `time-limit:` close
+  once the account's limit has passed, each close in a transaction of its own.
+  Marking locks the account row before it updates positions, in key order.
+- Live never applies these rules, so they are not in `PARITY_GAPS`, and the
+  dashboard labels an experiment's results as no forecast for live.
+
 ### Live-Ready Trading Core
 
 The backend separates copied order planning from execution. The shared

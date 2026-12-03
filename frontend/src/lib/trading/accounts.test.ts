@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 
+import { formatDateTime } from "@/lib/format";
 import {
   liveAccount,
   livePosition,
   paperAccount,
   paperClosedTrade,
+  paperFill,
   paperPerformance,
+  paperPosition,
   paperSummary,
   tradingAccounts,
 } from "@/test/tradingFixtures";
 
 import {
+  accountKind,
   buildAccountOptions,
   buildAccountView,
   compareRowsOldestFirst,
@@ -172,6 +176,97 @@ describe("account options and views", () => {
     expect(row.flags).toEqual([{ label: "Liquidated", tone: "negative" }]);
     expect(row.sourceLabel).toBe("Hyperdash profitable #81");
     expect(row.sourceHref).toBe(`/wallets/${sourceWallet}`);
+  });
+});
+
+describe("paper experiments", () => {
+  const experiment = { joinPreexistingOnAdd: true, retainedSourceMaxHoldHours: "12" };
+
+  function experimentView(overrides: Parameters<typeof paperSummary>[0] = {}) {
+    const account = paperAccount({
+      experiment,
+      exitOnlyAt: "2026-01-01T00:00:00Z",
+      key: "experiment_1000",
+      label: "Experiment 1,000 USD",
+    });
+    const summary = paperSummary({ accounts: [account], ...overrides });
+    const option = buildAccountOptions(summary, tradingAccounts())[0];
+    return buildAccountView(summary, tradingAccounts(), option, paperPerformance({ accountKey: account.key }));
+  }
+
+  it("badges an experiment apart from paper and live accounts", () => {
+    expect(accountKind(paperAccountSummary(paperAccount({ experiment })))).toEqual({
+      label: "Experiment",
+      tone: "warning",
+    });
+    expect(accountKind(paperAccountSummary(paperAccount()))).toEqual({ label: "Paper", tone: "neutral" });
+    expect(accountKind(liveAccountSummary(liveAccount(), [], tradingAccounts()))).toEqual({
+      label: "Live",
+      tone: "negative",
+    });
+    expect(paperAccountSummary(paperAccount({ experiment: null })).experiment).toBe(false);
+  });
+
+  it("says first that an experiment does not follow the live rules", () => {
+    const view = experimentView();
+
+    expect(view.notices.map((notice) => notice.title)).toEqual([
+      "Experiment: this account does not follow the live rules",
+      "Exit only: a loss limit stopped new entries",
+    ]);
+  });
+
+  it("shows what the experiment does to each position", () => {
+    const view = experimentView({
+      positions: [
+        paperPosition({ accountKey: "experiment_1000", id: "joined", joinedPreexisting: true }),
+        paperPosition({
+          accountKey: "experiment_1000",
+          id: "retained",
+          openedAt: "2026-01-01T06:00:00Z",
+          sourceRetainedAt: "2026-01-01T12:00:00Z",
+        }),
+        paperPosition({ accountKey: "experiment_1000", id: "plain", openedAt: "2026-01-01T07:00:00Z" }),
+      ],
+    });
+    const details = Object.fromEntries(view.positions.map((row) => [row.id, row.experimentDetail]));
+
+    expect(details).toEqual({
+      joined: "Experiment: joined the source's earlier position",
+      plain: null,
+      retained: `Experiment: source reduce only, time limit closes it ${formatDateTime("2026-01-02T00:00:00Z")}`,
+    });
+  });
+
+  it("marks time limit closes and the fills an experiment rule made", () => {
+    const summary = paperSummary({
+      accounts: [paperAccount({ experiment })],
+      recentFills: [paperFill({ experimentRule: "join_preexisting_on_add" })],
+    });
+    const option = buildAccountOptions(summary, tradingAccounts())[0];
+    const performance = paperPerformance({
+      closedTrades: [paperClosedTrade({ isTimeLimitClose: true, sourceFillId: "time-limit:position-1" })],
+    });
+
+    const view = buildAccountView(summary, tradingAccounts(), option, performance);
+
+    expect(view.closedTrades[0].flags).toEqual([{ label: "Time limit", tone: "warning" }]);
+    expect(view.executions[0].detail).toBe("experiment: joined the source's earlier position");
+  });
+
+  it("leaves an account on the live rules without experiment notes", () => {
+    const summary = paperSummary({
+      accounts: [paperAccount()],
+      positions: [paperPosition()],
+      recentFills: [paperFill()],
+    });
+    const option = buildAccountOptions(summary, tradingAccounts())[0];
+
+    const view = buildAccountView(summary, tradingAccounts(), option);
+
+    expect(view.notices).toEqual([]);
+    expect(view.positions[0].experimentDetail).toBeNull();
+    expect(view.executions[0].detail).toBeNull();
   });
 });
 

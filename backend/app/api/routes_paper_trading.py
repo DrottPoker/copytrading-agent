@@ -12,6 +12,7 @@ from app.schemas.paper_trading import (
     PaperTradingAccountCreateRequest,
     PaperTradingSummaryResponse,
 )
+from app.services.paper_experiments import PaperExperimentRules
 from app.services.paper_trading_service import (
     PaperAccountControlError,
     PaperAccountCreateError,
@@ -84,6 +85,16 @@ async def create_paper_account_route(
             account_type=payload.account_type,
             starting_balance_usd=payload.starting_balance_usd,
             settings=settings,
+            experiment=(
+                PaperExperimentRules(
+                    join_preexisting_on_add=payload.experiment.join_preexisting_on_add,
+                    retained_source_max_hold_hours=(
+                        payload.experiment.retained_source_max_hold_hours
+                    ),
+                )
+                if payload.experiment is not None
+                else None
+            ),
         )
         await session.commit()
     except PaperAccountCreateError as exc:

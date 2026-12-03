@@ -852,6 +852,7 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
         app_version="2026-12-03 abc1234",
         policy_fingerprint="9ce3f4509f8f",
         policy_started_at=datetime(2026, 12, 3, tzinfo=UTC),
+        experiment_rules=None,
         created_at=datetime(2026, 10, 1, tzinfo=UTC),
         updated_at=datetime(2026, 10, 1, tzinfo=UTC),
     )
@@ -874,3 +875,5 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
     assert read["app_version"] == "2026-12-03 abc1234"
     assert read["policy_fingerprint"] == "9ce3f4509f8f"
     assert read["policy_started_at"] == datetime(2026, 12, 3, tzinfo=UTC)
+    # An account on the live rules is no experiment.
+    assert read["experiment"] is None

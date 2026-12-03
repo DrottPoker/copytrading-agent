@@ -32,6 +32,7 @@ from app.services.copy_outcomes import (
     FOLLOWING_STOPPED_SKIP_REASONS,
     MANUAL_CLOSE_FILL_ID_PREFIX,
     RECOVERY_CLOSE_FILL_ID_PREFIX,
+    TIME_LIMIT_CLOSE_FILL_ID_PREFIX,
     CopyIntent,
     SkipOutcome,
     copy_intent,
@@ -153,6 +154,7 @@ class CopyOutcomes:
     reasons: dict[tuple[str, CopyIntent], ReasonTally] = field(default_factory=dict)
     recovery_close_count: int = 0
     manual_close_count: int = 0
+    time_limit_close_count: int = 0
     unknown_skip_count: int = 0
     unclassified_skip_count: int = 0
 
@@ -187,6 +189,9 @@ def tally_copy_outcomes(rows: Iterable[Mapping[Any, Any]]) -> CopyOutcomes:
             continue
         if row["origin"] == "recovery":
             outcomes.recovery_close_count += count
+            continue
+        if row["origin"] == "time_limit":
+            outcomes.time_limit_close_count += count
             continue
 
         action = str(row["action"])
@@ -234,6 +239,7 @@ async def load_copy_outcomes(
     origin = case(
         (PaperCopyFill.source_fill_id.startswith(MANUAL_CLOSE_FILL_ID_PREFIX), "manual"),
         (PaperCopyFill.source_fill_id.startswith(RECOVERY_CLOSE_FILL_ID_PREFIX), "recovery"),
+        (PaperCopyFill.source_fill_id.startswith(TIME_LIMIT_CLOSE_FILL_ID_PREFIX), "time_limit"),
         else_="source",
     ).label("origin")
     stmt = (
@@ -411,6 +417,7 @@ def copying_read(
         exits=outcomes.exits.read(),
         recovery_close_count=outcomes.recovery_close_count,
         manual_close_count=outcomes.manual_close_count,
+        time_limit_close_count=outcomes.time_limit_close_count,
         unknown_skip_count=outcomes.unknown_skip_count,
         unclassified_skip_count=outcomes.unclassified_skip_count,
         missed_entry_rate_pct=ratio(entries.missed, entries.copied + entries.missed),

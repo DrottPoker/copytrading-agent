@@ -55,6 +55,7 @@ from app.services.paper_execution_simulator import (
     maintenance_margin_usd,
     position_pnl,
 )
+from app.services.paper_experiments import account_experiment_rules
 from app.services.trading_core import EntryExposure, side_sign
 
 logger = logging.getLogger(__name__)
@@ -571,7 +572,7 @@ async def liquidate_paper_position(
         settings=settings,
     )
     apply_account_realized_result(account, pnl_usd=realized_pnl, fee_usd=fee)
-    stamp = copy_policy_stamp(settings)
+    stamp = copy_policy_stamp(settings, account_experiment_rules(account))
     session.add(
         PaperCopyFill(
             account_key=account.key,

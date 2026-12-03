@@ -32,9 +32,11 @@ from app.schemas.analytics import (
     DrawdownLevel,
 )
 from app.services.paper_analytics_service import analytics_period_since, load_paper_analytics
+from app.services.paper_experiments import account_experiment_rules
 from app.services.paper_trading_service import (
     SUMMARY_MARKET_PRICE_CACHE,
     load_open_position_market_prices,
+    paper_experiment_read,
 )
 
 ZERO = Decimal("0")
@@ -144,6 +146,7 @@ async def get_analytics(
                     label=item.label,
                     balance_reset_at=item.balance_reset_at,
                     policy_started_at=item.policy_started_at,
+                    experiment=paper_experiment_read(account_experiment_rules(item)),
                 )
                 for item in accounts
             ],

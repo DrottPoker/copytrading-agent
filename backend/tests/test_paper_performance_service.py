@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -52,6 +53,16 @@ def test_round_trip_net_pnl_counts_all_fees_and_funding() -> None:
     assert read["duration_ms"] == 30 * 60 * 1000
     assert read["open_fill_count"] == 2
     assert read["close_fill_count"] == 3
+    assert read["is_time_limit_close"] is False
+
+
+def test_a_round_trip_an_experiment_time_limit_closed_says_so() -> None:
+    trade = replace(round_trip(0, realized="10"), source_fill_id=f"time-limit:{uuid4()}")
+
+    read = paper_round_trip_read(trade, source_label="Source", is_source_liquidation=False)
+
+    assert read["is_time_limit_close"] is True
+    assert read["is_paper_liquidation"] is False
 
 
 def test_trade_stats_use_close_order_for_streaks() -> None:

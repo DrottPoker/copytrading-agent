@@ -11,6 +11,11 @@ checked against. A bumped engine version without a review shows up as a gap of
 its own, so live is never presented as in sync with a paper engine nobody
 compared it to. Starting a live account requires acknowledging every current
 gap, and the trading pages warn while any gap exists.
+
+Paper experiment accounts (``paper_experiments``) change rules on purpose and
+are outside this registry: it compares live with the paper accounts on the
+live rules, and the dashboard marks an experiment's results as no forecast for
+live instead.
 """
 
 from collections.abc import Collection

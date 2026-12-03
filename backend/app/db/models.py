@@ -1664,6 +1664,9 @@ class PaperTradingAccount(Base, TimestampMixin, UpdatedAtMixin):
     app_version: Mapped[str | None] = mapped_column(Text)
     policy_fingerprint: Mapped[str | None] = mapped_column(Text)
     policy_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Copy rules an experiment account changes on purpose, fixed when it is
+    # created; SQL NULL follows the live rules. See app.services.paper_experiments.
+    experiment_rules: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class CopyPolicy(Base):
@@ -1815,6 +1818,14 @@ class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # When recovery first saw the source without this position, as live marks it.
     source_flat_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set by paper experiment rules only: the copy joined a position the source
+    # held before it was copied, so its adds copy their own size only.
+    joined_preexisting: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # When the experiment time limit first saw the source reduce only; null
+    # while the source may open and grow copies.
+    source_retained_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PaperCopyFill(Base, TimestampMixin):

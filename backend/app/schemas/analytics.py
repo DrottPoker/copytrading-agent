@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Literal
 
 from app.schemas.base import CamelModel
+from app.schemas.paper_trading import PaperExperimentRulesRead
 
 # Paper analytics periods: since the account's last reset, since it moved onto
 # its current copy policy, the last 7 or 30 days of the reset, or all history.
@@ -83,6 +84,8 @@ class AnalyticsScopeAccount(CamelModel):
     label: str
     balance_reset_at: datetime | None = None
     policy_started_at: datetime | None = None
+    # Set on an experiment account, whose results never predict live results.
+    experiment: PaperExperimentRulesRead | None = None
 
 
 class AnalyticsScope(CamelModel):
@@ -109,6 +112,8 @@ class AnalyticsCopying(CamelModel):
     # Closes recovery made after a source was seen flat: source exits not copied in time.
     recovery_close_count: int
     manual_close_count: int
+    # Closes an experiment's time limit made for sources that turned reduce only.
+    time_limit_close_count: int = 0
     # Skips without an entry or exit plan, such as an unsupported source fill.
     unknown_skip_count: int
     # Skips with a reason this version does not know; they count as missed.

@@ -157,6 +157,28 @@ over time and must predict live:
   fails until you do. Every listed difference makes the dashboard warn that
   live is not in sync with paper, and a live start must accept it.
 
+### Paper Experiments
+
+An experiment account changes named copy rules on purpose, so a variant runs
+next to the live rules against the same sources. Its rules live in
+`backend/app/services/paper_experiments.py`, fixed when the account is created,
+and are stored in `paper_trading_accounts.experiment_rules`; SQL NULL keeps an
+account on the live rules.
+
+- An experiment rule is no parity gap and goes into no `PARITY_GAPS` entry:
+  live never applies it, and the registry compares live with the accounts on
+  the live rules only. The dashboard instead marks every experiment account
+  as one whose results never predict live.
+- Adding or changing an experiment rule needs no `COPY_ENGINE_VERSION` bump
+  as long as the accounts on the live rules copy as before. Every experiment
+  rule is part of its account's policy fingerprint under an `experiment.`
+  prefix, so experiment fills never share a policy with live-rule fills.
+  Code that changes what the live-rule accounts do still bumps the version.
+- Pass a rule to the shared rules in `copy_decision.py` as an explicit
+  argument that defaults to the live behavior, so live keeps calling them
+  unchanged, and tag every fill the rule makes with its name in the fill
+  payload's `paper.experimentRule`.
+
 ## Test Suites
 
 Install the backend development tools once:

@@ -114,6 +114,9 @@ export function PositionsPanel({
                     {position.accountType === "live" && position.isExchange ? (
                       <span className="sub">Exchange position</span>
                     ) : null}
+                    {position.experimentDetail ? (
+                      <span className="sub max-w-[16rem] whitespace-normal text-warning">{position.experimentDetail}</span>
+                    ) : null}
                   </td>
                   <td className="num">{formatSize(position.size)}</td>
                   <td className="num">{formatPrice(position.entryPrice)}</td>
