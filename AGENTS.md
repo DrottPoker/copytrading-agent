@@ -10,6 +10,10 @@ Follow these rules for all future work in this repository.
 - Prefer small, focused changes that match the existing project structure.
 - Verify backend changes with lint and compile checks when practical.
 - Verify frontend changes with typecheck when practical.
+- Paper trading must mirror live trading. A change to copy or simulation
+  behavior bumps `COPY_ENGINE_VERSION`, and any rule paper and live do not
+  share goes into `PARITY_GAPS` in `backend/app/services/copy_parity.py`, as
+  `docs/development.md` describes under Changing Copy Behavior.
 
 ## Agent execution
 

@@ -1,0 +1,71 @@
+"""Where live copy trading still differs from the paper simulation.
+
+Paper results only predict live results where both engines follow the same
+rules. The shared rules live in ``copy_decision``; every rule that paper
+applies and live does not, or the other way round, is listed in
+``PARITY_GAPS``. A change that alters paper behavior without the same change
+in live adds an entry in the same change and bumps ``COPY_ENGINE_VERSION``.
+
+``PARITY_REVIEWED_ENGINE_VERSION`` names the engine version this list was last
+checked against. A bumped engine version without a review shows up as a gap of
+its own, so live is never presented as in sync with a paper engine nobody
+compared it to. Starting a live account requires acknowledging every current
+gap, and the trading pages warn while any gap exists.
+"""
+
+from collections.abc import Collection
+from dataclasses import dataclass
+
+from app.services.copy_policy import COPY_ENGINE_VERSION
+
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-03"
+UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
+
+
+@dataclass(frozen=True)
+class ParityGap:
+    key: str
+    title: str
+    detail: str
+    since_engine_version: str
+
+
+PARITY_GAPS: tuple[ParityGap, ...] = (
+    ParityGap(
+        key="shared_coin_positions",
+        title="Paper lets several sources share a coin",
+        detail=(
+            "Paper keeps one position per source and coin, so two sources can hold "
+            "the same coin on the same side in cross margin. Live reserves each coin "
+            "in an account for the first source that holds it and skips the other "
+            "sources' entries in that coin. Paper results include entries live would "
+            "have skipped."
+        ),
+        since_engine_version="2026-12-03",
+    ),
+)
+
+
+def current_parity_gaps() -> tuple[ParityGap, ...]:
+    """Every known difference between paper and live under the running engine."""
+
+    if PARITY_REVIEWED_ENGINE_VERSION == COPY_ENGINE_VERSION:
+        return PARITY_GAPS
+    unreviewed = ParityGap(
+        key=UNREVIEWED_ENGINE_GAP_KEY,
+        title="Paper changed after live was last compared with it",
+        detail=(
+            f"The copy engine is version {COPY_ENGINE_VERSION}, but live parity was "
+            f"last reviewed against version {PARITY_REVIEWED_ENGINE_VERSION}. Paper "
+            "may follow rules live does not have yet."
+        ),
+        since_engine_version=COPY_ENGINE_VERSION,
+    )
+    return (*PARITY_GAPS, unreviewed)
+
+
+def unacknowledged_parity_gaps(acknowledged: Collection[str]) -> list[ParityGap]:
+    """The current gaps a live start has not acknowledged."""
+
+    acknowledged_keys = set(acknowledged)
+    return [gap for gap in current_parity_gaps() if gap.key not in acknowledged_keys]

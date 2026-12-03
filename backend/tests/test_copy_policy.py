@@ -1,0 +1,97 @@
+"""The copy policy fingerprint that separates paper results of different rules."""
+
+from decimal import Decimal
+
+import pytest
+
+from app.core.config import Settings
+from app.db.models import CopyPolicy
+from app.services import copy_policy
+from app.services.copy_policy import (
+    COPY_POLICY_SETTING_NAMES,
+    copy_policy_changes,
+    copy_policy_fingerprint,
+    copy_policy_settings,
+    copy_policy_stamp,
+)
+
+
+def settings(**overrides: object) -> Settings:
+    return Settings(_env_file=None, **overrides)  # type: ignore[arg-type]
+
+
+def test_the_policy_covers_copy_rules_simulation_and_shared_loss_limits() -> None:
+    for name in (
+        "trading_copy_max_entry_age_seconds",
+        "trading_copy_exit_watch_seconds",
+        "paper_copy_fee_rate",
+        "paper_copy_order_book_fills",
+        "max_realtime_wallets",
+        "live_trading_max_daily_loss_pct",
+        "live_trading_hard_stop_drawdown_pct",
+    ):
+        assert name in COPY_POLICY_SETTING_NAMES
+
+    assert "paper_copy_accounts" not in COPY_POLICY_SETTING_NAMES
+    assert "paper_copy_enabled" not in COPY_POLICY_SETTING_NAMES
+    # The ranking moves with every source fill, so its settings are no part of it.
+    assert not any(name.startswith("scoring_") for name in COPY_POLICY_SETTING_NAMES)
+
+
+def test_the_fingerprint_changes_with_a_rule_but_not_with_a_switch_or_a_deploy() -> None:
+    base = copy_policy_fingerprint(settings())
+
+    assert copy_policy_fingerprint(settings()) == base
+    assert copy_policy_fingerprint(settings(trading_copy_max_entry_age_seconds=15)) != base
+    assert copy_policy_fingerprint(settings(paper_copy_fee_rate=Decimal("0.0005"))) != base
+    assert copy_policy_fingerprint(settings(paper_copy_enabled=False)) == base
+    assert copy_policy_fingerprint(settings(app_version="2026-12-03 abc1234")) == base
+    assert copy_policy_fingerprint(settings(scoring_min_trades=7)) == base
+
+
+def test_equal_decimals_fingerprint_alike() -> None:
+    whole = settings(trading_copy_max_total_exposure_multiple=Decimal("3"))
+    padded = settings(trading_copy_max_total_exposure_multiple=Decimal("3.00"))
+
+    assert copy_policy_settings(padded)["trading_copy_max_total_exposure_multiple"] == "3"
+    assert copy_policy_fingerprint(whole) == copy_policy_fingerprint(padded)
+
+
+def test_a_new_engine_version_is_a_new_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = copy_policy_fingerprint(settings())
+
+    monkeypatch.setattr(copy_policy, "COPY_ENGINE_VERSION", "2099-01-01")
+
+    assert copy_policy_fingerprint(settings()) != base
+
+
+def test_the_stamp_carries_the_app_version_and_the_fingerprint() -> None:
+    config = settings(app_version="2026-12-03 abc1234")
+
+    stamp = copy_policy_stamp(config)
+
+    assert stamp.app_version == "2026-12-03 abc1234"
+    assert stamp.fingerprint == copy_policy_fingerprint(config)
+
+
+def test_policy_changes_name_the_engine_then_the_settings() -> None:
+    previous = CopyPolicy(
+        fingerprint="previous",
+        engine_version="2026-11-01",
+        settings={"kept": 1, "changed": 2, "removed": 3},
+        first_app_version="v1",
+    )
+    current = CopyPolicy(
+        fingerprint="current",
+        engine_version="2026-12-03",
+        settings={"kept": 1, "changed": 4, "added": 5},
+        first_app_version="v2",
+    )
+
+    assert copy_policy_changes(previous, current) == [
+        "engine_version",
+        "added",
+        "changed",
+        "removed",
+    ]
+    assert copy_policy_changes(current, current) == []

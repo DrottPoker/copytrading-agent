@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -106,6 +106,19 @@ class WorkerRuntimeState:
             else "connecting"
         )
         return True
+
+    def mark_realtime_subscription_changed(self, wallet_addresses: Iterable[str]) -> None:
+        """The open connection now follows these wallets; kept wallets stay acknowledged."""
+
+        desired = normalize_wallets(list(wallet_addresses))
+        monitored = tuple(
+            wallet for wallet in self.realtime_subscription_monitored_wallets if wallet in desired
+        )
+        self.realtime_subscription_desired_wallets = desired
+        self.realtime_subscription_monitored_wallets = monitored
+        self.realtime_subscription_status = (
+            "connected" if set(monitored) == set(desired) else "connecting"
+        )
 
     def mark_realtime_subscription_idle(self) -> None:
         self._clear_realtime_subscription("idle")

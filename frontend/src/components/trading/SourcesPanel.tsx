@@ -26,6 +26,7 @@ import type { CopySourceRow, SourceMonitorStatus, SourceState } from "@/lib/trad
 
 const MONITOR_TONES: Record<SourceMonitorStatus, Tone> = {
   connecting: "warning",
+  exit_watch: "info",
   monitored: "positive",
   offline: "negative",
   waiting: "neutral",
@@ -55,6 +56,7 @@ export function SourcesPanel({
     `${formatInteger(counts.trading)} trading`,
     `${formatInteger(counts.monitored)} on the live feed`,
     counts.connecting > 0 ? `${formatInteger(counts.connecting)} connecting` : null,
+    counts.exitWatch > 0 ? `${formatInteger(counts.exitWatch)} on exit watch` : null,
     counts.offline > 0 ? `${formatInteger(counts.offline)} offline` : null,
     counts.waiting > 0 ? `${formatInteger(counts.waiting)} waiting for a slot` : null,
   ]

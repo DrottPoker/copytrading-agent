@@ -7,7 +7,10 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
-from app.db.models import TradingAccount
+from app.db.models import AuditLog, TradingAccount
+from app.services import copy_parity
+from app.services.copy_parity import ParityGap, current_parity_gaps
+from app.services.copy_policy import COPY_ENGINE_VERSION
 from app.services.live_reconciliation_service import LiveReconciliationResult
 from app.services.live_trading_errors import LiveAccountDeleteError, LiveTradingServiceError
 from app.services.live_trading_service import (
@@ -54,6 +57,10 @@ def make_testnet_settings() -> Settings:
     return settings
 
 
+def every_parity_gap() -> list[str]:
+    return [gap.key for gap in current_parity_gaps()]
+
+
 @pytest.mark.asyncio
 async def test_start_does_not_overwrite_newer_lifecycle_command(
     monkeypatch: pytest.MonkeyPatch,
@@ -94,6 +101,7 @@ async def test_start_does_not_overwrite_newer_lifecycle_command(
             settings=make_testnet_settings(),
             info_client=object(),  # type: ignore[arg-type]
             actor="admin",
+            acknowledged_parity_gaps=every_parity_gap(),
         )
 
     assert account.status == "disabled"
@@ -202,6 +210,7 @@ async def test_start_captures_source_baselines_before_enabling_entries(
         settings=make_testnet_settings(),
         info_client=object(),  # type: ignore[arg-type]
         actor="admin",
+        acknowledged_parity_gaps=every_parity_gap(),
     )
 
     assert lifecycle_calls == [
@@ -210,6 +219,46 @@ async def test_start_captures_source_baselines_before_enabling_entries(
     ]
     assert started.status == "enabled"
     assert activation_epochs == [started.status_changed_at]
+    (audit,) = [row for row in session.added if isinstance(row, AuditLog)]
+    assert audit.action == "live_account.start"
+    assert audit.payload is not None
+    assert audit.payload["acknowledgedParityGaps"] == every_parity_gap()
+    assert audit.payload["copyEngineVersion"] == COPY_ENGINE_VERSION
+
+
+@pytest.mark.asyncio
+async def test_start_refuses_until_every_difference_from_paper_is_acknowledged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gaps = (
+        ParityGap(key="first", title="First gap", detail="", since_engine_version="v"),
+        ParityGap(key="second", title="Second gap", detail="", since_engine_version="v"),
+    )
+    reconciled: list[str] = []
+
+    async def tracking_reconciliation(*_args: object, **_kwargs: object) -> None:
+        reconciled.append("reconciled")
+
+    monkeypatch.setattr(copy_parity, "PARITY_GAPS", gaps)
+    monkeypatch.setattr(copy_parity, "PARITY_REVIEWED_ENGINE_VERSION", COPY_ENGINE_VERSION)
+    patch_live(monkeypatch, "validate_live_trading_configuration", lambda *_: None)
+    patch_live(monkeypatch, "run_live_trading_account_reconciliation", tracking_reconciliation)
+
+    with pytest.raises(LiveTradingServiceError) as refused:
+        await start_live_trading_account(
+            StartSession(),  # type: ignore[arg-type]
+            account_key="live_test",
+            settings=make_testnet_settings(),
+            info_client=object(),  # type: ignore[arg-type]
+            actor="admin",
+            acknowledged_parity_gaps=["first"],
+        )
+
+    assert refused.value.status_code == 409
+    assert "Second gap" in refused.value.detail
+    assert "First gap" not in refused.value.detail
+    # Nothing reaches the exchange before the operator accepts the differences.
+    assert reconciled == []
 
 
 @pytest.mark.asyncio

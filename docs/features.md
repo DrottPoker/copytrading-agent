@@ -794,19 +794,19 @@ What it does:
 - Opens a Hyperliquid WebSocket connection.
 - Subscribes to `userFills` for up to `max_realtime_wallets`.
 - Uses paper allocation refresh as the source of truth for realtime
-  subscriptions. With live trading enabled, sources with open live exposure
-  reserve slots first and remaining slots go to the highest scored eligible copy
-  candidates. Paper-only exposure is handled by historical fill import and
-  paper-copy recovery without displacing live candidates. Paper-only mode keeps
-  the previous open-paper-exposure priority.
+  subscriptions, for paper and live alike. The copy candidates get the slots
+  first and retained sources with open paper or live copies take the rest.
+  Retained sources without a slot are followed by the exit watcher instead.
 - Persists the desired wallets and the subset confirmed by Hyperliquid
   `subscriptionResponse` messages. Records accumulated monitored time in
   `wallet_monitoring_stats` only for the confirmed subset, with capped snapshot
   gaps to avoid overcounting worker downtime.
 - Checks the desired realtime subscription list every
-  `realtime_subscription_refresh_seconds` and reconnects only when the selected
-  wallet list changes or a requested wallet was not acknowledged within one
-  refresh interval.
+  `realtime_subscription_refresh_seconds`. A changed list is applied on the open
+  connection with `unsubscribe` and `subscribe` messages, so the wallets that
+  stay keep their subscription and lose no fills. The worker reconnects only
+  when a requested wallet was not acknowledged within one refresh interval, and
+  logs WebSocket `error` channel messages as warnings.
 - Processes initial snapshot messages safely.
 - Catches up on fills missed while the worker was stopped or disconnected.
   A `userFills` snapshot holds only the wallet's newest fills, so before
@@ -942,20 +942,21 @@ What it does:
 - Prices a coin on a builder dex only from that dex, never from a main dex
   market with the same symbol.
 - Copies a source liquidation or auto-deleveraging fill as a close.
-- Keeps source wallets with open live source-attributed positions subscribed
-  until all live copied positions from that source are closed, even if the
-  source falls out of the top 10. These sources are shown as `monitored` and
-  `retained` with the open live exposure stated in the row detail.
-- Keeps paper-only retained sources in the allocation and recovery domain, but
-  does not let them consume realtime slots or appear in Live Copy Sources while
-  live trading is enabled.
-- Makes newly promoted top 10 wallets wait when all realtime slots are occupied
-  by retained live open-position sources.
-- Allocation refresh follows a live-first realtime slot model when live trading
-  is enabled: live source-attributed position sources reserve slots first, then
-  remaining slots go to highest scored candidates. Top candidates without a
-  slot are marked as waiting and cannot open new copy positions until a realtime
-  slot is available. Paper-only mode retains open paper-position sources first.
+- Gives the realtime slots to the copy candidates first, for paper and live
+  alike. Retained sources, which only hold open paper or live copies or
+  unresolved live exits, take the slots that remain, best pool rank first. A
+  retained source keeps its copies reduce only until they are closed, even if
+  it falls out of the top 10.
+- Follows a retained source without a slot with the exit watcher: about every
+  5 seconds (`trading_copy_exit_watch_seconds`) it reads the source positions
+  behind the copied markets. When one shrinks, closes, or flips, the worker imports the
+  source's fills over REST and runs paper and live copy recovery for it, so the
+  copies follow the exit within seconds instead of at the next pool import.
+  These sources show the monitor status Exit watch, and the Copy Sources
+  header counts them.
+- Top candidates without a slot are marked as waiting and cannot open new copy
+  positions until a realtime slot is available. Since candidates come first,
+  this only happens when there are more candidates than slots.
 - Splits the allocation budget (`trading_copy_max_total_allocation_pct`, 200% by
   default) equally between the copied sources, so ten sources get 20% each. The
   budget may exceed 100% because the exposure caps, not the allocations, bound
@@ -963,7 +964,23 @@ What it does:
 - Converts new non-snapshot realtime source fills into simulated paper fills.
 - Applies the same entry and exit rules as live copy through the shared
   `copy_decision` module, so a paper result shows what the live rules would
-  have done with the same fill.
+  have done with the same fill. Where live still differs, the parity registry
+  says so (see Live-Ready Trading Foundation).
+- Tags every paper fill and paper account with the app version and the copy
+  policy that decided it. The policy is a 12 character fingerprint of
+  `COPY_ENGINE_VERSION` and the settings that change a copy decision
+  (`copy_policy.COPY_POLICY_SETTING_NAMES`); scoring settings are not part of
+  it. The trading worker records each policy it runs in `copy_policies` with
+  its settings and the first app version that ran it, and moves an account's
+  `policy_started_at` only when the fingerprint changes, so a new deploy with
+  the same rules keeps the policy.
+- Splits the performance since the balance reset by policy: the performance
+  endpoint returns `policySegments` with fills, copied fills, net realized PnL,
+  the app versions, and the settings that differ from the current policy, and
+  sets `policyMixed` when earlier policies contributed. The account page then
+  warns that the results mix copy policies, and Account details shows the
+  current policy, when it started, the app version, and the results by policy.
+  A balance reset starts a clean measurement.
 - Sizes entries against a target position: allocation divided by source perp
   equity, times the source position right after the fill. The source position
   comes from the fill's `startPosition` plus its size. Orders are still placed
@@ -1018,7 +1035,10 @@ What it does:
   `trading_copy_max_entry_age_seconds` after the source timestamp. This prevents
   late snapshot or recovery entries from opening exposure while ensuring that
   internal queue and retry time cannot make a promptly received fill stale.
-  The default admission window is 20 seconds.
+  The default admission window is 20 seconds. Paper and live read the same
+  first observation, the stored `wallet_fills.received_at`; paper skips a late
+  entry as `source_fill_too_old` and one without a stored observation as
+  `source_fill_first_observation_missing`.
   Older close and reduce fills can still be processed to catch up existing
   exposure. Live copy stores stale entries as terminal per-fill dispositions
   with separate source, observation, and decision timestamps.
@@ -1160,13 +1180,18 @@ What it does:
   opened the coin follows its own source leverage; a joining source uses the
   owner's leverage. In cross margin leverage only decides the margin locked.
 - Live copy still reserves each coin for one source, so this is a deliberate
-  paper-only difference until live supports shared positions.
+  paper-only difference until live supports shared positions. It is listed in
+  the paper and live parity registry, so every live account warns about it.
 - Recovery can retry earlier exit skip rows caused by unavailable source state
   or unavailable execution price, so a close is not permanently blocked by a
   transient paper-copy data issue.
 - Recovery also compares open paper positions with the source wallet's live perp
-  state. If the source no longer has the same coin and side, paper closes the
-  position at the current simulated market price with normal fee and slippage.
+  state, by the same rule as live. The first pass that finds the source without
+  the same coin and side marks the position (`source_flat_observed_at`); once
+  the source has stayed that way for the shared 60 second grace period
+  (`copy_decision.SOURCE_FLAT_CLOSE_GRACE_SECONDS`), paper closes the position
+  at the current simulated market price with normal fee and slippage. A close
+  fill that arrives within the grace period closes it the normal way.
 - Paper summary wallet performance includes monitored seconds, monitored hours,
   and realized and total PnL per monitored hour. Trading dashboard source and
   wallet-history rows show realized PnL per monitored hour beside duration.
@@ -1176,12 +1201,12 @@ What it does:
   same wallet's accumulated monitored seconds. The displayed US$/h rate uses
   realized PnL.
 - Retains allocation records for source wallets with open paper positions so
-  add, reduce, close, and flip fills can continue after the source falls out of
-  the current top 10.
-- Retained sources outside the current top 10 can add to an existing matching
-  paper position and can reduce or close it, but cannot open a completely new
-  paper position. New entries are skipped with
-  `retained_source_new_position_blocked`.
+  reduce, close, and flip-close fills can continue after the source falls out
+  of the current top 10.
+- Retained sources outside the current top 10 are reduce only, as in live: they
+  can reduce or close an existing matching paper position, but cannot add to
+  it or open a new one. Adds are skipped with `retained_source_add_blocked` and
+  new entries with `retained_source_new_position_blocked`.
 - Restores any source with open paper positions into `watched_wallets` as a
   neutral `pool` row if it was removed earlier, so pool imports and realtime
   slot retention can continue until the paper exposure is closed without
@@ -1340,8 +1365,9 @@ What it does:
 - Source rows show a realtime feed state and a source state. The feed state is
   Live only when Hyperliquid has acknowledged that wallet's active `userFills`
   subscription. Assigned sources are Connecting before confirmation and Offline
-  when no current worker connection exists. Sources without an assigned slot
-  show No slot. `hasRealtimeSlot` remains allocation intent and
+  when no current worker connection exists. Retained sources without a slot
+  that the exit watcher follows show Exit watch; other sources without an
+  assigned slot show No slot. `hasRealtimeSlot` remains allocation intent and
   `isRealtimeMonitored` is confirmed runtime truth. The source state is Trading,
   Reduce only, Entries paused, Ready, or Waiting for slot.
 - Live copy sources start from the worker's authoritative desired and confirmed
@@ -1386,6 +1412,8 @@ Config:
 - `trading_copy_min_order_notional_usd`, defaults to 10 USD
 - `trading_copy_min_order_round_up_ratio`, defaults to 0.5 (round to nearest)
 - `trading_copy_max_entry_age_seconds`, defaults to 20 seconds
+- `trading_copy_exit_watch_seconds` (`exit_watch_seconds` in
+  `trading.json`), defaults to 5 seconds; 0 turns the exit watcher off
 - `trading_copy_max_price_drift_bps`, defaults to 30 bps
 - `trading_copy_use_live_mid_price`
 - `trading_copy_market_price_cache_enabled`
@@ -1450,6 +1478,15 @@ What it does:
   complete fresh reconciliation and validates that live trading is enabled. In
   production, Start also requires the signing key to be a verified Hyperliquid
   API wallet for the account.
+- Reports in `copyParity` where live still differs from the paper simulation,
+  from the registry `copy_parity.PARITY_GAPS`. While any difference exists,
+  every live account starts with the warning "Live trading is not in sync with
+  paper trading": paper results do not predict live results, so live should
+  not be used yet. Start requires the request to acknowledge every current
+  difference by key and otherwise answers 409 before any exchange call. The
+  start dialog lists the differences, and the `live_account.start` audit entry
+  records the accepted keys and the copy engine version. A copy engine version
+  that was never compared with live is a difference of its own.
   Stop becomes exit-only. Disable requires complete flat reconciliation and no
   pending work. Delete archives the account and retains financial and audit
   history.
@@ -1811,7 +1848,11 @@ Live trading API:
 - `GET /trading/accounts`
 - `POST /trading/accounts/live`
 - `PATCH /trading/accounts/{account_key}/status`
+  Enabling takes `acknowledgedParityGaps` like Start.
 - `POST /trading/accounts/{account_key}/start`
+  Body: `{"acknowledgedParityGaps": [...]}` with the key of every current
+  difference in `copyParity.gaps`; an empty or missing list starts only while
+  live is in sync with paper.
 - `POST /trading/accounts/{account_key}/stop`
 - `POST /trading/accounts/{account_key}/disable`
 - `DELETE /trading/accounts/{account_key}`, archives retained history

@@ -9,12 +9,16 @@ export function isLiveExchangeSource(sourceWallet: string) {
 
 const REASON_LABELS: Record<string, string> = {
   live_exit_market_owned_by_other_source: "exit ignored: position owned by another source wallet",
+  live_retained_source_add_blocked: "add blocked: the source is reduce only",
   live_market_reserved_by_other_source: "entry blocked: market owned by another source wallet",
   live_source_attribution_ambiguous: "ownership could not be proven from live fill history",
   paper_market_held_on_opposite_side: "entry blocked: another source wallet holds the opposite side",
   paper_market_reserved_by_other_source: "entry blocked: market owned by another source wallet",
   paper_shared_market_requires_cross:
     "entry blocked: sources can only share a market in cross margin",
+  retained_source_add_blocked: "add blocked: the source is reduce only",
+  source_fill_first_observation_missing: "entry skipped: the source fill was never stored",
+  retained_source_new_position_blocked: "entry blocked: the source is reduce only",
 };
 
 /** Lower case explanation of a backend reason code, used inside sentences and cells. */

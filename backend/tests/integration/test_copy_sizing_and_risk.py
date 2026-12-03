@@ -493,6 +493,7 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
             source_leverages={"HYPE": Decimal("3")},
             market_prices=prices,
             settings=settings,
+            first_observed_at=datetime.now(UTC),
         )
         await session.flush()
 
@@ -561,6 +562,7 @@ async def test_paper_sources_share_a_coin_only_on_one_side_in_cross_margin(
             source_leverages={coin: Decimal(leverage)},
             market_prices=prices,
             settings=settings,
+            first_observed_at=datetime.now(UTC),
             source_account_state=SourceAccountState(
                 dex="",
                 perp_equity=Decimal("1000000"),

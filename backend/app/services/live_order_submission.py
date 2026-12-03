@@ -417,12 +417,22 @@ async def validate_live_copy_entry_lifecycle_gate(
         side=target_state.side,
         start_position=raw_json.get("startPosition"),
     )
-    if not source_state.entry_eligible and not owned_continuation:
+    if not source_state.entry_eligible:
+        # A source outside the active allocation is reduce only: it neither
+        # opens a market nor adds to the position it already owns.
         await mark_live_copy_entry_state_terminal(
             session,
             state=target_state,
-            outcome=LIVE_COPY_OUTCOME_BASELINE_IGNORED,
-            reason="live_retained_source_new_market",
+            outcome=(
+                LIVE_COPY_OUTCOME_TERMINAL_SKIP
+                if owned_continuation
+                else LIVE_COPY_OUTCOME_BASELINE_IGNORED
+            ),
+            reason=(
+                "live_retained_source_add_blocked"
+                if owned_continuation
+                else "live_retained_source_new_market"
+            ),
         )
         raise LiveCopyEntryLifecycleDeferred(
             "live_source_lifecycle_reclassified",

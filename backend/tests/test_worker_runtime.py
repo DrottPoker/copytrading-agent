@@ -62,6 +62,23 @@ def test_worker_runtime_tracks_acknowledged_realtime_wallets() -> None:
     assert runtime.realtime_subscription_monitored_wallets == ()
 
 
+def test_worker_runtime_keeps_acknowledgements_of_wallets_that_stay_subscribed() -> None:
+    runtime = WorkerRuntimeState(role="trading", capabilities=("trading",))
+    runtime.mark_realtime_subscription_connecting(["0xaaa", "0xbbb"])
+    runtime.mark_realtime_subscription_acknowledged("0xaaa")
+    runtime.mark_realtime_subscription_acknowledged("0xbbb")
+
+    runtime.mark_realtime_subscription_changed(["0xBBB"])
+    assert runtime.realtime_subscription_status == "connected"
+    assert runtime.realtime_subscription_monitored_wallets == ("0xbbb",)
+
+    runtime.mark_realtime_subscription_changed(["0xbbb", "0xccc"])
+    assert runtime.realtime_subscription_status == "connecting"
+    assert runtime.realtime_subscription_desired_wallets == ("0xbbb", "0xccc")
+    assert runtime.mark_realtime_subscription_acknowledged("0xccc") is True
+    assert runtime.realtime_subscription_status == "connected"
+
+
 @pytest.mark.asyncio
 async def test_supervised_loop_restarts_after_failure_and_reports_error() -> None:
     stop_event = asyncio.Event()

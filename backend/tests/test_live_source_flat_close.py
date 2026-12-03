@@ -9,13 +9,13 @@ import pytest
 from app.core.config import Settings
 from app.db.models import RiskEvent, TradingAccount, TradingPosition
 from app.services import live_copy_service
+from app.services.copy_decision import SOURCE_FLAT_CLOSE_GRACE_SECONDS
 from app.services.copy_signal_service import (
     SourceAccountState,
     SourceCurrentPosition,
     plan_source_fill,
 )
 from app.services.live_copy_service import (
-    LIVE_SOURCE_FLAT_CLOSE_GRACE_SECONDS,
     LIVE_SOURCE_FLAT_MARKER,
     close_live_positions_without_source,
 )
@@ -251,7 +251,7 @@ async def test_flat_source_inside_the_grace_period_is_left_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = CloseHarness(monkeypatch)
-    observed_at = NOW - timedelta(seconds=LIVE_SOURCE_FLAT_CLOSE_GRACE_SECONDS - 1)
+    observed_at = NOW - timedelta(seconds=SOURCE_FLAT_CLOSE_GRACE_SECONDS - 1)
 
     submitted = await run_close(
         FakeSession([live_position(flat_observed_at=observed_at)]),
@@ -267,7 +267,7 @@ async def test_flat_source_after_the_grace_period_closes_the_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = CloseHarness(monkeypatch)
-    observed_at = NOW - timedelta(seconds=LIVE_SOURCE_FLAT_CLOSE_GRACE_SECONDS)
+    observed_at = NOW - timedelta(seconds=SOURCE_FLAT_CLOSE_GRACE_SECONDS)
     position = live_position(flat_observed_at=observed_at)
     session = FakeSession([position])
 

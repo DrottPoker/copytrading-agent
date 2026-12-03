@@ -8,6 +8,7 @@ stored reason names.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -21,6 +22,7 @@ from app.services.copy_signal_service import (
     decimal_or_zero,
     is_preexisting_source_add,
     resolve_source_current_position,
+    source_fill_age_exceeds_entry_limit,
     source_state_available_for_reconciliation,
 )
 from app.services.trading_core import (
@@ -35,12 +37,17 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 POSITION_EPSILON = Decimal("0.00000001")
 ENTRY_ACTIONS = frozenset({"open", "add", "flip_open"})
+# How long a source must stay flat before recovery closes the copy it left behind.
+SOURCE_FLAT_CLOSE_GRACE_SECONDS = 60
 
 # Engine-neutral reasons.
+FIRST_OBSERVATION_MISSING = "first_observation_missing"
+SOURCE_FILL_TOO_OLD = "source_fill_too_old"
 INVALID_SOURCE_PRICE = "invalid_source_price"
 PREEXISTING_SOURCE_POSITION = "preexisting_source_position"
 OPPOSITE_POSITION = "opposite_position"
 ALLOCATION_INACTIVE = "allocation_inactive"
+ALLOCATION_INACTIVE_ADD = "allocation_inactive_add"
 SOURCE_EQUITY_MISSING = "source_equity_missing"
 EXECUTION_PRICE_UNAVAILABLE = "execution_price_unavailable"
 PRICE_DRIFT_TOO_HIGH = "price_drift_too_high"
@@ -94,6 +101,32 @@ class CloseDecision:
         return self.reason is None and not self.needs_aggregation
 
 
+def entry_admission_reason(
+    fill: dict[str, Any],
+    *,
+    first_observed_at: datetime | None,
+    settings: Settings,
+) -> str | None:
+    """Judge an entry's age by when the source fill was first stored.
+
+    The first observation is the durable `WalletFill.received_at`. A realtime
+    fill and every later replay of it share that time, so a retry or a recovery
+    pass never turns an entry that arrived on time into a late one, and a fill
+    first fetched long after it happened is late however it is processed.
+    """
+
+    if first_observed_at is None:
+        return FIRST_OBSERVATION_MISSING
+    observed_at = (
+        first_observed_at.replace(tzinfo=UTC)
+        if first_observed_at.tzinfo is None
+        else first_observed_at
+    )
+    if source_fill_age_exceeds_entry_limit(fill, settings=settings, now=observed_at):
+        return SOURCE_FILL_TOO_OLD
+    return None
+
+
 def entry_precheck(
     *,
     part: SourceFillPart,
@@ -109,8 +142,10 @@ def entry_precheck(
         return PREEXISTING_SOURCE_POSITION
     if position is not None and position.side != part.side:
         return OPPOSITE_POSITION
-    if position is None and not allocation_active:
-        return ALLOCATION_INACTIVE
+    if not allocation_active:
+        # A source without an active allocation is reduce only: its copies
+        # follow its exits but never open or grow.
+        return ALLOCATION_INACTIVE if position is None else ALLOCATION_INACTIVE_ADD
     return None
 
 
@@ -222,6 +257,15 @@ def source_position_is_final_close(
         coin,
     )
     return source_position is None or source_position.side != side
+
+
+def source_flat_close_due(*, observed_at: datetime, now: datetime) -> bool:
+    """Recovery closes a copy once its source has been seen flat for the whole grace period.
+
+    A close fill that is late, but on its way, gets the grace period to arrive.
+    """
+
+    return (now - observed_at).total_seconds() >= SOURCE_FLAT_CLOSE_GRACE_SECONDS
 
 
 def copy_close_size(

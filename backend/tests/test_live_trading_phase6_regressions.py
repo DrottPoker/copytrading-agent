@@ -315,7 +315,7 @@ async def test_final_gate_allows_planned_open_to_dispatch_as_owned_add() -> None
 
 
 @pytest.mark.asyncio
-async def test_final_gate_allows_retained_same_market_add() -> None:
+async def test_final_gate_blocks_retained_same_market_add() -> None:
     activated_at = datetime.now(UTC)
     source_state = live_copy_source_state(
         activated_at=activated_at,
@@ -344,15 +344,21 @@ async def test_final_gate_allows_retained_same_market_add() -> None:
         ],
     )
 
-    await validate_live_copy_entry_lifecycle_gate(
-        session,  # type: ignore[arg-type]
-        account=live_account(status="enabled"),
-        intent=live_intent(action="add"),
-    )
+    # A retained source is reduce only, so even an add to its owned position stops.
+    with pytest.raises(
+        LiveCopyEntryLifecycleDeferred,
+        match="live_source_lifecycle_reclassified",
+    ):
+        await validate_live_copy_entry_lifecycle_gate(
+            session,  # type: ignore[arg-type]
+            account=live_account(status="enabled"),
+            intent=live_intent(action="add"),
+        )
 
-    assert plan_state.outcome == "retryable"
-    assert plan_state.reason == "processing"
-    assert session.commit_count == 0
+    assert plan_state.outcome == "terminal_skip"
+    assert plan_state.reason == "live_retained_source_add_blocked"
+    assert plan_state.trading_order_id is None
+    assert session.commit_count == 1
 
 
 @pytest.mark.asyncio

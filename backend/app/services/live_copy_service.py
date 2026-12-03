@@ -26,24 +26,29 @@ from app.integrations.hyperliquid_client import HyperliquidClient
 from app.integrations.hyperliquid_live_client import HyperliquidLiveTradingClient
 from app.services.copy_decision import (
     ALLOCATION_INACTIVE,
+    ALLOCATION_INACTIVE_ADD,
     CLOSE_ALREADY_PENDING,
     CLOSE_BELOW_MIN_ORDER,
     CLOSE_RATIO_MISSING,
     CLOSE_SIZE_ZERO,
     EXECUTION_PRICE_UNAVAILABLE,
+    FIRST_OBSERVATION_MISSING,
     INVALID_SOURCE_PRICE,
     MATCHING_POSITION_MISSING,
     OPPOSITE_POSITION,
     PREEXISTING_SOURCE_POSITION,
     PRICE_DRIFT_TOO_HIGH,
     SOURCE_EQUITY_MISSING,
+    SOURCE_FILL_TOO_OLD,
     SOURCE_POSITION_UNKNOWN,
     CopyPosition,
     aggregate_below_min_close,
     decide_close,
     decide_entry,
+    entry_admission_reason,
     entry_precheck,
     entry_price_drift_blocked,
+    source_flat_close_due,
 )
 from app.services.copy_execution_cache import LiveCopyLaneSyncTracker
 from app.services.copy_risk_rules import source_loss_limit_usd
@@ -66,7 +71,6 @@ from app.services.copy_signal_service import (
     resolve_coin_margin_mode,
     resolve_source_current_position,
     sorted_source_fills,
-    source_fill_age_exceeds_entry_limit,
     source_fill_from_wallet_fill,
     source_state_available_for_reconciliation,
 )
@@ -173,9 +177,7 @@ PENDING_CLOSE_ORDER_STATUSES = {
     "filled",
 }
 LIVE_CLOSE_AGGREGATED_SKIP_REASON = "live_close_aggregated_into_later_order"
-# The source must hold no position on the copied side for this long before the
-# copy is closed without a source close fill, so a close on its way is not raced.
-LIVE_SOURCE_FLAT_CLOSE_GRACE_SECONDS = 60
+# Marks when recovery first saw the source flat; copy_decision owns the grace period.
 LIVE_SOURCE_FLAT_MARKER = "sourceFlat"
 LIVE_SOURCE_FLAT_CLOSE_ACCOUNT_STATUSES = frozenset({"enabled", "exit_only"})
 LIVE_COPY_TERMINAL_SKIP_ERRORS = frozenset(
@@ -208,10 +210,13 @@ LIVE_COPY_ENTRY_ACTIONS = frozenset({"open", "add", "flip_open"})
 # Stored live reason names for engine-neutral decision reasons; other reasons,
 # such as sizing outcomes, are stored with a live_ prefix.
 LIVE_DECISION_REASONS = {
+    FIRST_OBSERVATION_MISSING: "live_source_fill_first_observation_missing",
+    SOURCE_FILL_TOO_OLD: "live_source_fill_too_old",
     INVALID_SOURCE_PRICE: "live_invalid_source_price",
     PREEXISTING_SOURCE_POSITION: "live_preexisting_source_add",
     OPPOSITE_POSITION: "live_position_side_mismatch",
     ALLOCATION_INACTIVE: "live_allocation_inactive",
+    ALLOCATION_INACTIVE_ADD: "live_retained_source_add_blocked",
     PRICE_DRIFT_TOO_HIGH: "live_price_drift_too_high",
     SOURCE_POSITION_UNKNOWN: "live_source_position_unknown",
     MATCHING_POSITION_MISSING: "live_matching_position_missing",
@@ -285,26 +290,20 @@ def evaluate_live_entry_admission(
 ) -> LiveEntryAdmission:
     """Evaluate one entry against its immutable durable observation time."""
 
-    if first_observed_at is None:
-        return LiveEntryAdmission(
-            first_observed_at=None,
-            terminal_reason="live_source_fill_first_observation_missing",
-        )
+    reason = entry_admission_reason(fill, first_observed_at=first_observed_at, settings=settings)
     observed_at = (
-        first_observed_at.replace(tzinfo=UTC)
-        if first_observed_at.tzinfo is None
-        else first_observed_at
-    )
-    if source_fill_age_exceeds_entry_limit(
-        fill,
-        settings=settings,
-        now=observed_at,
-    ):
-        return LiveEntryAdmission(
-            first_observed_at=observed_at,
-            terminal_reason="live_source_fill_too_old",
+        None
+        if first_observed_at is None
+        else (
+            first_observed_at.replace(tzinfo=UTC)
+            if first_observed_at.tzinfo is None
+            else first_observed_at
         )
-    return LiveEntryAdmission(first_observed_at=observed_at, terminal_reason=None)
+    )
+    return LiveEntryAdmission(
+        first_observed_at=observed_at,
+        terminal_reason=live_decision_reason(reason) if reason is not None else None,
+    )
 
 
 def live_entry_preparation_expired(
@@ -2343,7 +2342,7 @@ async def close_live_positions_without_source(
                 {LIVE_SOURCE_FLAT_MARKER: {"observedAt": resolved_now.isoformat()}},
             )
             continue
-        if (resolved_now - observed_at).total_seconds() >= LIVE_SOURCE_FLAT_CLOSE_GRACE_SECONDS:
+        if source_flat_close_due(observed_at=observed_at, now=resolved_now):
             due_positions.append(position)
     await session.commit()
     if not due_positions:

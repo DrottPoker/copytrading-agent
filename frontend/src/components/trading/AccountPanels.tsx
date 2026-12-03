@@ -256,6 +256,17 @@ export function AccountDetailsPanel({
           { label: "Total allocated to sources", value: formatUsd(allocationUsd) },
           { label: "Fees paid", value: formatUsd(option.paper.feeUsd) },
           { label: "Funding", value: formatSignedUsd(decimal(option.paper.fundingUsd)) },
+          {
+            hint: "Fingerprint of the copy engine version and the copy and simulation settings that decide fills",
+            label: "Copy policy",
+            value: (
+              <span className="font-mono text-xs">
+                {option.paper.policyFingerprint ?? policy.fingerprint}, engine {policy.engineVersion}
+              </span>
+            ),
+          },
+          { label: "Policy running since", value: formatDateTime(option.paper.policyStartedAt) },
+          { label: "App version", value: option.paper.appVersion ?? "Not recorded yet" },
           { label: "Created", value: formatDateTime(option.paper.createdAt) },
           { label: "Last change", value: formatDateTime(option.paper.updatedAt) },
         ]
@@ -325,6 +336,55 @@ export function AccountDetailsPanel({
           riskLimits={riskLimits}
         />
       </div>
+      {view.policySegments.length > 0 ? (
+        <div className="border-t border-line">
+          <p className="px-3.5 pt-3 text-xs font-medium text-fg-3">Results by copy policy since the reset</p>
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Policy</th>
+                  <th>Fills between</th>
+                  <th className="num">Fills</th>
+                  <th className="num" title="Realized PnL minus fees of the fills decided under the policy">
+                    Realized, net
+                  </th>
+                  <th>Changed from current</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.policySegments.map((segment) => (
+                  <tr key={segment.key}>
+                    <td>
+                      {segment.current ? <Badge tone="positive">{segment.label}</Badge> : segment.label}
+                      {segment.fingerprint ? (
+                        <span className="sub font-mono">
+                          {segment.fingerprint}
+                          {segment.engineVersion ? `, engine ${segment.engineVersion}` : ""}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>
+                      {formatDateTime(segment.firstFilledAt)} and {formatDateTime(segment.lastFilledAt)}
+                      <span className="sub">
+                        {segment.appVersions.length > 0 ? segment.appVersions.join(", ") : "No app version recorded"}
+                      </span>
+                    </td>
+                    <td className="num">
+                      {formatInteger(segment.fillCount)}
+                      <span className="sub">{formatInteger(segment.copiedFillCount)} copied</span>
+                    </td>
+                    <td className="num">
+                      <Pnl value={segment.netRealizedUsd} />
+                    </td>
+                    <td className="max-w-[24rem] whitespace-normal break-words">{segment.changes}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
       {view.capitalBalances.length > 0 ? (
         <div className="border-t border-line">
           <p className="px-3.5 pt-3 text-xs font-medium text-fg-3">Capital by scope</p>

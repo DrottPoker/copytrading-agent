@@ -28,8 +28,41 @@ class LiveTradingAccountCreateRequest(CamelModel):
         return value
 
 
+# Bounds the acknowledgement list a start request may carry.
+MAX_ACKNOWLEDGED_PARITY_GAPS = 50
+
+
 class TradingAccountStatusRequest(CamelModel):
     status: Literal["disabled", "enabled", "exit_only"]
+    # Keys of the paper and live differences the operator accepts when enabling.
+    acknowledged_parity_gaps: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ACKNOWLEDGED_PARITY_GAPS,
+    )
+
+
+class LiveAccountStartRequest(CamelModel):
+    # Keys of the paper and live differences the operator accepts by starting.
+    acknowledged_parity_gaps: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ACKNOWLEDGED_PARITY_GAPS,
+    )
+
+
+class CopyParityGapRead(CamelModel):
+    key: str
+    title: str
+    detail: str
+    since_engine_version: str
+
+
+class CopyParityRead(CamelModel):
+    """Where live differs from the paper simulation; in sync only without gaps."""
+
+    engine_version: str
+    reviewed_engine_version: str
+    in_sync: bool
+    gaps: list[CopyParityGapRead]
 
 
 class TradingCapitalBalanceRead(CamelModel):
@@ -300,6 +333,7 @@ class TradingAccountsResponse(CamelModel):
     accounts: list[TradingAccountRead]
     live_trading_enabled: bool = False
     risk_limits: LiveRiskLimitsRead
+    copy_parity: CopyParityRead
     positions: list[TradingPositionRead] = Field(default_factory=list)
     recent_fills: list[TradingFillRead] = Field(default_factory=list)
     recent_orders: list[TradingOrderRead] = Field(default_factory=list)

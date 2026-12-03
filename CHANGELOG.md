@@ -4,6 +4,48 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-03
+
+### Paper trading mirrors live trading
+
+Three weeks of paper results could not be read as a forecast for live: paper
+and live gave the realtime slots in different orders, let retained sources add
+in paper only, judged entry age from different times, and closed abandoned
+copies at different times. Each rule is now the same in both engines, and the
+differences that remain are listed and enforced.
+
+- **Candidates get the realtime slots first.** The top ranked copy candidates
+  get the ten `userFills` slots before retained sources, which only hold open
+  copies, in paper and live alike.
+- **Exit watch.** A retained source without a slot is followed by the new
+  `copy-exit-watch` loop. About every 5 seconds
+  (`trading_copy_exit_watch_seconds`) it reads the source positions behind the
+  copied markets; when one shrinks, closes, or flips, the worker imports the
+  source's fills and runs paper and live copy recovery for it. These sources
+  show the status Exit watch.
+- **Reduce only is reduce only.** A retained source can no longer add to a
+  copied position in paper: adds are skipped with `retained_source_add_blocked`
+  as in live (`live_retained_source_add_blocked`).
+- **Entry age from the first observation.** Paper judges a late entry from the
+  stored first observation of the source fill, like live, and skips it with
+  `source_fill_too_old`.
+- **Same grace for flat sources.** Paper recovery closes a copy whose source
+  no longer holds the position only after the source stayed flat for the 60
+  second grace period live waits, instead of at once.
+- **Subscriptions change in place.** A changed wallet list is applied on the
+  open WebSocket with `unsubscribe` and `subscribe`, so the wallets that stay
+  lose no fills to a reconnect. WebSocket error messages are logged.
+- **Results by copy policy.** Paper fills and accounts record the app version
+  and a fingerprint of the copy engine version and copy settings. The account
+  page warns when the results since a reset mix policies, and Account details
+  lists the results per policy with the settings that changed.
+- **Parity registry.** `copy_parity.PARITY_GAPS` lists where live still
+  differs from paper; today that is paper's shared coins. While any difference
+  exists, every live account warns that live is not in sync with paper and
+  should not be used yet, and starting a live account requires accepting each
+  difference. A paper change that live does not get adds an entry and bumps
+  `COPY_ENGINE_VERSION`; a test fails until the registry is reviewed.
+
 ## 2026-11-27
 
 ### Version in the sidebar

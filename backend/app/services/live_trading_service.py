@@ -1,5 +1,6 @@
 import logging
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import blake2s
@@ -19,6 +20,8 @@ from app.integrations.hyperliquid_client import HyperliquidClient
 from app.integrations.hyperliquid_live_client import (
     HyperliquidLiveTradingClient,
 )
+from app.services.copy_parity import current_parity_gaps, unacknowledged_parity_gaps
+from app.services.copy_policy import COPY_ENGINE_VERSION
 from app.services.hyperliquid_account_mode import (
     user_abstraction_is_standard,
 )
@@ -406,6 +409,20 @@ async def load_owned_live_copy_source_wallets(
     return {str(source_wallet).lower() for _, source_wallet in owned_pairs if source_wallet}
 
 
+def validate_live_parity_acknowledged(acknowledged_parity_gaps: Collection[str]) -> None:
+    """Live starts only once the operator has accepted every way it differs from paper."""
+
+    missing = unacknowledged_parity_gaps(acknowledged_parity_gaps)
+    if missing:
+        raise LiveTradingServiceError(
+            "Live trading differs from the paper simulation, so paper results do not "
+            "predict it yet. Acknowledge each difference to start: "
+            + "; ".join(gap.title for gap in missing)
+            + ".",
+            status_code=409,
+        )
+
+
 async def start_live_trading_account(
     session: AsyncSession,
     *,
@@ -413,8 +430,10 @@ async def start_live_trading_account(
     settings: Settings,
     info_client: HyperliquidClient | None = None,
     actor: str = "dashboard",
+    acknowledged_parity_gaps: Collection[str] = (),
 ) -> TradingAccount:
     validate_live_trading_configuration(settings)
+    validate_live_parity_acknowledged(acknowledged_parity_gaps)
     try:
         async with job_lock(
             session,
@@ -524,6 +543,9 @@ async def start_live_trading_account(
                         "reconciliationRunId": str(result.run_id) if result.run_id else None,
                         "lifecycleVersion": account.lifecycle_version,
                         "lossLimitsRestart": loss_limits_restart,
+                        "copyEngineVersion": COPY_ENGINE_VERSION,
+                        # The differences from paper the operator accepted by starting.
+                        "acknowledgedParityGaps": [gap.key for gap in current_parity_gaps()],
                     },
                 )
                 await session.flush()

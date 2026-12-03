@@ -203,7 +203,7 @@ describe("summarizeCopySourceStatuses", () => {
         { monitorStatus: "monitored", sourceState: "waiting_for_trades" },
         { monitorStatus: "waiting", sourceState: "waiting_for_slot" },
       ]),
-    ).toEqual({ connecting: 0, monitored: 2, offline: 0, trading: 1, waiting: 1 });
+    ).toEqual({ connecting: 0, exitWatch: 0, monitored: 2, offline: 0, trading: 1, waiting: 1 });
   });
 
   it("counts all monitored sources even when only two manage open exposure", () => {
@@ -214,13 +214,14 @@ describe("summarizeCopySourceStatuses", () => {
           sourceState: index < 2 ? ("trading" as const) : ("entries_paused" as const),
         })),
       ),
-    ).toEqual({ connecting: 0, monitored: 10, offline: 0, trading: 2, waiting: 0 });
+    ).toEqual({ connecting: 0, exitWatch: 0, monitored: 10, offline: 0, trading: 2, waiting: 0 });
   });
 });
 
 describe("resolveCurrentMonitorStatus", () => {
   const realtimeMonitoring = {
     desiredWallets: ["0xconnected", "0xpending"],
+    exitWatchedWallets: ["0xretained"],
     monitoredWallets: ["0xconnected"],
     status: "connecting" as const,
     updatedAt: "2026-01-01T00:00:00Z",
@@ -245,6 +246,12 @@ describe("resolveCurrentMonitorStatus", () => {
       "waiting",
     );
   });
+
+  it("shows a retained source without a slot on exit watch while the worker polls it", () => {
+    expect(resolveCurrentMonitorStatus({ hasRealtimeSlot: false, realtimeMonitoring, sourceWallet: "0xRetained" })).toBe(
+      "exit_watch",
+    );
+  });
 });
 
 describe("live copy source visibility", () => {
@@ -266,6 +273,7 @@ describe("live copy source visibility", () => {
         livePositionSources: monitoredWallets.slice(0, 2),
         realtimeMonitoring: {
           desiredWallets: monitoredWallets,
+          exitWatchedWallets: [],
           monitoredWallets,
           status: "connected",
           updatedAt: "2026-01-01T00:00:00Z",

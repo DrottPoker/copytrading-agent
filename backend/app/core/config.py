@@ -353,6 +353,7 @@ TRADING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
         "trading_copy_source_state_cache_max_age_seconds"
     ),
     ("copy", "source_state_refresh_seconds"): "trading_copy_source_state_refresh_seconds",
+    ("copy", "exit_watch_seconds"): "trading_copy_exit_watch_seconds",
 }
 LIVE_TRADING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("account", "capital_mode"): "live_trading_capital_mode",
@@ -479,6 +480,8 @@ class Settings(BaseSettings):
     # Source account state reused for pure entries; 0 always fetches fresh state.
     trading_copy_source_state_cache_max_age_seconds: float = Field(default=15, ge=0, le=300)
     trading_copy_source_state_refresh_seconds: float = Field(default=5, ge=1, le=300)
+    # Poll interval for the exits of retained sources without a realtime slot; 0 turns it off.
+    trading_copy_exit_watch_seconds: float = Field(default=5, ge=0, le=300)
     paper_copy_enabled: bool = True
     paper_copy_accounts: list[PaperTradingAccountConfig] = Field(
         default_factory=list,

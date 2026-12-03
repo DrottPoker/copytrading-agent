@@ -1657,6 +1657,25 @@ class PaperTradingAccount(Base, TimestampMixin, UpdatedAtMixin):
     # A reset keeps the fills, so account statistics count only fills after it.
     balance_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     config_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The app version and copy policy the trading worker decides with, and when
+    # the account moved onto that policy.
+    app_version: Mapped[str | None] = mapped_column(Text)
+    policy_fingerprint: Mapped[str | None] = mapped_column(Text)
+    policy_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CopyPolicy(Base):
+    """A copy policy the trading worker ran: the engine version and settings it fingerprints."""
+
+    __tablename__ = "copy_policies"
+
+    fingerprint: Mapped[str] = mapped_column(Text, primary_key=True)
+    engine_version: Mapped[str] = mapped_column(Text, nullable=False)
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    first_app_version: Mapped[str] = mapped_column(Text, nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
 
 class PaperAccountEquitySnapshot(Base):
@@ -1775,6 +1794,8 @@ class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
     fee_usd: Mapped[Decimal] = mapped_column(Numeric, nullable=False, server_default=text("0"))
     funding_usd: Mapped[Decimal] = mapped_column(Numeric, nullable=False, server_default=text("0"))
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # When recovery first saw the source without this position, as live marks it.
+    source_flat_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PaperCopyFill(Base, TimestampMixin):
@@ -1828,6 +1849,10 @@ class PaperCopyFill(Base, TimestampMixin):
     skipped_reason: Mapped[str | None] = mapped_column(Text)
     filled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     raw_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The app version and copy policy the fill was decided under; null for
+    # fills from before policies were recorded.
+    app_version: Mapped[str | None] = mapped_column(Text)
+    policy_fingerprint: Mapped[str | None] = mapped_column(Text)
 
     @property
     def source_account_value_usd(self) -> Decimal | None:

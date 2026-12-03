@@ -2,11 +2,13 @@ import type {
   PaperAccountPerformanceResponse,
   PaperClosedTrade,
   PaperCopyAllocation,
+  PaperPolicySegment,
   PaperTradingAccount,
   PaperTradingSummaryResponse,
   PaperWalletPerformance,
 } from "@/types/paper";
 import type {
+  CopyParity,
   LiveCopyDecision,
   TradingAccount,
   TradingAccountsResponse,
@@ -195,6 +197,7 @@ export function tradingAccounts(overrides: Partial<TradingAccountsResponse> = {}
       entryIntentTtlSeconds: 30,
       reduceOnlyWhenStopped: true,
     },
+    copyParity: { engineVersion: "2026-12-03", gaps: [], inSync: true, reviewedEngineVersion: "2026-12-03" },
     positions: [],
     closedTrades: [],
     recentFills: [],
@@ -206,10 +209,30 @@ export function tradingAccounts(overrides: Partial<TradingAccountsResponse> = {}
   };
 }
 
+/** Live out of sync with paper by one shared-coin difference. */
+export function outOfSyncParity(overrides: Partial<CopyParity> = {}): CopyParity {
+  return {
+    engineVersion: "2026-12-03",
+    gaps: [
+      {
+        detail: "Live reserves each coin for one source.",
+        key: "shared_coin_positions",
+        sinceEngineVersion: "2026-12-03",
+        title: "Paper lets several sources share a coin",
+      },
+    ],
+    inSync: false,
+    reviewedEngineVersion: "2026-12-03",
+    ...overrides,
+  };
+}
+
 export function paperSummary(overrides: Partial<PaperTradingSummaryResponse> = {}): PaperTradingSummaryResponse {
   return {
     policy: {
       enabled: true,
+      engineVersion: "2026-12-03",
+      fingerprint: "9ce3f4509f8f",
       topWalletCount: 10,
       sourceAllocationPct: "0.2",
       maxTotalAllocationPct: "2",
@@ -234,6 +257,7 @@ export function paperSummary(overrides: Partial<PaperTradingSummaryResponse> = {
       status: "connected",
       desiredWallets: [],
       monitoredWallets: [],
+      exitWatchedWallets: [],
       workerRole: "trading",
       workerInstanceId: "worker-1",
       updatedAt: "2026-01-01T00:00:00Z",
@@ -347,7 +371,28 @@ export function paperPerformance(
       currentStreakKind: "win",
     },
     closedTrades: [paperClosedTrade()],
+    policyFingerprint: "9ce3f4509f8f",
+    policyStartedAt: "2025-12-31T00:00:00Z",
+    policySegments: [policySegment()],
+    policyMixed: false,
     updatedAt: "2026-01-01T00:16:00Z",
+    ...overrides,
+  };
+}
+
+export function policySegment(overrides: Partial<PaperPolicySegment> = {}): PaperPolicySegment {
+  return {
+    policyFingerprint: "9ce3f4509f8f",
+    engineVersion: "2026-12-03",
+    appVersions: ["2026-12-03 abc1234"],
+    fillCount: 12,
+    copiedFillCount: 10,
+    realizedPnlUsd: "20",
+    feeUsd: "1",
+    firstFilledAt: "2026-01-01T00:00:00Z",
+    lastFilledAt: "2026-01-01T00:15:00Z",
+    isCurrent: true,
+    changedSettings: [],
     ...overrides,
   };
 }

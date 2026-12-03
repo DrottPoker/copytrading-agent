@@ -37,6 +37,8 @@ import {
   liveAccountEquity,
   liveReconciliationIsStale,
 } from "./live";
+import { buildParityNotice } from "./parity";
+import { buildPolicyMixNotice, policySegmentRows } from "./policy";
 import { buildLiveSourceRows, buildPaperSourceRows, buildSourceLabels, sumNumbers } from "./sources";
 import type {
   AccountNotice,
@@ -214,6 +216,10 @@ function buildPaperAccountView(
       tone: "warning",
     });
   }
+  const policyNotice = buildPolicyMixNotice(performance);
+  if (policyNotice) {
+    notices.push(policyNotice);
+  }
   return {
     accountKey: account.key,
     accountType: "paper",
@@ -228,6 +234,7 @@ function buildPaperAccountView(
       .sort((left, right) => dateMs(right.at) - dateMs(left.at)),
     marketRows: buildMarketRows(positions),
     notices,
+    policySegments: policySegmentRows(performance?.policySegments ?? []),
     positions: positions.map(paperPositionRow).sort(compareRowsOldestFirst),
     sources: buildPaperSourceRows(summary, account.key),
     summary: paperAccountSummary(account),
@@ -245,6 +252,11 @@ function buildLiveAccountView(
   const fills = tradingAccounts.recentFills.filter((fill) => fill.accountKey === account.key);
   const orders = tradingAccounts.recentOrders.filter((order) => order.accountKey === account.key);
   const notices: AccountNotice[] = [];
+  // First, so nobody reads live results without knowing live differs from paper.
+  const parityNotice = buildParityNotice(tradingAccounts.copyParity);
+  if (parityNotice) {
+    notices.push(parityNotice);
+  }
   if (!tradingAccounts.liveTradingEnabled) {
     notices.push({
       detail: "Set LIVE_TRADING_ENABLED=true in .env and restart the services before starting a live account.",
@@ -272,6 +284,7 @@ function buildLiveAccountView(
     executions: buildLiveExecutionRows(fills, orders, sourceLabels),
     marketRows: buildMarketRows(display),
     notices,
+    policySegments: [],
     positions: display.map((position) => livePositionRow(position, sourceLabels)).sort(compareRowsOldestFirst),
     sources: buildLiveSourceRows({
       account,

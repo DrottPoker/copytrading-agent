@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import signal
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -20,6 +21,7 @@ from app.integrations.hyperliquid_info_budget import (
 from app.integrations.hyperliquid_live_client import HyperliquidLiveTradingClient
 from app.integrations.hyperliquid_ws_client import (
     HyperliquidWebSocketError,
+    UserFillsSubscriptions,
     stream_all_mids,
     stream_user_fills,
 )
@@ -29,6 +31,7 @@ from app.services.copy_execution_cache import (
     LiveCopyLaneSyncTracker,
     SourceAccountStateCache,
 )
+from app.services.copy_policy import record_copy_policy
 from app.services.copy_signal_service import (
     SourceStateCache,
     source_fill_from_wallet_fill,
@@ -36,7 +39,16 @@ from app.services.copy_signal_service import (
 )
 from app.services.copy_types import CopyAllocationCache, CopyBatchResult
 from app.services.discovery_service import run_discovery_import
-from app.services.fill_catch_up_service import catch_up_fills_after_snapshot
+from app.services.exit_watch_service import (
+    ExitWatchPass,
+    ExitWatchState,
+    load_exit_watch_markets,
+    watch_source_exits,
+)
+from app.services.fill_catch_up_service import (
+    catch_up_fills_after_snapshot,
+    catch_up_fills_since_last_poll,
+)
 from app.services.fill_import_service import FillImportStorageLimitError
 from app.services.job_lock_service import JobLockAlreadyHeldError, job_lock
 from app.services.live_close_service import enforce_live_hard_stop, resume_live_close_all_operations
@@ -92,7 +104,10 @@ from app.services.realtime_execution_inbox_service import (
     retry_realtime_execution,
 )
 from app.services.realtime_fill_service import StoredRealtimeFills, store_realtime_fills
-from app.services.realtime_subscription_state_service import mark_realtime_subscription_state
+from app.services.realtime_subscription_state_service import (
+    mark_exit_watch_state,
+    mark_realtime_subscription_state,
+)
 from app.services.wallet_cleanup_service import prune_all_wallets
 from app.services.wallet_score_service import recalculate_wallet_scores
 from app.services.worker_heartbeat_service import delete_worker_heartbeat, mark_worker_heartbeat
@@ -134,6 +149,54 @@ class CopyExecutionResources:
     allocation_cache: CopyAllocationCache
     source_state_cache: SourceStateCache | None
     lane_sync_tracker: LiveCopyLaneSyncTracker
+
+
+class CopyRecoveryRequests:
+    """Sources a copy recovery loop replays right away instead of at its next pass.
+
+    The exit watcher requests a source after it stored the fills of an exit, so
+    the copies follow within seconds. A request that meets another recovery
+    holding the job lock is kept and tried again shortly.
+    """
+
+    def __init__(self, *, retry_seconds: float = 1.0) -> None:
+        self.retry_seconds = retry_seconds
+        self._sources: set[str] = set()
+        self._requested = asyncio.Event()
+
+    def request(self, source_wallets: Iterable[str]) -> None:
+        sources = {source.lower() for source in source_wallets if source}
+        if not sources:
+            return
+        self._sources.update(sources)
+        self._requested.set()
+
+    def retry_later(self, source_wallet: str) -> None:
+        self._sources.add(source_wallet.lower())
+
+    def take(self) -> list[str]:
+        sources = sorted(self._sources)
+        self._sources.clear()
+        self._requested.clear()
+        return sources
+
+    async def wait(self, stop_event: asyncio.Event, timeout: float) -> None:
+        """Wait for a request, the stop, or the timeout; a kept retry shortens it."""
+
+        if self._sources:
+            timeout = min(timeout, self.retry_seconds)
+        if timeout <= 0 or self._requested.is_set():
+            return
+        waiters = (
+            asyncio.ensure_future(self._requested.wait()),
+            asyncio.ensure_future(stop_event.wait()),
+        )
+        try:
+            await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
 
 
 def build_copy_execution_resources(settings: Any) -> CopyExecutionResources:
@@ -500,6 +563,8 @@ async def run_monitor_loops(
             ),
         )
 
+    paper_recovery_requests = CopyRecoveryRequests()
+    live_recovery_requests = CopyRecoveryRequests()
     if runs_trading and settings.paper_trading_enabled and settings.paper_copy_enabled:
         add_supervised(
             "paper-risk",
@@ -518,6 +583,7 @@ async def run_monitor_loops(
                 stop_event=stop_event,
                 settings=settings,
                 price_cache=price_cache,
+                recovery_requests=paper_recovery_requests,
             ),
         )
 
@@ -530,6 +596,29 @@ async def run_monitor_loops(
                 stop_event=stop_event,
                 settings=settings,
                 price_cache=price_cache,
+                recovery_requests=live_recovery_requests,
+            ),
+        )
+
+    if runs_trading and copy_resources is not None and settings.trading_copy_exit_watch_seconds > 0:
+        exit_watch_requests = [
+            *(
+                [paper_recovery_requests]
+                if settings.paper_trading_enabled and settings.paper_copy_enabled
+                else []
+            ),
+            *([live_recovery_requests] if live_copy_processing_enabled(settings) else []),
+        ]
+        add_supervised(
+            "copy-exit-watch",
+            lambda: run_copy_exit_watch_loop(
+                sessionmaker=sessionmaker,
+                redis=redis,
+                stop_event=stop_event,
+                settings=settings,
+                copy_resources=copy_resources,
+                runtime=runtime,
+                recovery_requests=exit_watch_requests,
             ),
         )
 
@@ -701,17 +790,19 @@ async def run_realtime_monitor_loop(
             payload={"walletAddresses": wallet_addresses},
         )
 
-        subscribed_wallet_addresses = wallet_addresses.copy()
+        # One connection follows the slot wallets; a changed set is applied to it
+        # with subscribe and unsubscribe messages instead of a reconnect.
+        subscriptions = UserFillsSubscriptions(wallet_addresses)
 
         async def handle_message(
             message: dict[str, Any],
-            wallet_addresses_for_subscription: list[str] = subscribed_wallet_addresses,
+            followed: UserFillsSubscriptions = subscriptions,
         ) -> None:
             await handle_websocket_message(
                 message,
                 sessionmaker=sessionmaker,
                 redis=redis,
-                wallet_addresses=wallet_addresses_for_subscription,
+                wallet_addresses=followed.wallets,
                 settings=settings,
                 price_cache=price_cache,
                 execution_queue=execution_queue,
@@ -738,7 +829,7 @@ async def run_realtime_monitor_loop(
         stream_task = asyncio.create_task(
             stream_user_fills(
                 settings=settings,
-                wallet_addresses=wallet_addresses,
+                subscriptions=subscriptions,
                 on_message=handle_message,
                 on_subscribed=handle_subscribed,
                 stop_event=stop_event,
@@ -760,6 +851,8 @@ async def run_realtime_monitor_loop(
                     settings=settings,
                     allocation_cache=allocation_cache,
                 )
+                # A subscription that stayed unacknowledged for a whole refresh
+                # interval gets a fresh connection.
                 if runtime is not None and runtime.realtime_subscription_status == "connecting":
                     logger.warning(
                         "realtime subscription acknowledgement incomplete desired=%s monitored=%s",
@@ -769,7 +862,16 @@ async def run_realtime_monitor_loop(
                     stream_task.cancel()
                     await asyncio.gather(stream_task, return_exceptions=True)
                     break
-                if refreshed_wallet_addresses == subscribed_wallet_addresses:
+                if not refreshed_wallet_addresses:
+                    logger.info(
+                        "realtime wallet subscriptions emptied old=%s",
+                        ",".join(subscriptions.wallets),
+                    )
+                    stream_task.cancel()
+                    await asyncio.gather(stream_task, return_exceptions=True)
+                    break
+                previous_wallets = subscriptions.wallets
+                if not subscriptions.update(refreshed_wallet_addresses):
                     if runtime is not None:
                         await persist_realtime_subscription_runtime(
                             sessionmaker=sessionmaker,
@@ -778,14 +880,41 @@ async def run_realtime_monitor_loop(
                         )
                     continue
 
+                # The runtime learns the new wallets before the stream sends a
+                # subscribe, so their acknowledgements are counted.
+                if runtime is not None:
+                    runtime.mark_realtime_subscription_changed(subscriptions.wallets)
+                added = [
+                    wallet for wallet in subscriptions.wallets if wallet not in previous_wallets
+                ]
+                removed = [
+                    wallet for wallet in previous_wallets if wallet not in subscriptions.wallets
+                ]
                 logger.info(
-                    "realtime wallet subscriptions changed old=%s new=%s",
-                    ",".join(subscribed_wallet_addresses),
-                    ",".join(refreshed_wallet_addresses),
+                    "realtime wallet subscriptions changed added=%s removed=%s",
+                    ",".join(added),
+                    ",".join(removed),
                 )
-                stream_task.cancel()
-                await asyncio.gather(stream_task, return_exceptions=True)
-                break
+                if runtime is not None:
+                    await persist_realtime_subscription_runtime(
+                        sessionmaker=sessionmaker,
+                        runtime=runtime,
+                        settings=settings,
+                    )
+                await publish_event(
+                    redis,
+                    event_type="system",
+                    channel="events:system",
+                    message=(
+                        "Realtime wallet subscriptions changed: "
+                        f"{len(added)} added, {len(removed)} removed."
+                    ),
+                    payload={
+                        "walletAddresses": list(subscriptions.wallets),
+                        "added": added,
+                        "removed": removed,
+                    },
+                )
         except TimeoutError:
             logger.info("refreshing realtime wallet subscriptions")
         except HyperliquidWebSocketError as exc:
@@ -985,7 +1114,7 @@ async def load_realtime_wallets(
         async with sessionmaker() as session:
             allocations = await refresh_copy_allocations(session, settings=settings)
             live_accounts = await load_live_accounts_for_source_copy(session, source_wallet="")
-            owned_account_source_pairs = await synchronize_live_copy_lanes(
+            await synchronize_live_copy_lanes(
                 session,
                 accounts=live_accounts,
                 active_source_wallets={
@@ -996,18 +1125,13 @@ async def load_realtime_wallets(
             )
             await session.commit()
         store_copy_allocations(allocation_cache, allocations)
-        owned_source_wallets = sorted(
-            {source_wallet for _, source_wallet in owned_account_source_pairs}
-        )
-        return (
-            owned_source_wallets
-            + [
-                allocation.source_wallet
-                for allocation in allocations.values()
-                if allocation.has_realtime_slot
-                and allocation.source_wallet not in owned_source_wallets
-            ]
-        )[:max_wallets]
+        # The allocation decides the slots for paper and live alike: candidates
+        # first. Sources with exposure but no slot are followed by the exit watcher.
+        return [
+            allocation.source_wallet
+            for allocation in allocations.values()
+            if allocation.has_realtime_slot
+        ][:max_wallets]
 
     tier_priority = case(
         (WatchedWallet.polling_tier == "active", 0),
@@ -1317,18 +1441,54 @@ async def run_paper_copy_recovery_loop(
     stop_event: asyncio.Event,
     settings: Any,
     price_cache: MarketPriceCache | None = None,
+    recovery_requests: CopyRecoveryRequests | None = None,
 ) -> None:
-    while not stop_event.is_set():
-        await sleep_until_stop(stop_event, settings.paper_copy_recovery_interval_seconds)
-        if stop_event.is_set():
-            return
-        await run_paper_copy_recovery_once(
+    async def recover(source_wallet: str | None) -> CopyBatchResult | None:
+        return await run_paper_copy_recovery_once(
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
-            source_wallet=None,
+            source_wallet=source_wallet,
             price_cache=price_cache,
+            log_lock_contention=source_wallet is None,
         )
+
+    await run_copy_recovery_schedule(
+        recover=recover,
+        stop_event=stop_event,
+        interval_seconds=settings.paper_copy_recovery_interval_seconds,
+        recovery_requests=recovery_requests,
+    )
+
+
+async def run_copy_recovery_schedule(
+    *,
+    recover: Callable[[str | None], Awaitable[CopyBatchResult | None]],
+    stop_event: asyncio.Event,
+    interval_seconds: float,
+    recovery_requests: CopyRecoveryRequests | None,
+) -> None:
+    """Run a full recovery pass every interval, and requested sources right away."""
+
+    clock = asyncio.get_running_loop()
+    next_full_pass_at = clock.time() + interval_seconds
+    while not stop_event.is_set():
+        timeout = max(next_full_pass_at - clock.time(), 0)
+        if recovery_requests is None:
+            await sleep_until_stop(stop_event, timeout)
+        else:
+            await recovery_requests.wait(stop_event, timeout)
+        if stop_event.is_set():
+            return
+        if recovery_requests is not None:
+            for source_wallet in recovery_requests.take():
+                if await recover(source_wallet) is None:
+                    # Another recovery holds the job lock; try again shortly.
+                    recovery_requests.retry_later(source_wallet)
+        if clock.time() < next_full_pass_at:
+            continue
+        await recover(None)
+        next_full_pass_at = clock.time() + interval_seconds
 
 
 async def run_paper_copy_recovery_once(
@@ -1339,7 +1499,9 @@ async def run_paper_copy_recovery_once(
     source_wallet: str | None,
     price_cache: MarketPriceCache | None = None,
     log_lock_contention: bool = True,
-) -> CopyBatchResult:
+) -> CopyBatchResult | None:
+    """Replay stored fills for paper; None when another recovery holds the job lock."""
+
     try:
         async with sessionmaker() as session:
             async with job_lock(
@@ -1383,7 +1545,7 @@ async def run_paper_copy_recovery_once(
     except JobLockAlreadyHeldError as exc:
         log = logger.info if log_lock_contention else logger.debug
         log("paper copy recovery skipped: %s", exc)
-        return CopyBatchResult()
+        return None
     except Exception as exc:
         logger.exception("paper copy recovery failed source_wallet=%s", source_wallet or "all")
         await publish_event(
@@ -1403,19 +1565,25 @@ async def run_live_copy_recovery_loop(
     stop_event: asyncio.Event,
     settings: Any,
     price_cache: MarketPriceCache | None = None,
+    recovery_requests: CopyRecoveryRequests | None = None,
 ) -> None:
-    while not stop_event.is_set():
-        await sleep_until_stop(stop_event, settings.paper_copy_recovery_interval_seconds)
-        if stop_event.is_set():
-            return
-        await run_live_copy_recovery_once(
+    async def recover(source_wallet: str | None) -> CopyBatchResult | None:
+        return await run_live_copy_recovery_once(
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
-            source_wallet=None,
+            source_wallet=source_wallet,
             price_cache=price_cache,
+            log_lock_contention=source_wallet is None,
             origin=LIVE_COPY_ORIGIN_PERIODIC_RECOVERY,
         )
+
+    await run_copy_recovery_schedule(
+        recover=recover,
+        stop_event=stop_event,
+        interval_seconds=settings.paper_copy_recovery_interval_seconds,
+        recovery_requests=recovery_requests,
+    )
 
 
 async def run_startup_copy_recovery_once(
@@ -1453,7 +1621,9 @@ async def run_live_copy_recovery_once(
     price_cache: MarketPriceCache | None = None,
     log_lock_contention: bool = True,
     origin: LiveCopyProcessingOrigin = LIVE_COPY_ORIGIN_PERIODIC_RECOVERY,
-) -> CopyBatchResult:
+) -> CopyBatchResult | None:
+    """Queue stored fills for live; None when another recovery holds the job lock."""
+
     try:
         async with sessionmaker() as session:
             async with job_lock(
@@ -1488,7 +1658,7 @@ async def run_live_copy_recovery_once(
     except JobLockAlreadyHeldError as exc:
         log = logger.info if log_lock_contention else logger.debug
         log("live copy recovery skipped: %s", exc)
-        return CopyBatchResult()
+        return None
     except Exception as exc:
         logger.exception("live copy recovery failed source_wallet=%s", source_wallet or "all")
         await publish_event(
@@ -1812,7 +1982,7 @@ async def handle_websocket_message(
     *,
     sessionmaker: Any,
     redis: Any,
-    wallet_addresses: list[str],
+    wallet_addresses: Collection[str],
     settings: Any,
     price_cache: MarketPriceCache | None = None,
     execution_queue: asyncio.Queue[RealtimeExecutionWorkItem] | None = None,
@@ -1821,6 +1991,11 @@ async def handle_websocket_message(
 ) -> None:
     channel = message.get("channel")
     if channel in {"subscriptionResponse", "pong"}:
+        return
+    if channel == "error":
+        # A rejected subscribe or unsubscribe; an unacknowledged wallet makes
+        # the realtime loop reconnect at its next refresh.
+        logger.warning("realtime websocket error message=%s", message.get("data"))
         return
     if channel != "userFills":
         logger.debug("ignored websocket channel=%s", channel)
@@ -2466,6 +2641,7 @@ async def run_paper_risk_loop(
     state = PaperRiskLoopState()
     async with HyperliquidClient(settings) as client:
         while not stop_event.is_set():
+            await record_copy_policy_once(sessionmaker, settings=settings)
             result = await run_paper_risk_once(
                 sessionmaker,
                 client=client,
@@ -2482,6 +2658,17 @@ async def run_paper_risk_loop(
                 )
             await run_paper_hard_stops(sessionmaker, client=client, settings=settings)
             await sleep_until_stop(stop_event, settings.paper_copy_risk_check_seconds)
+
+
+async def record_copy_policy_once(sessionmaker: Any, *, settings: Any) -> None:
+    """Keep the policy registry and the paper accounts on the running copy policy."""
+
+    try:
+        async with sessionmaker() as session:
+            await record_copy_policy(session, settings=settings)
+            await session.commit()
+    except Exception:
+        logger.exception("copy policy record failed")
 
 
 async def run_source_state_warmup_loop(
@@ -2512,6 +2699,132 @@ async def run_source_state_warmup_loop(
                     refresh_after_seconds=refresh_seconds,
                 )
             await sleep_until_stop(stop_event, refresh_seconds)
+
+
+async def run_copy_exit_watch_loop(
+    *,
+    sessionmaker: Any,
+    redis: Any,
+    stop_event: asyncio.Event,
+    settings: Any,
+    copy_resources: CopyExecutionResources,
+    runtime: WorkerRuntimeState,
+    recovery_requests: Iterable[CopyRecoveryRequests],
+) -> None:
+    """Poll retained sources without a realtime slot and fetch the fills of their exits."""
+
+    state = ExitWatchState()
+    requests = tuple(recovery_requests)
+    # Background priority: polling never delays an execution request.
+    async with HyperliquidClient(settings) as client:
+        while not stop_event.is_set():
+            await run_copy_exit_watch_once(
+                sessionmaker=sessionmaker,
+                redis=redis,
+                settings=settings,
+                client=client,
+                state=state,
+                allocation_cache=copy_resources.allocation_cache,
+                runtime=runtime,
+                recovery_requests=requests,
+            )
+            await sleep_until_stop(stop_event, settings.trading_copy_exit_watch_seconds)
+
+
+async def run_copy_exit_watch_once(
+    *,
+    sessionmaker: Any,
+    redis: Any,
+    settings: Any,
+    client: HyperliquidClient,
+    state: ExitWatchState,
+    allocation_cache: CopyAllocationCache,
+    runtime: WorkerRuntimeState,
+    recovery_requests: tuple[CopyRecoveryRequests, ...],
+) -> ExitWatchPass | None:
+    allocations = allocation_cache.fresh()
+    if allocations is None:
+        # The realtime loop refreshes the slots; without them no source is known to lack one.
+        return None
+    slot_sources = {
+        source_wallet
+        for source_wallet, allocation in allocations.items()
+        if allocation.has_realtime_slot
+    }
+    async with sessionmaker() as session:
+        markets = await load_exit_watch_markets(session, excluded_sources=slot_sources)
+    watch_pass = await watch_source_exits(client=client, state=state, markets_by_source=markets)
+    handled: list[str] = []
+    for source_wallet, positions in watch_pass.triggered.items():
+        if await catch_up_exit_fills(
+            sessionmaker=sessionmaker,
+            redis=redis,
+            settings=settings,
+            client=client,
+            source_wallet=source_wallet,
+        ):
+            state.record(source_wallet, positions)
+            handled.append(source_wallet)
+    if handled:
+        logger.info("exit watch requested copy recovery sources=%s", ",".join(handled))
+        for requests in recovery_requests:
+            requests.request(handled)
+    try:
+        async with sessionmaker() as session:
+            await mark_exit_watch_state(
+                session,
+                watched_wallets=watch_pass.watched_sources,
+                worker_instance_id=runtime.instance_id,
+            )
+            await session.commit()
+    except Exception:
+        logger.exception("exit watch state update failed")
+    return watch_pass
+
+
+async def catch_up_exit_fills(
+    *,
+    sessionmaker: Any,
+    redis: Any,
+    settings: Any,
+    client: HyperliquidClient,
+    source_wallet: str,
+) -> bool:
+    """Store the fills of a watched source's exit; False keeps the exit for the next pass."""
+
+    try:
+        async with sessionmaker() as session:
+            result = await catch_up_fills_since_last_poll(
+                session,
+                wallet_address=source_wallet,
+                observed_at=datetime.now(UTC),
+                settings=settings,
+                client=client,
+            )
+    except FillImportStorageLimitError as exc:
+        # Retrying cannot help while the database is full. Recovery still closes
+        # copies of sources that went flat from the source state.
+        logger.warning("exit watch fill catch-up skipped wallet=%s error=%s", source_wallet, exc)
+        return True
+    except Exception:
+        logger.exception("exit watch fill catch-up failed wallet=%s", source_wallet)
+        return False
+    if result.status == "imported" and result.inserted > 0:
+        await publish_event(
+            redis,
+            event_type="copy_exit_watch",
+            channel="events:fills",
+            message=(
+                f"Exit watch fetched {result.inserted} fills for {short_address(source_wallet)}."
+            ),
+            payload={
+                "walletAddress": source_wallet,
+                "inserted": result.inserted,
+                "historyComplete": result.history_complete,
+                "startTimeMs": result.start_time_ms,
+            },
+        )
+    return True
 
 
 async def sleep_until_stop(stop_event: asyncio.Event, seconds: float) -> None:
