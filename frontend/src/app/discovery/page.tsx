@@ -19,9 +19,9 @@ import {
 } from "@/components/ui/primitives";
 import { statusTone, type Tone } from "@/components/ui/tone";
 import {
-  getAnalytics,
   getDiscoveryCandidates,
   getDiscoveryRuns,
+  getDiscoverySourceFunnel,
   getDiscoverySources,
   getOperationStatuses,
   getOpsHealth,
@@ -59,9 +59,9 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
   const status = first(params.status);
   const page = Math.max(0, Number.parseInt(first(params.page) || "1", 10) - 1 || 0);
 
-  const [sources, analytics, runs, operations, ops, candidates, rejected] = await Promise.all([
+  const [sources, discoverySources, runs, operations, ops, candidates, rejected] = await Promise.all([
     getDiscoverySources(),
-    getAnalytics(),
+    getDiscoverySourceFunnel(),
     getDiscoveryRuns(15),
     getOperationStatuses(),
     getOpsHealth(),
@@ -69,7 +69,7 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
     getDiscoveryCandidates({ limit: 500, status: "rejected" }),
   ]);
 
-  const funnel = analytics?.discoverySources ?? [];
+  const funnel = discoverySources ?? [];
   const totals = funnel.reduce(
     (sum, row) => ({
       accepted: sum.accepted + row.accepted,

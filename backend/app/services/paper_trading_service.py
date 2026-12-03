@@ -56,6 +56,7 @@ from app.services.copy_decision import (
     entry_precheck,
     source_flat_close_due,
 )
+from app.services.copy_outcomes import planned_copy_action
 from app.services.copy_policy import (
     COPY_ENGINE_VERSION,
     copy_policy_fingerprint,
@@ -3961,6 +3962,7 @@ def paper_copy_fill(
         sequence_index=part.sequence_index,
         coin=str(fill.get("coin") or ""),
         action=action,
+        planned_action=planned_copy_action(part.action),
         side=part.side,
         price=price,
         size=size,

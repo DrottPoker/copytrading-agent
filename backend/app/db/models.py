@@ -1807,6 +1807,11 @@ class PaperCopyFill(Base, TimestampMixin):
             ")",
             name="ck_paper_copy_fills_action",
         ),
+        CheckConstraint(
+            "planned_action is null or "
+            "planned_action in ('open', 'close', 'flip_close', 'flip_open')",
+            name="ck_paper_copy_fills_planned_action",
+        ),
         CheckConstraint("side in ('long', 'short')", name="ck_paper_copy_fills_side"),
         UniqueConstraint(
             "account_key",
@@ -1829,6 +1834,10 @@ class PaperCopyFill(Base, TimestampMixin):
     sequence_index: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     coin: Mapped[str] = mapped_column(Text, nullable=False)
     action: Mapped[str] = mapped_column(Text, nullable=False)
+    # What the copy engine planned for this source fill part, kept on skips so
+    # analytics can tell a missed entry from a skipped exit; null for paper
+    # liquidations and source fills the engine could not plan.
+    planned_action: Mapped[str | None] = mapped_column(Text)
     side: Mapped[str | None] = mapped_column(Text)
     price: Mapped[Decimal | None] = mapped_column(Numeric)
     size: Mapped[Decimal | None] = mapped_column(Numeric)

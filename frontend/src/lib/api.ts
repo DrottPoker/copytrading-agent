@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { AnalyticsResponse } from "@/types/analytics";
+import type { AnalyticsDiscoverySourceRow, AnalyticsPeriod, AnalyticsResponse } from "@/types/analytics";
 import type { LiveEventListResponse } from "@/types/event";
 import type { DatabaseStatsResponse } from "@/types/database";
 import type {
@@ -98,15 +98,41 @@ export async function getOpsHealth(): Promise<OpsHealthResponse | null> {
   }
 }
 
-export async function getAnalytics(): Promise<AnalyticsResponse | null> {
+/** Pool and scoring analytics, with the paper sections for one account and period. */
+export async function getAnalytics(
+  scope: { account?: string | null; period?: AnalyticsPeriod | null } = {},
+): Promise<AnalyticsResponse | null> {
+  const params = new URLSearchParams();
+  if (scope.account) {
+    params.set("account", scope.account);
+  }
+  if (scope.period) {
+    params.set("period", scope.period);
+  }
+  const query = params.size > 0 ? `?${params.toString()}` : "";
   try {
-    const response = await backendGet(`${getApiBaseUrl()}/analytics`);
+    const response = await backendGet(`${getApiBaseUrl()}/analytics${query}`);
 
     if (!response.ok) {
       return null;
     }
 
     return (await response.json()) as AnalyticsResponse;
+  } catch {
+    return null;
+  }
+}
+
+/** The discovery funnel per candidate source. */
+export async function getDiscoverySourceFunnel(): Promise<AnalyticsDiscoverySourceRow[] | null> {
+  try {
+    const response = await backendGet(`${getApiBaseUrl()}/analytics/discovery-sources`);
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return (await response.json()) as AnalyticsDiscoverySourceRow[];
   } catch {
     return null;
   }

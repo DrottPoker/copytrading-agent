@@ -6,6 +6,40 @@ used to live in the README.
 
 ## 2026-12-03
 
+### Analytics for one account, with the misses that matter
+
+The analytics page blended every paper account and all history into one skip
+rate, which also counted closes of positions paper never held and entries the
+rules blocked on purpose, so it could not show whether paper copied well. It
+now describes one paper account in one period and separates what paper missed
+from what it was right not to copy.
+
+- **One account, one period.** The paper sections describe the account last
+  selected on the Trading page, since its last reset, by default. Another
+  account, the current copy policy, the last 7 or 30 days, or all history can
+  be picked. Only all history reaches back past a reset.
+- **Missed entries instead of the skip rate.** Every skip is an entry or an
+  exit, and missed, blocked by rules, or nothing to copy. The headline is the
+  share of the entries the rules let through that paper still did not take.
+  Paper fills keep the action the copy engine planned
+  (`paper_copy_fills.planned_action`), so a skip is known as an entry or an
+  exit; migration `b2d4f6a8c0e1` fills it in for earlier rows. A test fails
+  when paper can store a skip reason the classification does not know.
+- **Capture rate per source.** Of the source trades opened while their source
+  was followed, the share paper opened too.
+- **How much rests on single sources.** Closed net PnL without the best
+  source, the median per source, the long and short results, and the profit
+  factor and worst trade, also with open positions at the current mark.
+- **Labels that say what they mean.** The risk watchlist shows how scoring
+  treats each current drawdown (low, penalized, or score capped) instead of
+  "Ok" for every drawdown that could be read. Data freshness shows the latest
+  wallet poll and the wallets not polled within three poll rounds, apart from
+  wallets that have not traded for 24 hours, and no longer shows the position
+  snapshot time, which only the wallet page updates.
+- `GET /analytics` takes `account` and `period` and no longer returns the
+  blended paper figures or the discovery funnel. The Overview and Discovery
+  pages read the funnel from `GET /analytics/discovery-sources`.
+
 ### Paper trading mirrors live trading
 
 Three weeks of paper results could not be read as a forecast for live: paper

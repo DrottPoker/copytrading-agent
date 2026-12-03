@@ -1,4 +1,3 @@
-from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -6,38 +5,71 @@ from typing import Any
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.db.models import (
     DiscoveryWalletCandidate,
-    PaperCopyAllocation,
-    PaperCopyFill,
     PaperPosition,
+    PaperTradingAccount,
     SourceTrade,
     WalletFill,
-    WalletPosition,
     WalletScore,
     WatchedWallet,
 )
+from app.integrations.hyperliquid_client import HyperliquidClient
 from app.schemas.analytics import (
     AnalyticsBucket,
     AnalyticsCoinPerformanceRow,
     AnalyticsDiscoverySourceRow,
     AnalyticsFreshness,
     AnalyticsOverview,
-    AnalyticsPaperSourceRow,
+    AnalyticsPeriod,
     AnalyticsResponse,
+    AnalyticsScope,
+    AnalyticsScopeAccount,
     AnalyticsScoreAverages,
-    AnalyticsSkipReasonRow,
     AnalyticsSourcePerformanceRow,
     AnalyticsWalletRow,
+    DrawdownLevel,
+)
+from app.services.paper_analytics_service import analytics_period_since, load_paper_analytics
+from app.services.paper_trading_service import (
+    SUMMARY_MARKET_PRICE_CACHE,
+    load_open_position_market_prices,
 )
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
 MS_PER_HOUR = Decimal(60 * 60 * 1000)
+DEFAULT_ANALYTICS_PERIOD: AnalyticsPeriod = "reset"
+# A wallet counts as unpolled once three pool import rounds passed without a
+# complete read of its fills.
+POLL_STALE_ROUNDS = 3
+# Current drawdown statuses by bucket label. The status says whether the
+# drawdown could be read, not how deep it is.
+DRAWDOWN_DATA_BUCKETS = (
+    ("ok", "available"),
+    ("unavailable", "unavailable"),
+    ("zero_equity", "zero_equity"),
+    ("disabled", "disabled"),
+)
 
 
-async def get_analytics(session: AsyncSession) -> AnalyticsResponse:
+async def get_analytics(
+    session: AsyncSession,
+    *,
+    settings: Settings,
+    account_key: str | None = None,
+    period: AnalyticsPeriod = DEFAULT_ANALYTICS_PERIOD,
+    client: HyperliquidClient | None = None,
+    include_market_prices: bool = True,
+) -> AnalyticsResponse:
+    """Pool and scoring analytics, and paper analytics for one account and period.
+
+    Without a known `account_key` the paper sections describe the oldest account, which is
+    also the first one the trading page lists.
+    """
+
     generated_at = datetime.now(UTC)
     cutoff_30d_ms = int((generated_at - timedelta(days=30)).timestamp() * 1000)
 
@@ -45,14 +77,53 @@ async def get_analytics(session: AsyncSession) -> AnalyticsResponse:
     score_averages = await load_score_averages(session)
     score_buckets = await load_score_buckets(session)
     drawdown_status_buckets = await load_drawdown_status_buckets(session)
-    opportunity_wallets = await load_opportunity_wallets(session)
-    risk_watchlist = await load_risk_watchlist(session)
+    opportunity_wallets = await load_opportunity_wallets(session, settings=settings)
+    risk_watchlist = await load_risk_watchlist(session, settings=settings)
     source_performance = await load_source_performance(session, cutoff_ms=cutoff_30d_ms)
     coin_performance = await load_coin_performance(session, cutoff_ms=cutoff_30d_ms)
-    paper_sources = await load_paper_sources(session)
-    skip_reasons = await load_skip_reasons(session)
-    discovery_sources = await load_discovery_sources(session)
-    freshness = await load_freshness(session, generated_at=generated_at)
+    freshness = await load_freshness(session, settings=settings, generated_at=generated_at)
+
+    accounts = list(
+        await session.scalars(
+            select(PaperTradingAccount).order_by(
+                PaperTradingAccount.created_at.asc(), PaperTradingAccount.key.asc()
+            )
+        )
+    )
+    account = next((item for item in accounts if item.key == account_key), None)
+    if account is None and accounts:
+        account = accounts[0]
+    since = (
+        analytics_period_since(account, period, now=generated_at) if account is not None else None
+    )
+
+    async def load_mark_prices(positions: list[PaperPosition]) -> dict[str, Decimal]:
+        if not include_market_prices:
+            return {}
+        if client is not None:
+            return await load_open_position_market_prices(
+                client=client,
+                positions=positions,
+                price_cache=SUMMARY_MARKET_PRICE_CACHE,
+            )
+        async with HyperliquidClient(settings) as hyperliquid_client:
+            return await load_open_position_market_prices(
+                client=hyperliquid_client,
+                positions=positions,
+                price_cache=SUMMARY_MARKET_PRICE_CACHE,
+            )
+
+    paper = (
+        await load_paper_analytics(
+            session,
+            account=account,
+            period=period,
+            since=since,
+            load_mark_prices=load_mark_prices,
+        )
+        if account is not None
+        else None
+    )
 
     return AnalyticsResponse(
         overview=overview,
@@ -63,9 +134,21 @@ async def get_analytics(session: AsyncSession) -> AnalyticsResponse:
         risk_watchlist=risk_watchlist,
         source_performance=source_performance,
         coin_performance=coin_performance,
-        paper_sources=paper_sources,
-        skip_reasons=skip_reasons,
-        discovery_sources=discovery_sources,
+        scope=AnalyticsScope(
+            account_key=account.key if account is not None else None,
+            period=period,
+            since=since,
+            accounts=[
+                AnalyticsScopeAccount(
+                    key=item.key,
+                    label=item.label,
+                    balance_reset_at=item.balance_reset_at,
+                    policy_started_at=item.policy_started_at,
+                )
+                for item in accounts
+            ],
+        ),
+        paper=paper,
         freshness=freshness,
     )
 
@@ -97,59 +180,8 @@ async def load_overview(session: AsyncSession) -> AnalyticsOverview:
         .mappings()
         .one()
     )
-    allocation_row = (
-        (
-            await session.execute(
-                select(
-                    func.count(func.distinct(PaperCopyAllocation.source_wallet))
-                    .filter(PaperCopyAllocation.active.is_(True))
-                    .label("active_source_count"),
-                )
-            )
-        )
-        .mappings()
-        .one()
-    )
-    position_row = (
-        (
-            await session.execute(
-                select(
-                    func.count(PaperPosition.id).label("open_paper_position_count"),
-                    func.count(func.distinct(PaperPosition.source_wallet)).label(
-                        "open_paper_source_count"
-                    ),
-                    func.coalesce(func.sum(PaperPosition.margin_usd), ZERO).label(
-                        "paper_open_margin_usd"
-                    ),
-                )
-            )
-        )
-        .mappings()
-        .one()
-    )
-    fill_row = (
-        (
-            await session.execute(
-                select(
-                    func.count(PaperCopyFill.id).label("fill_count"),
-                    func.count(PaperCopyFill.id)
-                    .filter(PaperCopyFill.action == "skip")
-                    .label("skipped_fill_count"),
-                    func.coalesce(func.sum(PaperCopyFill.realized_pnl_usd), ZERO).label(
-                        "paper_realized_pnl_usd"
-                    ),
-                    func.coalesce(func.sum(PaperCopyFill.fee_usd), ZERO).label("paper_fee_usd"),
-                )
-            )
-        )
-        .mappings()
-        .one()
-    )
-
     enabled_wallet_count = int(wallet_row["enabled_wallet_count"] or 0)
     scored_wallet_count = int(score_row["scored_wallet_count"] or 0)
-    fill_count = int(fill_row["fill_count"] or 0)
-    skipped_fill_count = int(fill_row["skipped_fill_count"] or 0)
 
     return AnalyticsOverview(
         pool_wallet_count=int(wallet_row["pool_wallet_count"] or 0),
@@ -157,13 +189,6 @@ async def load_overview(session: AsyncSession) -> AnalyticsOverview:
         scored_wallet_count=scored_wallet_count,
         scoring_coverage_pct=ratio(scored_wallet_count, enabled_wallet_count),
         average_score=decimal_or_none(score_row["average_score"]),
-        active_source_count=int(allocation_row["active_source_count"] or 0),
-        open_paper_source_count=int(position_row["open_paper_source_count"] or 0),
-        open_paper_position_count=int(position_row["open_paper_position_count"] or 0),
-        paper_realized_pnl_usd=decimal_or_zero(fill_row["paper_realized_pnl_usd"]),
-        paper_fee_usd=decimal_or_zero(fill_row["paper_fee_usd"]),
-        paper_open_margin_usd=decimal_or_zero(position_row["paper_open_margin_usd"]),
-        paper_skip_rate_pct=ratio(skipped_fill_count, fill_count),
     )
 
 
@@ -242,20 +267,23 @@ async def load_drawdown_status_buckets(session: AsyncSession) -> list[AnalyticsB
         .mappings()
         .all()
     )
-    order = ["ok", "unavailable", "zero_equity", "disabled"]
     counts = {str(row["status"]): int(row["count"] or 0) for row in rows}
     total = sum(counts.values())
     return [
         AnalyticsBucket(
             label=label,
-            count=counts.get(label, 0),
-            pct=ratio(counts.get(label, 0), total),
+            count=counts.get(status, 0),
+            pct=ratio(counts.get(status, 0), total),
         )
-        for label in order
+        for status, label in DRAWDOWN_DATA_BUCKETS
     ]
 
 
-async def load_opportunity_wallets(session: AsyncSession) -> list[AnalyticsWalletRow]:
+async def load_opportunity_wallets(
+    session: AsyncSession,
+    *,
+    settings: Settings,
+) -> list[AnalyticsWalletRow]:
     ranked = ranked_wallet_scores_cte()
     rows = (
         (
@@ -290,10 +318,14 @@ async def load_opportunity_wallets(session: AsyncSession) -> list[AnalyticsWalle
         .mappings()
         .all()
     )
-    return [wallet_row(row) for row in rows]
+    return [wallet_row(row, settings=settings) for row in rows]
 
 
-async def load_risk_watchlist(session: AsyncSession) -> list[AnalyticsWalletRow]:
+async def load_risk_watchlist(
+    session: AsyncSession,
+    *,
+    settings: Settings,
+) -> list[AnalyticsWalletRow]:
     ranked = ranked_wallet_scores_cte()
     rows = (
         (
@@ -338,7 +370,7 @@ async def load_risk_watchlist(session: AsyncSession) -> list[AnalyticsWalletRow]
         .mappings()
         .all()
     )
-    return [wallet_row(row) for row in rows]
+    return [wallet_row(row, settings=settings) for row in rows]
 
 
 async def load_source_performance(
@@ -452,123 +484,9 @@ async def load_coin_performance(
     ]
 
 
-async def load_paper_sources(session: AsyncSession) -> list[AnalyticsPaperSourceRow]:
-    fill_rows = (
-        (
-            await session.execute(
-                select(
-                    PaperCopyFill.source_wallet,
-                    func.count(PaperCopyFill.id)
-                    .filter(PaperCopyFill.action != "skip")
-                    .label("copied_fill_count"),
-                    func.count(PaperCopyFill.id)
-                    .filter(PaperCopyFill.action == "skip")
-                    .label("skipped_fill_count"),
-                    func.coalesce(func.sum(PaperCopyFill.realized_pnl_usd), ZERO).label(
-                        "realized_pnl_usd"
-                    ),
-                    func.coalesce(func.sum(PaperCopyFill.fee_usd), ZERO).label("fee_usd"),
-                    func.max(PaperCopyFill.filled_at).label("last_fill_at"),
-                )
-                .where(PaperCopyFill.source_wallet != "")
-                .group_by(PaperCopyFill.source_wallet)
-            )
-        )
-        .mappings()
-        .all()
-    )
-    position_rows = (
-        (
-            await session.execute(
-                select(
-                    PaperPosition.source_wallet,
-                    func.count(PaperPosition.id).label("open_position_count"),
-                    func.coalesce(func.sum(PaperPosition.margin_usd), ZERO).label(
-                        "open_margin_usd"
-                    ),
-                )
-                .where(PaperPosition.source_wallet != "")
-                .group_by(PaperPosition.source_wallet)
-            )
-        )
-        .mappings()
-        .all()
-    )
-
-    positions_by_source = {
-        str(row["source_wallet"]).lower(): row for row in position_rows if row["source_wallet"]
-    }
-    fills_by_source = {
-        str(row["source_wallet"]).lower(): row for row in fill_rows if row["source_wallet"]
-    }
-    sources = sorted(set(positions_by_source) | set(fills_by_source))
-    labels = await load_source_labels(session, sources)
-    rows: list[AnalyticsPaperSourceRow] = []
-    for source in sources:
-        fill_row: Mapping[Any, Any] = fills_by_source.get(source, {})
-        position_row: Mapping[Any, Any] = positions_by_source.get(source, {})
-        copied_fill_count = int(fill_row.get("copied_fill_count") or 0)
-        skipped_fill_count = int(fill_row.get("skipped_fill_count") or 0)
-        total_fill_count = copied_fill_count + skipped_fill_count
-        rows.append(
-            AnalyticsPaperSourceRow(
-                source_wallet=source,
-                source_label=labels.get(source),
-                copied_fill_count=copied_fill_count,
-                skipped_fill_count=skipped_fill_count,
-                skip_rate_pct=ratio(skipped_fill_count, total_fill_count),
-                realized_pnl_usd=decimal_or_zero(fill_row.get("realized_pnl_usd")),
-                fee_usd=decimal_or_zero(fill_row.get("fee_usd")),
-                open_position_count=int(position_row.get("open_position_count") or 0),
-                open_margin_usd=decimal_or_zero(position_row.get("open_margin_usd")),
-                last_fill_at=fill_row.get("last_fill_at"),
-            )
-        )
-    return sorted(
-        rows,
-        key=lambda row: (
-            row.open_position_count <= 0,
-            -(row.open_margin_usd.copy_abs() + row.realized_pnl_usd.copy_abs()),
-        ),
-    )[:14]
-
-
-async def load_skip_reasons(session: AsyncSession) -> list[AnalyticsSkipReasonRow]:
-    total = int(
-        await session.scalar(
-            select(func.count(PaperCopyFill.id)).where(PaperCopyFill.action == "skip")
-        )
-        or 0
-    )
-    rows = (
-        (
-            await session.execute(
-                select(
-                    PaperCopyFill.skipped_reason,
-                    func.count(PaperCopyFill.id).label("count"),
-                    func.max(PaperCopyFill.filled_at).label("last_seen_at"),
-                )
-                .where(PaperCopyFill.action == "skip")
-                .group_by(PaperCopyFill.skipped_reason)
-                .order_by(func.count(PaperCopyFill.id).desc())
-                .limit(12)
-            )
-        )
-        .mappings()
-        .all()
-    )
-    return [
-        AnalyticsSkipReasonRow(
-            reason=str(row["skipped_reason"] or "unknown"),
-            count=int(row["count"] or 0),
-            pct=ratio(int(row["count"] or 0), total),
-            last_seen_at=row["last_seen_at"],
-        )
-        for row in rows
-    ]
-
-
 async def load_discovery_sources(session: AsyncSession) -> list[AnalyticsDiscoverySourceRow]:
+    """The discovery funnel per candidate source, for the Overview and Discovery pages."""
+
     rows = (
         (
             await session.execute(
@@ -624,23 +542,43 @@ async def load_discovery_sources(session: AsyncSession) -> list[AnalyticsDiscove
 async def load_freshness(
     session: AsyncSession,
     *,
+    settings: Settings,
     generated_at: datetime,
 ) -> AnalyticsFreshness:
-    stale_cutoff = generated_at - timedelta(hours=24)
+    quiet_cutoff = generated_at - timedelta(hours=24)
+    poll_stale_after_seconds = POLL_STALE_ROUNDS * max(
+        settings.pool_fill_import_interval_seconds,
+        settings.pool_fill_import_min_wallet_interval_seconds,
+    )
+    poll_cutoff = generated_at - timedelta(seconds=poll_stale_after_seconds)
     latest_wallet_fill_at = await session.scalar(select(func.max(WalletFill.received_at)))
     latest_scoring_at = await session.scalar(select(func.max(WalletScore.updated_at)))
-    latest_position_snapshot_at = await session.scalar(select(func.max(WalletPosition.updated_at)))
-    stale_enabled_wallet_count = int(
-        await session.scalar(
-            select(func.count(WatchedWallet.id)).where(
-                WatchedWallet.enabled.is_(True),
-                or_(
-                    WatchedWallet.last_seen_fill_at.is_(None),
-                    WatchedWallet.last_seen_fill_at < stale_cutoff,
-                ),
+    wallet_row = (
+        (
+            await session.execute(
+                select(
+                    func.max(WatchedWallet.last_polled_at).label("latest_wallet_poll_at"),
+                    func.count(WatchedWallet.id)
+                    .filter(
+                        or_(
+                            WatchedWallet.last_polled_at.is_(None),
+                            WatchedWallet.last_polled_at < poll_cutoff,
+                        )
+                    )
+                    .label("unpolled_enabled_wallet_count"),
+                    func.count(WatchedWallet.id)
+                    .filter(
+                        or_(
+                            WatchedWallet.last_seen_fill_at.is_(None),
+                            WatchedWallet.last_seen_fill_at < quiet_cutoff,
+                        )
+                    )
+                    .label("quiet_enabled_wallet_count"),
+                ).where(WatchedWallet.enabled.is_(True))
             )
         )
-        or 0
+        .mappings()
+        .one()
     )
     current_drawdown_unavailable_count = int(
         await session.scalar(
@@ -653,8 +591,10 @@ async def load_freshness(
     return AnalyticsFreshness(
         latest_wallet_fill_at=latest_wallet_fill_at,
         latest_scoring_at=latest_scoring_at,
-        latest_position_snapshot_at=latest_position_snapshot_at,
-        stale_enabled_wallet_count=stale_enabled_wallet_count,
+        latest_wallet_poll_at=wallet_row["latest_wallet_poll_at"],
+        unpolled_enabled_wallet_count=int(wallet_row["unpolled_enabled_wallet_count"] or 0),
+        poll_stale_after_seconds=poll_stale_after_seconds,
+        quiet_enabled_wallet_count=int(wallet_row["quiet_enabled_wallet_count"] or 0),
         current_drawdown_unavailable_count=current_drawdown_unavailable_count,
         generated_at=generated_at,
     )
@@ -679,7 +619,30 @@ def ranked_wallet_scores_cte() -> Any:
     )
 
 
-def wallet_row(row: Any) -> AnalyticsWalletRow:
+def current_drawdown_level(
+    status: str | None,
+    drawdown_pct: Decimal | None,
+    *,
+    settings: Settings,
+) -> DrawdownLevel:
+    """How deep the current drawdown is by the scoring thresholds, or why it is unknown."""
+
+    if status == "zero_equity":
+        return "zero_equity"
+    if status == "disabled":
+        return "disabled"
+    if status != "ok" or drawdown_pct is None:
+        return "unavailable"
+    if drawdown_pct >= settings.scoring_current_drawdown_score_cap_start_ratio:
+        return "capped"
+    if drawdown_pct >= settings.scoring_current_drawdown_penalty_start_ratio:
+        return "penalized"
+    return "low"
+
+
+def wallet_row(row: Any, *, settings: Settings) -> AnalyticsWalletRow:
+    current_drawdown_pct = decimal_or_none(row["current_drawdown_pct"])
+    current_drawdown_status = str(row["current_drawdown_status"] or "unknown")
     return AnalyticsWalletRow(
         wallet_address=str(row["wallet_address"]),
         label=row["label"],
@@ -690,25 +653,16 @@ def wallet_row(row: Any) -> AnalyticsWalletRow:
         win_rate=decimal_or_none(row["win_rate"]),
         profit_factor=decimal_or_none(row["profit_factor"]),
         max_drawdown_pct=decimal_or_none(row["max_drawdown_pct"]),
-        current_drawdown_pct=decimal_or_none(row["current_drawdown_pct"]),
+        current_drawdown_pct=current_drawdown_pct,
         margin_stress_pct=decimal_or_none(row["open_position_stress_pct"]),
-        current_drawdown_status=str(row["current_drawdown_status"] or "unknown"),
+        current_drawdown_status=current_drawdown_status,
+        current_drawdown_level=current_drawdown_level(
+            current_drawdown_status,
+            current_drawdown_pct,
+            settings=settings,
+        ),
         last_seen_fill_at=row["last_seen_fill_at"],
     )
-
-
-async def load_source_labels(
-    session: AsyncSession,
-    sources: list[str],
-) -> dict[str, str]:
-    if not sources:
-        return {}
-    result = await session.execute(
-        select(WatchedWallet.address, WatchedWallet.label).where(WatchedWallet.address.in_(sources))
-    )
-    return {
-        str(address).lower(): str(label) for address, label in result.all() if address and label
-    }
 
 
 def ratio(numerator: int, denominator: int) -> Decimal | None:
