@@ -244,7 +244,18 @@ async def test_account_performance_reports_equity_drawdown_and_all_round_trips(
                 equity_usd=Decimal(value),
                 recorded_at=RESET_AT + timedelta(minutes=5 * index),
             )
-            for index, value in enumerate(equity)
+            for index, value in enumerate(equity[:-1])
+        )
+        # Only the newest snapshot recorded exposure and the BTC price.
+        session.add(
+            PaperAccountEquitySnapshot(
+                account_key=ACCOUNT,
+                equity_usd=Decimal(equity[-1]),
+                long_notional_usd=Decimal("900"),
+                short_notional_usd=Decimal("300"),
+                btc_price=Decimal("95000"),
+                recorded_at=RESET_AT + timedelta(minutes=5 * (len(equity) - 1)),
+            )
         )
         await session.commit()
         performance = await get_paper_account_performance(
@@ -258,6 +269,14 @@ async def test_account_performance_reports_equity_drawdown_and_all_round_trips(
     assert [point.equity_usd for point in performance.equity_points] == [
         Decimal(value) for value in equity
     ]
+    assert performance.equity_points[0].long_notional_usd is None
+    assert performance.equity_points[0].btc_price is None
+    newest = performance.equity_points[-1]
+    assert (newest.long_notional_usd, newest.short_notional_usd, newest.btc_price) == (
+        Decimal("900"),
+        Decimal("300"),
+        Decimal("95000"),
+    )
     assert performance.peak_equity_usd == Decimal("1030")
     assert performance.max_drawdown_usd == Decimal("30")
     assert performance.max_drawdown_pct is not None

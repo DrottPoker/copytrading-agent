@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import { Segmented } from "@/components/ui/client";
 import { cx } from "@/lib/cx";
 import { formatDateTime, formatInteger, formatPercent, formatSignedUsd, formatUsd } from "@/lib/format";
-import type { EquityPoint, PerformancePoint } from "@/lib/trading/performance";
+import { buildExposureSeries, type EquityPoint, type PerformancePoint } from "@/lib/trading/performance";
 
-type ChartMode = "pnl" | "drawdown" | "cumulative" | "trade";
+import { nearestIndex, niceTicks, useElementWidth } from "./chartLayout";
+import { ExposureChart } from "./ExposureChart";
+
+type ChartMode = "pnl" | "drawdown" | "exposure" | "cumulative" | "trade";
 type TimeRange = "1d" | "7d" | "30d" | "all";
 type TradeRange = 25 | 50 | 100 | "all";
 
@@ -21,8 +24,8 @@ type Sample = { id: string; label: string; detail: string; timestamp: number; va
 
 /**
  * Account performance, inspectable with pointer and arrow keys. With an equity
- * series it shows marked-to-market PnL and drawdown over time; closed trades are
- * always available as a per trade view.
+ * series it shows marked-to-market PnL, drawdown and net exposure over time;
+ * closed trades are always available as a per trade view.
  */
 export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | null; trades: PerformancePoint[] }) {
   const hasEquity = equity !== null;
@@ -30,25 +33,33 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
   const [timeRange, setTimeRange] = useState<TimeRange>("all");
   const [tradeRange, setTradeRange] = useState<TradeRange>("all");
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [width, setWidth] = useState(800);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
+  const [containerRef, width] = useElementWidth();
   const gradientId = useId().replaceAll(":", "");
   const resolvedMode: ChartMode = hasEquity
     ? mode === "cumulative"
       ? "pnl"
       : mode
-    : mode === "pnl" || mode === "drawdown"
+    : mode === "pnl" || mode === "drawdown" || mode === "exposure"
       ? "cumulative"
       : mode;
-  const timeBased = resolvedMode === "pnl" || resolvedMode === "drawdown";
+  const timeBased = resolvedMode === "pnl" || resolvedMode === "drawdown" || resolvedMode === "exposure";
+
+  const visibleEquity = useMemo(() => {
+    const points = equity ?? [];
+    const end = points.length > 0 ? points[points.length - 1].timestamp : 0;
+    return points.filter((point) => point.timestamp >= end - TIME_RANGE_MS[timeRange]);
+  }, [equity, timeRange]);
+  const exposure = useMemo(
+    () => (resolvedMode === "exposure" ? buildExposureSeries(visibleEquity) : []),
+    [resolvedMode, visibleEquity],
+  );
 
   const samples = useMemo<Sample[]>(() => {
+    if (resolvedMode === "exposure") {
+      return [];
+    }
     if (timeBased) {
-      const points = equity ?? [];
-      const end = points.length > 0 ? points[points.length - 1].timestamp : 0;
-      const visible = points.filter((point) => point.timestamp >= end - TIME_RANGE_MS[timeRange]);
-      return visible.map((point) => ({
+      return visibleEquity.map((point) => ({
         detail:
           resolvedMode === "pnl"
             ? `equity ${formatUsd(point.equityUsd)}${point.isLive ? ", live mark" : ""}`
@@ -69,36 +80,17 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
       timestamp: point.timestamp,
       value: resolvedMode === "cumulative" ? point.value - offset : point.tradeValue,
     }));
-  }, [equity, resolvedMode, timeBased, timeRange, tradeRange, trades]);
+  }, [resolvedMode, timeBased, tradeRange, trades, visibleEquity]);
 
   useEffect(() => {
     setActiveIndex(null);
   }, [samples]);
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) {
-      return;
-    }
-    const update = () => {
-      const next = Math.floor(container.getBoundingClientRect().width);
-      if (next > 0) {
-        setWidth(next);
-      }
-    };
-    update();
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(update);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, []);
-
   const modeOptions: Array<{ label: string; value: ChartMode }> = hasEquity
     ? [
         { label: "PnL", value: "pnl" },
         { label: "Drawdown", value: "drawdown" },
+        { label: "Exposure", value: "exposure" },
         { label: "Per trade", value: "trade" },
       ]
     : [
@@ -136,16 +128,36 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
     </div>
   );
 
-  if (samples.length === 0) {
+  const rangeCaption = timeBased
+    ? timeRange === "all"
+      ? ""
+      : `, last ${timeRange.toUpperCase()}`
+    : tradeRange === "all"
+      ? ""
+      : `, last ${tradeRange} trades`;
+
+  if (resolvedMode === "exposure" ? exposure.length === 0 : samples.length === 0) {
     return (
       <div>
         <div className="flex justify-end">{controls}</div>
         <div className="mt-2 flex h-[240px] items-center justify-center rounded-md border border-dashed border-line px-4 text-center text-sm text-fg-3">
-          {timeBased
-            ? "The equity curve appears after the first equity snapshot of the account."
-            : "The curve appears after the account closes its first trade."}
+          {resolvedMode === "exposure"
+            ? "The exposure curve appears after the first equity snapshot that records long and short exposure."
+            : timeBased
+              ? "The equity curve appears after the first equity snapshot of the account."
+              : "The curve appears after the account closes its first trade."}
         </div>
       </div>
+    );
+  }
+
+  if (resolvedMode === "exposure") {
+    return (
+      <ExposureChart
+        caption={`Net exposure, long minus short over equity${rangeCaption}`}
+        controls={controls}
+        points={exposure}
+      />
     );
   }
 
@@ -189,27 +201,11 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
         : resolvedMode === "cumulative"
           ? "Cumulative net PnL of closed trades"
           : "Net PnL of the trade";
-  const rangeCaption = timeBased
-    ? timeRange === "all"
-      ? ""
-      : `, last ${timeRange.toUpperCase()}`
-    : tradeRange === "all"
-      ? ""
-      : `, last ${tradeRange} trades`;
 
-  const selectFromClientX = (clientX: number) => {
-    const bounds = svgRef.current?.getBoundingClientRect();
-    if (!bounds) {
-      return;
-    }
-    const x = ((clientX - bounds.left) / Math.max(bounds.width, 1)) * width;
-    let nearest = 0;
-    for (let index = 1; index < samples.length; index += 1) {
-      if (Math.abs(xFor(index) - x) < Math.abs(xFor(nearest) - x)) {
-        nearest = index;
-      }
-    }
-    setActiveIndex(nearest);
+  const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * width;
+    setActiveIndex(nearestIndex(samples.length, xFor, x));
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
@@ -246,7 +242,6 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
 
       <div ref={containerRef} className="mt-2">
         <svg
-          ref={svgRef}
           aria-label={
             timeBased
               ? `Chart of ${formatInteger(samples.length)} equity samples. Use the arrow keys to inspect them.`
@@ -255,7 +250,7 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
           className="block h-[240px] w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-info/40"
           onKeyDown={handleKeyDown}
           onPointerLeave={() => setActiveIndex(null)}
-          onPointerMove={(event: ReactPointerEvent<SVGSVGElement>) => selectFromClientX(event.clientX)}
+          onPointerMove={handlePointerMove}
           role="img"
           tabIndex={0}
           viewBox={`0 0 ${width} ${HEIGHT}`}
@@ -327,17 +322,4 @@ export function PerformanceChart({ equity, trades }: { equity: EquityPoint[] | n
       </div>
     </div>
   );
-}
-
-/** Three to five round tick values that cover the range and include zero. */
-function niceTicks(min: number, max: number) {
-  const span = max - min || 1;
-  const rough = span / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((value) => value >= rough) ?? rough;
-  const ticks: number[] = [];
-  for (let value = Math.ceil(min / step) * step; value <= max + step / 1000; value += step) {
-    ticks.push(Number(value.toFixed(10)));
-  }
-  return ticks.length > 0 ? ticks : [0];
 }

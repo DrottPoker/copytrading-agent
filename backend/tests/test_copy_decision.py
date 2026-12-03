@@ -27,6 +27,7 @@ from app.services.copy_signal_service import (
 )
 from app.services.live_copy_service import LIVE_DECISION_REASONS
 from app.services.paper_trading_service import PAPER_DECISION_REASONS
+from app.services.trading_core import EntryExposure
 
 SETTINGS = Settings(
     _env_file=None,
@@ -91,8 +92,12 @@ def entry(**overrides: object):
         "source_equity_usd": Decimal("10000"),
         "source_leverage": Decimal("5"),
         "market_prices": PRICES,
-        "source_exposure_usd": Decimal("0"),
-        "account_exposure_usd": Decimal("0"),
+        "exposure": EntryExposure(
+            source_usd=Decimal("0"),
+            account_usd=Decimal("0"),
+            side_net_usd=Decimal("0"),
+            coin_usd=Decimal("0"),
+        ),
         "settings": SETTINGS,
         "min_order_notional_usd": Decimal("10"),
         "slippage_bps": Decimal("0"),

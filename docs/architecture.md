@@ -1239,8 +1239,15 @@ fill's `startPosition` plus its size. Orders are placed at the source fill, and
 each entry buys only the gap to the target: an opening is always at least one
 minimum order, later adds round to the nearest minimum step, and an add never
 buys more than its own proportional fill plus one minimum order. Exposure caps
-apply to notional, not margin: 3x the source allocation per source and 3x
-account equity in total by default. Exits keep the proportional close ratio.
+apply to notional, not margin, and to entries only: 3x the source allocation
+per source, 3x account equity in total, 1.5x account equity net in the entry's
+direction (long minus short for a long entry), and 0.5x account equity per coin
+by default. `entry_exposure_room` returns the smallest room and the cap that
+set it. Each engine fills an `EntryExposure` with the four amounts, valued at
+mark: paper from its positions at the mark price, live from the larger of its
+attributed and exchange positions plus unfilled entry orders. Sizing equity is
+at mark too, cash plus unrealized PnL in paper and the account value in live.
+Exits keep the proportional close ratio.
 Valid source perp equity is required for opens and adds only. Reduce, close, and
 flip-close parts are processed against existing paper positions even when the
 current Hyperliquid source state reports zero or unavailable perp equity after
@@ -1322,13 +1329,20 @@ from PostgreSQL transaction-scoped `now()` values.
 
 Paper fees use
 Hyperliquid's base perp taker fee by default, 0.045%, because paper execution
-models immediate taker-style fills rather than resting maker orders. Funding,
+models immediate taker-style fills rather than resting maker orders.
+`market_fees.py` scales it per market as the exchange does: a HIP-3 market
+charges `max(1, scale) + scale` times the base rate for its
+`deployerFeeScale`, and a tenth of that in growth mode. `MarketFeeSchedule`
+reads both from the `meta` of each HIP-3 perp dex once an hour, keeps the last
+terms when a read fails, and retries after a minute; a market whose terms were
+never read pays the base rate. Entries, exits, liquidations, manual closes,
+and recovery closes all charge through `paper_fee_usd`. Funding,
 liquidation, order book fills, and the paper loss limits are described in
 [Paper Risk and Market Simulation](#paper-risk-and-market-simulation).
 Stored paper position notional and margin represent simulated entry exposure.
 Adds increase stored margin by the new fill margin, and partial closes reduce
 stored margin proportionally. Current notional is calculated separately from mark
-price for live unrealized PnL.
+price, for unrealized PnL and for the exposure caps.
 Open position summaries expose entry execution delay as `created_at - opened_at`,
 where `opened_at` is the source fill timestamp and `created_at` is when the
 paper position row was created. Live open position summaries expose the same
@@ -1564,7 +1578,9 @@ and `paper_risk_service.py` applies them to stored paper state.
 - Loss limits: with `paper_copy_loss_limits_enabled`, paper accounts use the
   live limits from `live_trading.json`. Marked-to-market equity is recorded in
   `paper_account_equity_snapshots` every `paper_copy_equity_snapshot_seconds`
-  and kept for 35 days. The highest snapshot equity since the last reset is
+  and kept for 35 days, with the long and short notional at mark and the BTC
+  mark price, so the dashboard can show the net exposure over time beside the
+  market. The highest snapshot equity since the last reset is
   also stored as `paper_trading_accounts.peak_equity_usd`, so the drawdown
   limit measures from the peak like live even after old snapshots are pruned.
   The same snapshots draw the dashboard's equity curve and drawdown. A reset
@@ -1983,8 +1999,9 @@ position lifecycle, and the fills of a lifecycle are summed once it has a
 `paper_funding_payments` of the same source, coin, and side while the round
 trip was open. Statistics cover every round trip since the account's
 `balance_reset_at`; only the newest are listed. The response also carries the
-equity snapshots, reduced to about 600 points that keep each bucket's low and
-high, and the largest drawdown measured on all snapshots. The dashboard adds
+equity snapshots with their long and short exposure and BTC price, reduced to
+about 600 points that keep each bucket's low and high equity, and the largest
+drawdown measured on all snapshots. The dashboard adds
 the current live mark to the curve and compares it with the stored peak, so a
 drawdown deeper than every snapshot is reported too. Rows whose source close
 fill was a Hyperliquid liquidation are marked.

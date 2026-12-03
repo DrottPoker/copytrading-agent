@@ -533,6 +533,8 @@ async def test_capacity_gate_rejects_an_entry_beyond_the_source_exposure_cap() -
 async def test_capacity_gate_allows_an_entry_within_the_exposure_caps() -> None:
     held = capacity_position(source_wallet="0xsource", notional_usd="450")
     other_source = capacity_position(source_wallet="0xother", notional_usd="2000")
+    # Short, so the account leans against the long entry instead of past the net cap.
+    other_source.side = "short"
     session = FakeSession(scalars_values=[[held, other_source], []])
 
     await validate_live_copy_entry_capacity_gate(
@@ -541,6 +543,70 @@ async def test_capacity_gate_allows_an_entry_within_the_exposure_caps() -> None:
         intent=live_intent(),
         settings=Settings(),
     )
+
+
+@pytest.mark.asyncio
+async def test_capacity_gate_rejects_a_long_entry_past_the_net_exposure_cap() -> None:
+    # Net long 1,450 of $1,000 equity leaves $50 under the 1.5x net cap for a $100 entry.
+    held = capacity_position(source_wallet="0xsource", notional_usd="450")
+    other_source = capacity_position(source_wallet="0xother", notional_usd="1000")
+    other_source.coin = "SOL"
+    session = FakeSession(scalars_values=[[held, other_source], []])
+
+    with pytest.raises(LiveCopyEntryLifecycleDeferred, match="live_allocation_capacity_changed"):
+        await validate_live_copy_entry_capacity_gate(
+            session,  # type: ignore[arg-type]
+            account=capacity_account(),
+            intent=live_intent(),
+            settings=Settings(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_capacity_gate_rejects_an_entry_past_the_coin_exposure_cap() -> None:
+    # BTC already holds $450 of $1,000 equity; the 0.5x coin cap leaves $50.
+    held = capacity_position(source_wallet="0xsource", notional_usd="450")
+    held.coin = "BTC"
+    session = FakeSession(scalars_values=[[held], []])
+
+    with pytest.raises(LiveCopyEntryLifecycleDeferred, match="live_allocation_capacity_changed"):
+        await validate_live_copy_entry_capacity_gate(
+            session,  # type: ignore[arg-type]
+            account=capacity_account(),
+            intent=live_intent(),
+            settings=Settings(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_capacity_gate_counts_open_entry_orders_by_their_side_toward_the_net_cap() -> None:
+    held = capacity_position(source_wallet="0xother", notional_usd="1400")
+    short_order = live_order(reduce_only=False, status="accepted")
+    short_order.coin = "SOL"
+    short_order.side = "short"
+    short_order.client_order_id = "0x" + "b" * 32
+    session = FakeSession(scalars_values=[[held], [short_order], []])
+
+    # The open short entry offsets $100 of the 1,400 long lean, which leaves room.
+    await validate_live_copy_entry_capacity_gate(
+        session,  # type: ignore[arg-type]
+        account=capacity_account(),
+        intent=live_intent(),
+        settings=Settings(),
+    )
+
+    long_order = live_order(reduce_only=False, status="accepted")
+    long_order.coin = "SOL"
+    long_order.client_order_id = "0x" + "c" * 32
+    leaning_session = FakeSession(scalars_values=[[held], [long_order], []])
+
+    with pytest.raises(LiveCopyEntryLifecycleDeferred, match="live_allocation_capacity_changed"):
+        await validate_live_copy_entry_capacity_gate(
+            leaning_session,  # type: ignore[arg-type]
+            account=capacity_account(),
+            intent=live_intent(),
+            settings=Settings(),
+        )
 
 
 @pytest.mark.asyncio

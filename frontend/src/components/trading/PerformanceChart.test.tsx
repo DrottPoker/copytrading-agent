@@ -57,6 +57,38 @@ describe("PerformanceChart", () => {
     expect(screen.getByRole("img", { name: /Chart of 5 equity samples/ })).toBeInTheDocument();
   });
 
+  it("shows net exposure beside BTC's change and inspects both with the keyboard", () => {
+    const equity = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
+    render(<PerformanceChart equity={equity} trades={points([10])} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Exposure" }));
+    expect(screen.getByText("Net exposure, long minus short over equity")).toBeInTheDocument();
+    expect(screen.getByText("Long 25.0%")).toBeInTheDocument();
+    expect(screen.getByText(/long \$540\.00, short \$270\.00, BTC \$103,000, \+3\.0% in the range/)).toBeInTheDocument();
+
+    const chart = screen.getByRole("img", { name: /Chart of 3 exposure samples/ });
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(screen.getByText("Long 80.0%")).toBeInTheDocument();
+    expect(screen.getByText(/BTC \$98,000, −2\.0% in the range/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "30D" }));
+    expect(screen.getByText("Net exposure, long minus short over equity, last 30D")).toBeInTheDocument();
+  });
+
+  it("explains the exposure view before a snapshot records exposure", () => {
+    const performance = paperPerformance({
+      equityPoints: [
+        { btcPrice: null, equityUsd: "1000", longNotionalUsd: null, recordedAt: "2026-01-01T00:00:00Z", shortNotionalUsd: null },
+      ],
+    });
+    render(<PerformanceChart equity={buildEquitySeries(performance, null)} trades={[]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Exposure" }));
+    expect(
+      screen.getByText("The exposure curve appears after the first equity snapshot that records long and short exposure."),
+    ).toBeInTheDocument();
+  });
+
   it("shows explicit empty states before the first trade and the first snapshot", () => {
     const { rerender } = render(<PerformanceChart equity={null} trades={[]} />);
     expect(screen.getByText("The curve appears after the account closes its first trade.")).toBeInTheDocument();

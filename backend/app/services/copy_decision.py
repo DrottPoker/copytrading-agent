@@ -26,6 +26,7 @@ from app.services.copy_signal_service import (
     source_state_available_for_reconciliation,
 )
 from app.services.trading_core import (
+    EntryExposure,
     EntrySizingDecision,
     entry_sizing_limits,
     margin_from_notional,
@@ -166,14 +167,18 @@ def decide_entry(
     source_equity_usd: Decimal,
     source_leverage: Decimal,
     market_prices: ExecutionMarketPrices,
-    source_exposure_usd: Decimal,
-    account_exposure_usd: Decimal,
+    exposure: EntryExposure,
     settings: Settings,
     min_order_notional_usd: Decimal,
     slippage_bps: Decimal | None = None,
     latency_ms: int | None = None,
 ) -> EntryDecision:
-    """Decide whether to copy an entry part and size it against a target position."""
+    """Decide whether to copy an entry part and size it against a target position.
+
+    ``account_equity_usd`` is the account's equity at mark and ``exposure`` its
+    positions at mark plus unfilled entry orders, the way the exchange values a
+    live account.
+    """
 
     reason = entry_precheck(
         part=part,
@@ -215,8 +220,7 @@ def decide_entry(
         ),
         current_position_size=position.size if position is not None else ZERO,
         price=price,
-        source_exposure_usd=source_exposure_usd,
-        account_exposure_usd=account_exposure_usd,
+        exposure=exposure,
         limits=entry_sizing_limits(settings, min_order_notional_usd=min_order_notional_usd),
     )
     source_exposure_pct = part.source_notional_usd / source_equity_usd

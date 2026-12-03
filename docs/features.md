@@ -1033,12 +1033,22 @@ What it does:
 - An add never buys more than its own proportional fill plus one minimum order.
   Exposure that was missed earlier, for example because of a price drift skip,
   is not chased later at a different price.
-- Caps notional exposure, not margin: one source may reach at most
-  `trading_copy_max_source_exposure_multiple` times its allocation and the account
-  at most `trading_copy_max_total_exposure_multiple` times its equity, 3x each by
-  default. Sources running higher leverage are copied with a smaller size. An
-  opening that only partly fits is trimmed to the remaining room when that room
-  still holds a minimum order.
+- Caps notional exposure, not margin, with four rooms, and the smallest room
+  decides: one source may reach at most
+  `trading_copy_max_source_exposure_multiple` times its allocation (3x), the
+  account at most `trading_copy_max_total_exposure_multiple` times its equity
+  (3x), the account's net exposure in the entry's direction, long minus short,
+  at most `trading_copy_max_net_exposure_multiple` times its equity (1.5x), and
+  one coin across all sources at most `trading_copy_max_coin_exposure_multiple`
+  times its equity (0.5x). An entry against the account's lean lowers the net
+  exposure, so the net cap gives it more room. Sources running higher leverage
+  are copied with a smaller size. An opening that only partly fits is trimmed
+  to the remaining room when that room still holds a minimum order. The caps
+  limit entries only; exits are never capped.
+- Values equity and exposure at mark, as the exchange values a live account:
+  paper equity for sizing is cash plus unrealized PnL at the mark price, and
+  each open position counts its size times the mark, or its stored notional
+  when no mark is available.
 - Exits stay proportional: when the source closes a share of its position, the
   same share of the copied position is closed in the same moment, and a final
   source close closes the copied position fully.
@@ -1091,9 +1101,16 @@ What it does:
 - Shows truthful source-to-ingest, queue, preparation, processing, and total
   decision latency from explicit wall-clock timestamps. Decision age no longer
   depends on a PostgreSQL transaction timestamp.
-- Applies the configured paper fee rate to opens and closes. The default is
-  0.045% to match Hyperliquid's base perp taker fee because paper fills model
-  immediate taker-style execution.
+- Charges the fee of each market on opens, closes, and liquidations. The
+  configured paper fee rate (default 0.045%) is Hyperliquid's base perp taker
+  fee, since paper fills model immediate taker-style execution. Validator
+  perps charge it as is. A HIP-3 market charges `max(1, scale) + scale` times
+  it, where the scale is the market's deployer fee scale, and a tenth of that
+  in growth mode. Paper reads both per market from the `meta` of each HIP-3
+  perp dex, refreshes them every hour, retries a failed read after a minute
+  with the last terms kept, and charges the base rate for a HIP-3 market whose
+  terms were never read, with a warning in the log. Most `xyz` markets are in
+  growth mode with scale 1, so they cost 0.009%.
 - Starts `paper_copy_latency_ms` immediately while source account state is
   fetched in parallel, then prices paper execution.
 - Uses live Hyperliquid mids after latency when `trading_copy_use_live_mid_price`
@@ -1147,8 +1164,8 @@ What it does:
 - Tracks open paper positions by account, source wallet, and coin.
 - Keeps stored paper position notional and margin as simulated entry exposure.
   Adds increase stored margin by the new fill margin, and partial closes reduce
-  stored margin proportionally. Live current notional is calculated separately
-  from mark price for unrealized PnL.
+  stored margin proportionally. Current notional at the mark price is
+  calculated separately, for unrealized PnL and for the exposure caps.
 - Computes live mark price, current notional, unrealized PnL, and ROE for open
   paper positions in the paper summary API when Hyperliquid market data is
   available.
@@ -1162,9 +1179,11 @@ What it does:
   pool rank as tie-breakers.
 - Returns per-account performance from
   `GET /paper-trading/accounts/{account_key}/performance`: the
-  marked-to-market equity curve from `paper_account_equity_snapshots`, the
-  largest equity drawdown in those snapshots, the stored peak equity, and
-  closed trade statistics. Long curves are reduced to about 600 points that
+  marked-to-market equity curve from `paper_account_equity_snapshots`, with
+  the long and short exposure at mark and the BTC mark price of each snapshot
+  (null in snapshots taken before they were recorded), the largest equity
+  drawdown in those snapshots, the stored peak equity, and closed trade
+  statistics. Long curves are reduced to about 600 points that
   keep the low and high of every bucket, so drops stay visible; the drawdown
   is measured on every snapshot. The dashboard refreshes it every 30 seconds
   and after account actions.
@@ -1254,7 +1273,8 @@ What it does:
 - Records skip rows when a fill cannot be copied safely, such as no matching
   paper position, missing source perp equity, preexisting source position,
   `target_position_reached`, `below_min_order_notional`,
-  `source_exposure_cap_reached`, or `total_exposure_cap_reached`.
+  `source_exposure_cap_reached`, `total_exposure_cap_reached`,
+  `net_exposure_cap_reached`, or `coin_exposure_cap_reached`.
 - Publishes `paper_copy` events to the live feed when realtime fills are simulated.
 - The Trading page shows one account at a time and replaces the former
   Accounts and Trading pages. An account switcher at the top lists every paper
@@ -1268,8 +1288,8 @@ What it does:
 - Headline figures use the same PnL semantics for paper and live: net realized
   PnL is realized PnL minus fees plus signed funding, and total PnL adds current
   unrealized PnL. The strip shows equity, total PnL with return, net realized
-  PnL with fees and funding, unrealized PnL, gross exposure and its share of
-  equity, margin in use, win rate, and profit factor for paper accounts or the
+  PnL with fees and funding, unrealized PnL, gross exposure with its share of
+  equity and the net long or short lean, margin in use, win rate, and profit factor for paper accounts or the
   exchange sync state with a reconcile button for live accounts. Paper win
   rate and profit factor cover every round trip since the last balance reset. Paper return
   is measured on the starting balance; live return is the time-weighted return
@@ -1287,12 +1307,19 @@ What it does:
   average win and loss, payoff ratio, best and worst trade, and the current
   streak. Snapshots are kept for 35 days, so the curve of an older account
   starts 35 days back.
+- The Exposure view of a paper account draws the net exposure, long minus
+  short as a share of equity, over the same time ranges, with BTC's price
+  change since the first sample of the range in a panel below on the same
+  time axis. A pointer or the arrow keys read both panels at one moment: the
+  lean, the long and short notional, and the BTC price and change. The view
+  starts at the first snapshot that recorded exposure.
 - The performance panel of a live account draws the cumulative or per trade
   net PnL of the loaded closed trades. Its maximum drawdown and recovery
   factor come from the cumulative closed trade PnL. Every chart can be
   inspected with a pointer or the arrow keys.
 - The risk panel shows long and short notional, gross exposure, exposure of
-  equity, margin in use, average leverage, open PnL, and the largest markets.
+  equity, net exposure of equity (the lean, long or short), margin in use,
+  average leverage, open PnL, and the largest markets.
   Account details, the paper copy rules, and the live safety limits are in a
   collapsible section at the bottom together with capital balances by scope.
 - Open position rows show the market, side, leverage, source wallet, size,
@@ -1447,6 +1474,10 @@ Config:
   sources, defaults to 200 percent (20 percent per source)
 - `trading_copy_max_source_exposure_multiple`, defaults to 3x the source allocation
 - `trading_copy_max_total_exposure_multiple`, defaults to 3x account equity
+- `trading_copy_max_net_exposure_multiple`, defaults to 1.5x account equity in
+  the entry's direction
+- `trading_copy_max_coin_exposure_multiple`, defaults to 0.5x account equity per
+  coin
 - `trading_copy_min_order_notional_usd`, defaults to 10 USD
 - `trading_copy_min_order_round_up_ratio`, defaults to 0.5 (round to nearest)
 - `trading_copy_max_entry_age_seconds`, defaults to 20 seconds
@@ -1460,7 +1491,7 @@ Config:
 - `trading_copy_market_price_cache_dexes`
 - `backend/config/paper_trading.json`
 - `paper_copy_enabled`
-- `paper_copy_fee_rate`
+- `paper_copy_fee_rate`, the base taker rate that each HIP-3 market scales
 - `paper_copy_slippage_bps`
 - `paper_copy_latency_ms`
 - `paper_copy_recovery_interval_seconds`
@@ -1655,8 +1686,9 @@ What it does:
   cache, price drift guard, deterministic client order ids, and live risk
   guardrails. Live sizes at the limit price and counts exposure as the larger of
   attributed source positions and the authoritative exchange positions, plus
-  unfilled entry orders. The final entry gate under the account lock repeats the
-  exposure cap check. Live lifecycle state is persisted separately from
+  unfilled entry orders, for the account total, the net in the entry's
+  direction, and the coin alike. The final entry gate under the account lock
+  repeats every exposure cap check. Live lifecycle state is persisted separately from
   the raw fill and order ledgers, so recovery does not manufacture execution
   attempts for historical or transient conditions.
 - Uses `watched_wallets.copy_eligibility_started_at` as the global source-

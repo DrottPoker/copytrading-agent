@@ -25,7 +25,8 @@ from app.db.models import CopyPolicy, PaperTradingAccount
 
 # Bump with every code change that alters a copy decision or the paper
 # simulation, so results before and after the change get different fingerprints.
-COPY_ENGINE_VERSION = "2026-12-03"
+# The value is the date of the change, with .2, .3 for later changes that day.
+COPY_ENGINE_VERSION = "2026-12-03.2"
 
 POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_")
 # Rules outside the prefixes: the realtime slot count and the loss limits paper

@@ -42,6 +42,8 @@ import {
   buildPerformanceTimeline,
   calculatePaperPerformance,
   calculatePerformance,
+  formatNetExposure,
+  marketNetExposure,
 } from "@/lib/trading/performance";
 import {
   buildLiveSourceHistory,
@@ -608,11 +610,13 @@ export function TradingWorkspace({
             />
             <Stat
               label="Exposure"
-              hint="Notional value of open positions"
+              hint="Notional value of open positions, with long minus short as a share of equity"
               value={formatUsd(view.summary.openNotionalUsd)}
               sub={
                 view.summary.equityUsd > 0
-                  ? `${formatPercent(view.summary.openNotionalUsd / view.summary.equityUsd)} of equity`
+                  ? `${formatPercent(view.summary.openNotionalUsd / view.summary.equityUsd)} of equity, net ${formatNetExposure(
+                      marketNetExposure(view.marketRows, view.summary.equityUsd),
+                    ).toLowerCase()}`
                   : "-"
               }
             />

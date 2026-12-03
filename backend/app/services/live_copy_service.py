@@ -2912,6 +2912,7 @@ async def apply_live_open_part(
         account=account,
         source_wallet=allocation.source_wallet,
         coin=coin,
+        side=part.side,
         settings=settings,
     )
     decision = decide_entry(
@@ -2924,8 +2925,7 @@ async def apply_live_open_part(
         source_equity_usd=source_perp_equity,
         source_leverage=source_leverage,
         market_prices=market_prices,
-        source_exposure_usd=exposure.source_usd,
-        account_exposure_usd=exposure.account_usd,
+        exposure=exposure,
         settings=settings,
         min_order_notional_usd=live_min_order_notional_usd(settings),
         slippage_bps=settings.live_trading_limit_slippage_bps,
@@ -2945,6 +2945,8 @@ async def apply_live_open_part(
             "allocationUsd": str(decision.allocation_usd),
             "sourceExposureUsd": str(exposure.source_usd),
             "accountExposureUsd": str(exposure.account_usd),
+            "sideNetExposureUsd": str(exposure.side_net_usd),
+            "coinExposureUsd": str(exposure.coin_usd),
             "targetNotionalUsd": str(sizing.target_notional_usd),
             "fillTargetNotionalUsd": str(sizing.fill_target_notional_usd),
             "desiredNotionalUsd": str(sizing.desired_notional_usd),

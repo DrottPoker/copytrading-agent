@@ -4,7 +4,7 @@ Statistics count only activity after the account's last balance reset, because a
 reset zeroes the account totals but keeps the fill history.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -359,17 +359,47 @@ def paper_trade_stats(trades: Iterable[PaperRoundTrip]) -> PaperTradeStats:
     )
 
 
+@dataclass(frozen=True)
+class PaperEquitySnapshotPoint:
+    """One equity snapshot; exposure and the BTC price are None on older snapshots."""
+
+    recorded_at: datetime
+    equity_usd: Decimal
+    long_notional_usd: Decimal | None = None
+    short_notional_usd: Decimal | None = None
+    btc_price: Decimal | None = None
+
+
 async def load_paper_equity_snapshots(
     session: AsyncSession,
     *,
     account_key: str,
-) -> list[tuple[datetime, Decimal]]:
+) -> list[PaperEquitySnapshotPoint]:
     result = await session.execute(
-        select(PaperAccountEquitySnapshot.recorded_at, PaperAccountEquitySnapshot.equity_usd)
+        select(
+            PaperAccountEquitySnapshot.recorded_at,
+            PaperAccountEquitySnapshot.equity_usd,
+            PaperAccountEquitySnapshot.long_notional_usd,
+            PaperAccountEquitySnapshot.short_notional_usd,
+            PaperAccountEquitySnapshot.btc_price,
+        )
         .where(PaperAccountEquitySnapshot.account_key == account_key)
         .order_by(PaperAccountEquitySnapshot.recorded_at.asc())
     )
-    return [(row.recorded_at, Decimal(row.equity_usd)) for row in result.all()]
+    return [
+        PaperEquitySnapshotPoint(
+            recorded_at=row.recorded_at,
+            equity_usd=Decimal(row.equity_usd),
+            long_notional_usd=optional_decimal(row.long_notional_usd),
+            short_notional_usd=optional_decimal(row.short_notional_usd),
+            btc_price=optional_decimal(row.btc_price),
+        )
+        for row in result.all()
+    ]
+
+
+def optional_decimal(value: Any) -> Decimal | None:
+    return None if value is None else Decimal(value)
 
 
 def equity_max_drawdown(points: Sequence[tuple[datetime, Decimal]]) -> EquityDrawdown:
@@ -391,12 +421,13 @@ def equity_max_drawdown(points: Sequence[tuple[datetime, Decimal]]) -> EquityDra
     return best
 
 
-def downsample_equity(
-    points: Sequence[tuple[datetime, Decimal]],
+def downsample_equity[PointT](
+    points: Sequence[PointT],
     *,
+    equity: Callable[[PointT], Decimal],
     max_points: int = EQUITY_CURVE_MAX_POINTS,
-) -> list[tuple[datetime, Decimal]]:
-    """Keeps the first and last point and the low and high of each bucket."""
+) -> list[PointT]:
+    """Keeps the first and last point and the low and high equity of each bucket."""
 
     if len(points) <= max_points:
         return list(points)
@@ -409,8 +440,8 @@ def downsample_equity(
         indexes = range(start, min(end, len(points) - 1))
         if not indexes:
             continue
-        kept.add(min(indexes, key=lambda index: points[index][1]))
-        kept.add(max(indexes, key=lambda index: points[index][1]))
+        kept.add(min(indexes, key=lambda index: equity(points[index])))
+        kept.add(max(indexes, key=lambda index: equity(points[index])))
     return [points[index] for index in sorted(kept)]
 
 
@@ -493,8 +524,8 @@ async def build_paper_account_performance(
     """
 
     snapshots = await load_paper_equity_snapshots(session, account_key=account.key)
-    drawdown = equity_max_drawdown(snapshots)
-    snapshot_peak = max((equity for _, equity in snapshots), default=None)
+    drawdown = equity_max_drawdown([(point.recorded_at, point.equity_usd) for point in snapshots])
+    snapshot_peak = max((point.equity_usd for point in snapshots), default=None)
     peak_candidates = [
         value for value in (account.peak_equity_usd, snapshot_peak) if value is not None
     ]
@@ -522,8 +553,8 @@ async def build_paper_account_performance(
         "stats_started_at": paper_stats_since(account) or account.created_at,
         "snapshot_interval_seconds": settings.paper_copy_equity_snapshot_seconds,
         "equity_points": [
-            {"recorded_at": recorded_at, "equity_usd": equity}
-            for recorded_at, equity in downsample_equity(snapshots)
+            asdict(point)
+            for point in downsample_equity(snapshots, equity=lambda point: point.equity_usd)
         ],
         "equity_snapshot_count": len(snapshots),
         "peak_equity_usd": max(peak_candidates) if peak_candidates else None,

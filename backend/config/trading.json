@@ -6,6 +6,8 @@
     "max_total_allocation_pct": 2.0,
     "max_source_exposure_multiple": 3,
     "max_total_exposure_multiple": 3,
+    "max_net_exposure_multiple": 1.5,
+    "max_coin_exposure_multiple": 0.5,
     "min_order_notional_usd": 10,
     "min_order_round_up_ratio": 0.5,
     "max_entry_age_seconds": 20,

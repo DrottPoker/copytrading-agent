@@ -15,7 +15,13 @@ import {
   formatUsd,
 } from "@/lib/format";
 import { formatCapitalMode } from "@/lib/trading/labels";
-import type { EquityPoint, PerformanceAnalytics, PerformancePoint } from "@/lib/trading/performance";
+import {
+  formatNetExposure,
+  marketNetExposure,
+  type EquityPoint,
+  type PerformanceAnalytics,
+  type PerformancePoint,
+} from "@/lib/trading/performance";
 import type { AccountOption, AccountView } from "@/lib/trading/types";
 import type { PaperTradingPolicy } from "@/types/paper";
 import type { LiveRiskLimits } from "@/types/trading";
@@ -154,18 +160,17 @@ function DrawdownValue({ pct, usd }: { pct: number | null; usd: number }) {
 
 export function RiskPanel({ view }: { view: AccountView }) {
   const { marketRows, summary } = view;
-  const longNotional = marketRows.reduce((total, row) => total + row.longNotionalUsd, 0);
-  const shortNotional = marketRows.reduce((total, row) => total + row.shortNotionalUsd, 0);
-  const gross = longNotional + shortNotional;
-  const longShare = gross > 0 ? longNotional / gross : 0.5;
+  const exposure = marketNetExposure(marketRows, summary.equityUsd);
+  const gross = exposure.longUsd + exposure.shortUsd;
+  const longShare = gross > 0 ? exposure.longUsd / gross : 0.5;
   const maxNotional = Math.max(...marketRows.map((row) => row.notionalUsd), 1);
 
   return (
     <Panel title="Risk and exposure" bodyClassName="p-3.5">
       <div>
         <div className="flex items-center justify-between text-xs">
-          <span className="text-positive">Long {formatUsd(longNotional)}</span>
-          <span className="text-negative">Short {formatUsd(shortNotional)}</span>
+          <span className="text-positive">Long {formatUsd(exposure.longUsd)}</span>
+          <span className="text-negative">Short {formatUsd(exposure.shortUsd)}</span>
         </div>
         <div className="mt-1 flex h-1.5 overflow-hidden rounded-full bg-surface-3">
           {gross > 0 ? (
@@ -186,6 +191,11 @@ export function RiskPanel({ view }: { view: AccountView }) {
             label: "Exposure of equity",
             tone: summary.equityUsd > 0 && summary.openNotionalUsd / summary.equityUsd > 1 ? "warning" : "neutral",
             value: summary.equityUsd > 0 ? formatPercent(summary.openNotionalUsd / summary.equityUsd) : "-",
+          },
+          {
+            hint: "Long minus short notional divided by account equity. Entries that add to the lean stop at the net exposure cap.",
+            label: "Net exposure of equity",
+            value: formatNetExposure(exposure),
           },
           { label: "Margin in use", value: formatUsd(summary.openMarginUsd) },
           {
@@ -492,11 +502,20 @@ function RulesList({
                 value: `${formatMultiple(policy.maxSourceExposureMultiple)} per source, ${formatMultiple(policy.maxTotalExposureMultiple)} total`,
               },
               {
+                hint: "Multiples of equity. Entries that add to the account's long or short lean stop at the net cap, and entries in one coin at the coin cap. Exits are never capped.",
+                label: "Net and coin cap",
+                value: `${formatMultiple(policy.maxNetExposureMultiple)} net, ${formatMultiple(policy.maxCoinExposureMultiple)} per coin`,
+              },
+              {
                 hint: "Orders below the exchange minimum are rounded up when they reach this share of it",
                 label: "Minimum order",
                 value: `${formatUsd(policy.minOrderNotionalUsd)}, rounds up from ${formatPercent(policy.minOrderRoundUpRatio, { decimals: 0 })}`,
               },
-              { label: "Simulated fee", value: formatPercent(policy.feeRate, { decimals: 3 }) },
+              {
+                hint: "Base taker rate. HIP-3 markets scale it by their deployer fee and growth mode, as the exchange does.",
+                label: "Simulated fee",
+                value: formatPercent(policy.feeRate, { decimals: 3 }),
+              },
               { label: "Simulated slippage", value: formatBps(policy.slippageBps) },
               { label: "Simulated latency", value: `${formatInteger(policy.latencyMs)} ms` },
               {

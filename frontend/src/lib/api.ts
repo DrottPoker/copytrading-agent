@@ -456,6 +456,8 @@ function emptyPaperTradingSummary(): PaperTradingSummaryResponse {
       maxTotalAllocationPct: "1.00",
       maxSourceExposureMultiple: "3",
       maxTotalExposureMultiple: "3",
+      maxNetExposureMultiple: "1.5",
+      maxCoinExposureMultiple: "0.5",
       minOrderNotionalUsd: "10",
       minOrderRoundUpRatio: "0.5",
       feeRate: "0.00045",

@@ -8,8 +8,10 @@ from hypothesis import strategies as st
 
 from app.core.config import Settings
 from app.services.trading_core import (
+    EntryExposure,
     EntrySizingLimits,
     copy_allocation_pct,
+    entry_exposure_room,
     plan_entry_sizing,
     source_position_after_fill,
 )
@@ -19,7 +21,24 @@ LIMITS = EntrySizingLimits(
     min_order_round_up_ratio=Decimal("0.5"),
     max_source_exposure_multiple=Decimal("3"),
     max_total_exposure_multiple=Decimal("3"),
+    max_net_exposure_multiple=Decimal("1.5"),
+    max_coin_exposure_multiple=Decimal("0.5"),
 )
+
+
+def exposure_of(
+    *,
+    source: Decimal | str = "0",
+    account: Decimal | str = "0",
+    side_net: Decimal | str = "0",
+    coin: Decimal | str = "0",
+) -> EntryExposure:
+    return EntryExposure(
+        source_usd=Decimal(source),
+        account_usd=Decimal(account),
+        side_net_usd=Decimal(side_net),
+        coin_usd=Decimal(coin),
+    )
 
 
 def size(
@@ -34,6 +53,8 @@ def size(
     price: str = "100",
     source_exposure_usd: str = "0",
     account_exposure_usd: str = "0",
+    side_net_exposure_usd: str = "0",
+    coin_exposure_usd: str = "0",
     limits: EntrySizingLimits = LIMITS,
 ):
     return plan_entry_sizing(
@@ -45,8 +66,12 @@ def size(
         source_position_after=Decimal(source_position_after),
         current_position_size=Decimal(current_position_size),
         price=Decimal(price),
-        source_exposure_usd=Decimal(source_exposure_usd),
-        account_exposure_usd=Decimal(account_exposure_usd),
+        exposure=exposure_of(
+            source=source_exposure_usd,
+            account=account_exposure_usd,
+            side_net=side_net_exposure_usd,
+            coin=coin_exposure_usd,
+        ),
         limits=limits,
     )
 
@@ -151,6 +176,81 @@ def test_total_exposure_cap_reason_when_the_account_is_the_binding_limit() -> No
     assert decision.skip_reason == "total_exposure_cap_reached"
 
 
+# Equity is 1000 in these examples: the net cap is 1500 and the coin cap 500.
+
+
+def test_an_opening_is_trimmed_to_the_net_room_in_its_direction() -> None:
+    decision = size(
+        opening=True,
+        source_fill_size="5000",
+        source_position_after="5000",
+        side_net_exposure_usd="1450",
+    )
+
+    assert decision.notional_usd == Decimal("50")
+    assert decision.capped
+
+
+def test_an_entry_is_skipped_when_the_account_leans_too_far_its_way() -> None:
+    decision = size(opening=True, side_net_exposure_usd="1495")
+
+    assert decision.skip_reason == "net_exposure_cap_reached"
+
+
+def test_an_entry_against_the_account_lean_is_not_held_back_by_it() -> None:
+    # The account is net short 1450 and the entry is long: it reduces the lean.
+    decision = size(
+        opening=True,
+        source_fill_size="5000",
+        source_position_after="5000",
+        account_exposure_usd="1450",
+        side_net_exposure_usd="-1450",
+    )
+
+    assert decision.skip_reason is None
+    assert decision.notional_usd == Decimal("100")
+    assert not decision.capped
+
+
+def test_an_entry_is_skipped_when_its_coin_holds_its_share_of_equity() -> None:
+    decision = size(opening=True, coin_exposure_usd="495")
+
+    assert decision.skip_reason == "coin_exposure_cap_reached"
+
+
+def test_an_add_is_trimmed_to_the_room_left_in_its_coin() -> None:
+    decision = size(
+        source_fill_size="1000",
+        source_position_after="2000",
+        current_position_size="0.1",
+        coin_exposure_usd="480",
+    )
+
+    assert decision.notional_usd == Decimal("20")
+    assert decision.capped
+
+
+def test_the_binding_cap_is_the_smallest_room_and_the_first_listed_on_a_tie() -> None:
+    equity = Decimal("1000")
+    tied = exposure_of(source="300", account="2700", side_net="1200", coin="200")
+
+    room, reason = entry_exposure_room(
+        limits=LIMITS,
+        allocation_usd=Decimal("200"),
+        account_equity_usd=equity,
+        exposure=tied,
+    )
+
+    assert room == Decimal("300")
+    assert reason == "source_exposure_cap_reached"
+    assert entry_exposure_room(
+        limits=LIMITS,
+        allocation_usd=Decimal("200"),
+        account_equity_usd=equity,
+        exposure=exposure_of(coin="450"),
+    ) == (Decimal("50"), "coin_exposure_cap_reached")
+
+
 @pytest.mark.parametrize(
     "overrides",
     [{"allocation_usd": "0"}, {"source_equity_usd": "0"}, {"price": "0"}],
@@ -212,8 +312,12 @@ def test_whale_burst_stays_within_one_minimum_order_of_the_target() -> None:
             source_position_after=position + fill_coins,
             current_position_size=our_coins,
             price=price,
-            source_exposure_usd=our_coins * price,
-            account_exposure_usd=our_coins * price,
+            exposure=exposure_of(
+                source=our_coins * price,
+                account=our_coins * price,
+                side_net=our_coins * price,
+                coin=our_coins * price,
+            ),
             limits=LIMITS,
         )
         position += fill_coins
@@ -238,6 +342,7 @@ def test_whale_burst_stays_within_one_minimum_order_of_the_target() -> None:
 positive = st.decimals(min_value=Decimal("0.01"), max_value=Decimal("1000000"), places=4)
 coins = st.decimals(min_value=Decimal("0"), max_value=Decimal("100000"), places=4)
 exposure = st.decimals(min_value=Decimal("0"), max_value=Decimal("10000"), places=2)
+signed_exposure = st.decimals(min_value=Decimal("-10000"), max_value=Decimal("10000"), places=2)
 
 
 @given(
@@ -251,6 +356,8 @@ exposure = st.decimals(min_value=Decimal("0"), max_value=Decimal("10000"), place
     price=positive,
     source_exposure=exposure,
     account_exposure=exposure,
+    side_net_exposure=signed_exposure,
+    coin_exposure=exposure,
 )
 def test_sizing_invariants(
     opening: bool,
@@ -263,6 +370,8 @@ def test_sizing_invariants(
     price: Decimal,
     source_exposure: Decimal,
     account_exposure: Decimal,
+    side_net_exposure: Decimal,
+    coin_exposure: Decimal,
 ) -> None:
     decision = plan_entry_sizing(
         opening=opening,
@@ -273,13 +382,19 @@ def test_sizing_invariants(
         source_position_after=fill_size + extra_position,
         current_position_size=current,
         price=price,
-        source_exposure_usd=source_exposure,
-        account_exposure_usd=account_exposure,
+        exposure=exposure_of(
+            source=source_exposure,
+            account=account_exposure,
+            side_net=side_net_exposure,
+            coin=coin_exposure,
+        ),
         limits=LIMITS,
     )
     room = min(
         LIMITS.max_source_exposure_multiple * allocation - source_exposure,
         LIMITS.max_total_exposure_multiple * equity - account_exposure,
+        LIMITS.max_net_exposure_multiple * equity - side_net_exposure,
+        LIMITS.max_coin_exposure_multiple * equity - coin_exposure,
     )
     epsilon = Decimal("0.000001")
 

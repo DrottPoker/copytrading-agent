@@ -10,7 +10,7 @@ positions, the same order the copy engine uses, so both never deadlock.
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -39,6 +39,12 @@ from app.services.copy_risk_rules import (
     source_loss_limit_usd,
 )
 from app.services.copy_signal_service import dex_from_coin, load_mark_prices
+from app.services.market_fees import (
+    MARKET_FEE_SCHEDULE,
+    MarketFeeSchedule,
+    MarketFeeTerms,
+    paper_fee_usd,
+)
 from app.services.market_price_cache import MarketPriceCache
 from app.services.paper_execution_simulator import (
     SimulatedPosition,
@@ -49,6 +55,7 @@ from app.services.paper_execution_simulator import (
     maintenance_margin_usd,
     position_pnl,
 )
+from app.services.trading_core import EntryExposure, side_sign
 
 logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
@@ -58,6 +65,8 @@ PAPER_EQUITY_SNAPSHOT_RETENTION = timedelta(days=35)
 # Missed funding is backfilled at most this far after a worker outage.
 PAPER_FUNDING_LOOKBACK = timedelta(hours=24)
 PAPER_MAX_LEVERAGE_REFRESH = timedelta(hours=1)
+# Equity snapshots keep this market's price, to set net exposure against it.
+BENCHMARK_COIN = "BTC"
 
 
 def apply_account_fee(account: PaperTradingAccount, fee: Decimal) -> None:
@@ -261,8 +270,13 @@ async def paper_entry_risk_reason(
     mark_prices: dict[str, Decimal],
     settings: Settings,
     now: datetime | None = None,
+    equity_usd: Decimal | None = None,
 ) -> str | None:
-    """Skip reason when a live loss limit would block this entry, tripping the account."""
+    """Skip reason when a live loss limit would block this entry, tripping the account.
+
+    ``equity_usd`` is the equity the source loss limit is a share of; entries pass
+    the equity at mark, the account value live measures it against.
+    """
 
     if not settings.paper_copy_loss_limits_enabled:
         return None
@@ -289,7 +303,10 @@ async def paper_entry_risk_reason(
             now=resolved_now,
         )
         return f"paper_{breach.rule}"
-    limit = source_loss_limit_usd(equity_usd=max(account.equity_usd, ZERO), settings=settings)
+    limit = source_loss_limit_usd(
+        equity_usd=max(account.equity_usd if equity_usd is None else equity_usd, ZERO),
+        settings=settings,
+    )
     if limit is not None:
         loss = await paper_source_net_loss_usd(
             session,
@@ -301,6 +318,75 @@ async def paper_entry_risk_reason(
         if loss >= limit:
             return "source_loss_limit"
     return None
+
+
+def paper_position_mark_notional(
+    position: PaperPosition,
+    mark_prices: Mapping[str, Decimal],
+) -> Decimal:
+    """Position value at mark, or at entry when its market has no price."""
+
+    price = mark_prices.get(position.coin)
+    if price is None or price <= ZERO:
+        return position.notional_usd
+    return position.size * price
+
+
+def paper_entry_equity(
+    account: PaperTradingAccount,
+    positions: Iterable[PaperPosition],
+    mark_prices: Mapping[str, Decimal],
+) -> Decimal:
+    """Cash plus unrealized PnL at mark, the account value live sizes entries against.
+
+    A position whose market has no price counts at its entry price, adding no PnL.
+    Unlike ``paper_marked_equity`` for snapshots, a missing price never voids the
+    value, since an entry must still be sized.
+    """
+
+    unrealized = ZERO
+    for position in positions:
+        price = mark_prices.get(position.coin)
+        if price is None or price <= ZERO:
+            continue
+        unrealized += position_pnl(
+            side=position.side,
+            entry_price=position.entry_price,
+            exit_price=price,
+            size=position.size,
+        )
+    return account.cash_balance_usd + unrealized
+
+
+def paper_entry_exposure(
+    positions: Iterable[PaperPosition],
+    *,
+    source_wallet: str,
+    coin: str,
+    side: str,
+    mark_prices: Mapping[str, Decimal],
+) -> EntryExposure:
+    """An account's exposure at mark for an entry on ``side``, as live counts it.
+
+    Paper fills at once, so unlike live there are no open entry orders to add.
+    """
+
+    direction = side_sign(side)
+    source_usd = account_usd = side_net_usd = coin_usd = ZERO
+    for position in positions:
+        notional = paper_position_mark_notional(position, mark_prices)
+        account_usd += notional
+        side_net_usd += direction * side_sign(position.side) * notional
+        if position.source_wallet == source_wallet:
+            source_usd += notional
+        if position.coin == coin:
+            coin_usd += notional
+    return EntryExposure(
+        source_usd=source_usd,
+        account_usd=account_usd,
+        side_net_usd=side_net_usd,
+        coin_usd=coin_usd,
+    )
 
 
 def paper_marked_equity(
@@ -333,13 +419,11 @@ async def record_paper_equity_snapshots(
     # Accounts are updated (peak equity), so lock them in key order like every risk pass.
     accounts = await lock_paper_accounts(session)
     positions = list((await session.scalars(select(PaperPosition))).all())
+    btc_price = mark_prices.get(BENCHMARK_COIN)
     recorded = 0
     for account in accounts:
-        equity = paper_marked_equity(
-            account,
-            (position for position in positions if position.account_key == account.key),
-            mark_prices,
-        )
+        account_positions = [item for item in positions if item.account_key == account.key]
+        equity = paper_marked_equity(account, account_positions, mark_prices)
         if equity is None:
             continue
         equity = max(equity, ZERO)
@@ -347,6 +431,23 @@ async def record_paper_equity_snapshots(
             PaperAccountEquitySnapshot(
                 account_key=account.key,
                 equity_usd=equity,
+                long_notional_usd=sum(
+                    (
+                        paper_position_mark_notional(position, mark_prices)
+                        for position in account_positions
+                        if position.side == "long"
+                    ),
+                    ZERO,
+                ),
+                short_notional_usd=sum(
+                    (
+                        paper_position_mark_notional(position, mark_prices)
+                        for position in account_positions
+                        if position.side == "short"
+                    ),
+                    ZERO,
+                ),
+                btc_price=btc_price if btc_price is not None and btc_price > ZERO else None,
                 recorded_at=now,
             )
         )
@@ -392,6 +493,7 @@ async def run_paper_liquidations(
     max_leverages: dict[str, int],
     settings: Settings,
     now: datetime,
+    fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> int:
     """Liquidate isolated positions and cross accounts that ran out of margin."""
 
@@ -424,6 +526,7 @@ async def run_paper_liquidations(
                     mark_price=price,
                     settings=settings,
                     now=now,
+                    fee_terms=fee_terms,
                 )
                 open_positions.remove(position)
                 liquidated += 1
@@ -442,6 +545,7 @@ async def run_paper_liquidations(
                     mark_price=mark_prices[position.coin],
                     settings=settings,
                     now=now,
+                    fee_terms=fee_terms,
                 )
                 liquidated += 1
     return liquidated
@@ -456,10 +560,16 @@ async def liquidate_paper_position(
     mark_price: Decimal,
     settings: Settings,
     now: datetime,
+    fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> None:
     notional_usd = position.size * mark_price
     realized_pnl = liquidation_realized_pnl(simulated, mark_price=mark_price)
-    fee = notional_usd * settings.paper_copy_fee_rate
+    fee = paper_fee_usd(
+        notional_usd,
+        coin=position.coin,
+        fee_terms=fee_terms or {},
+        settings=settings,
+    )
     apply_account_realized_result(account, pnl_usd=realized_pnl, fee_usd=fee)
     stamp = copy_policy_stamp(settings)
     session.add(
@@ -648,6 +758,7 @@ async def run_paper_risk_once(
     state: PaperRiskLoopState,
     price_cache: MarketPriceCache | None = None,
     now: datetime | None = None,
+    fee_schedule: MarketFeeSchedule | None = None,
 ) -> PaperRiskRunResult:
     """One pass of liquidation checks, hourly funding, and equity snapshots."""
 
@@ -655,8 +766,11 @@ async def run_paper_risk_once(
     async with sessionmaker() as session:
         coins = set((await session.scalars(select(PaperPosition.coin).distinct())).all())
         await session.commit()
-    mark_prices = (
-        await load_mark_prices(client=client, coins=coins, price_cache=price_cache) if coins else {}
+    # The benchmark is priced even without a position in it, for the snapshots.
+    mark_prices = await load_mark_prices(
+        client=client,
+        coins=coins | {BENCHMARK_COIN},
+        price_cache=price_cache,
     )
     if coins and (
         state.max_leverages_loaded_at is None
@@ -670,6 +784,7 @@ async def run_paper_risk_once(
 
     liquidated = 0
     if settings.paper_copy_liquidation_enabled and coins:
+        fee_terms = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, coins)
         async with sessionmaker() as session:
             liquidated = await run_paper_liquidations(
                 session,
@@ -677,6 +792,7 @@ async def run_paper_risk_once(
                 max_leverages=state.max_leverages,
                 settings=settings,
                 now=resolved_now,
+                fee_terms=fee_terms,
             )
             await session.commit()
 

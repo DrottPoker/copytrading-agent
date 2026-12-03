@@ -1,7 +1,7 @@
-import { dateMs, decimal, toNumber } from "@/lib/format";
+import { dateMs, decimal, formatPercent, formatUsd, toNumber } from "@/lib/format";
 import type { PaperAccountPerformanceResponse, PaperTradeStats } from "@/types/paper";
 
-import type { ClosedTradeRow } from "./types";
+import type { ClosedTradeRow, MarketRow } from "./types";
 
 export type PerformancePoint = {
   closedAt: string;
@@ -15,12 +15,42 @@ export type PerformancePoint = {
 /** One marked-to-market equity sample with its PnL and its distance below the running peak. */
 export type EquityPoint = {
   at: string;
+  /** BTC price when the sample was taken; null where the snapshot did not keep it. */
+  btcPrice: number | null;
   drawdownPct: number;
   drawdownUsd: number;
   equityUsd: number;
   isLive: boolean;
+  /** Long and short exposure at mark; null where the snapshot did not keep it. */
+  longUsd: number | null;
+  /** Long minus short over equity: positive leans long, negative short. */
+  netExposurePct: number | null;
   pnlUsd: number;
+  shortUsd: number | null;
   timestamp: number;
+};
+
+/** Net exposure at one equity sample, with BTC's change since the first sample shown. */
+export type ExposurePoint = {
+  at: string;
+  btcChangePct: number | null;
+  btcPrice: number | null;
+  equityUsd: number;
+  longUsd: number;
+  netExposurePct: number;
+  netUsd: number;
+  shortUsd: number;
+  timestamp: number;
+};
+
+/** Which way the account leans: long minus short exposure, against equity. */
+export type NetExposureView = {
+  lean: "long" | "short" | "flat";
+  longUsd: number;
+  /** Net exposure over equity, signed like the lean; null without equity. */
+  pct: number | null;
+  shortUsd: number;
+  usd: number;
 };
 
 /** Win and loss sums and streaks of closed trades. */
@@ -179,26 +209,92 @@ export function buildEquitySeries(
   const startingBalance = decimal(performance.startingBalanceUsd);
   const samples = performance.equityPoints.map((point) => ({
     at: point.recordedAt,
+    btcPrice: toNumber(point.btcPrice),
     equityUsd: decimal(point.equityUsd),
     isLive: false,
+    longUsd: toNumber(point.longNotionalUsd),
+    shortUsd: toNumber(point.shortNotionalUsd),
   }));
   if (current && (samples.length === 0 || dateMs(current.at) > dateMs(samples[samples.length - 1].at))) {
-    samples.push({ ...current, isLive: true });
+    // The live mark carries equity only; exposure over time comes from the snapshots.
+    samples.push({ ...current, btcPrice: null, isLive: true, longUsd: null, shortUsd: null });
   }
   let peak = -Infinity;
   return samples.map((sample) => {
     peak = Math.max(peak, sample.equityUsd);
     const drawdownUsd = peak - sample.equityUsd;
+    const hasExposure = sample.longUsd !== null && sample.shortUsd !== null && sample.equityUsd > 0;
     return {
       at: sample.at,
+      btcPrice: sample.btcPrice !== null && sample.btcPrice > 0 ? sample.btcPrice : null,
       drawdownPct: peak > 0 ? drawdownUsd / peak : 0,
       drawdownUsd,
       equityUsd: sample.equityUsd,
       isLive: sample.isLive,
+      longUsd: sample.longUsd,
+      netExposurePct: hasExposure ? ((sample.longUsd ?? 0) - (sample.shortUsd ?? 0)) / sample.equityUsd : null,
       pnlUsd: sample.equityUsd - startingBalance,
+      shortUsd: sample.shortUsd,
       timestamp: dateMs(sample.at),
     };
   });
+}
+
+/**
+ * The samples that recorded exposure, each with BTC's change since the first of
+ * them that recorded a BTC price, so a range shows how the account leaned while
+ * the market moved.
+ */
+export function buildExposureSeries(points: EquityPoint[]): ExposurePoint[] {
+  const recorded = points.filter((point) => point.netExposurePct !== null);
+  const basePrice = recorded.find((point) => point.btcPrice !== null)?.btcPrice ?? null;
+  return recorded.map((point) => {
+    const longUsd = point.longUsd ?? 0;
+    const shortUsd = point.shortUsd ?? 0;
+    return {
+      at: point.at,
+      btcChangePct: basePrice !== null && point.btcPrice !== null ? point.btcPrice / basePrice - 1 : null,
+      btcPrice: point.btcPrice,
+      equityUsd: point.equityUsd,
+      longUsd,
+      netExposurePct: point.netExposurePct ?? 0,
+      netUsd: longUsd - shortUsd,
+      shortUsd,
+      timestamp: point.timestamp,
+    };
+  });
+}
+
+// Long and short within a cent of each other count as flat.
+const FLAT_NET_USD = 0.01;
+
+/** Which way and how far the account leans: long minus short, against equity. */
+export function netExposureView(longUsd: number, shortUsd: number, equityUsd: number): NetExposureView {
+  const usd = longUsd - shortUsd;
+  const lean = Math.abs(usd) < FLAT_NET_USD ? "flat" : usd > 0 ? "long" : "short";
+  return {
+    lean,
+    longUsd,
+    pct: equityUsd > 0 ? usd / equityUsd : null,
+    shortUsd,
+    usd,
+  };
+}
+
+/** The account's lean across its open markets, valued like the market rows. */
+export function marketNetExposure(rows: MarketRow[], equityUsd: number): NetExposureView {
+  const longUsd = rows.reduce((total, row) => total + row.longNotionalUsd, 0);
+  const shortUsd = rows.reduce((total, row) => total + row.shortNotionalUsd, 0);
+  return netExposureView(longUsd, shortUsd, equityUsd);
+}
+
+/** "Long 69.0%", "Short 12.5%" or "Flat": the share of equity, or dollars without equity. */
+export function formatNetExposure(view: NetExposureView) {
+  if (view.lean === "flat") {
+    return "Flat";
+  }
+  const size = view.pct !== null ? formatPercent(Math.abs(view.pct)) : formatUsd(Math.abs(view.usd));
+  return `${view.lean === "long" ? "Long" : "Short"} ${size}`;
 }
 
 /**
