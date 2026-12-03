@@ -4,8 +4,9 @@ Paper results are only comparable while the policy behind them stays the same.
 Every paper fill records the app version that wrote it and a fingerprint of the
 copy policy: the copy engine version plus every setting that decides which
 sources are followed, how a source fill is admitted and sized, and how paper
-simulates execution and risk. The wallet ranking is not part of the policy:
-scores move with every new source fill anyway.
+simulates execution and risk. The scoring rules are part of it, since the score
+picks the sources and sizes their allocations. A score itself is not: it moves
+with every new source fill under the same rules.
 
 A paper experiment account adds its experiment rules to the settings, so it
 runs a policy of its own; an account on the live rules runs the shared policy.
@@ -27,12 +28,13 @@ from app.core.config import Settings
 from app.db.models import CopyPolicy, PaperTradingAccount
 from app.services.paper_experiments import PaperExperimentRules, experiment_rules_from_payload
 
-# Bump with every code change that alters a copy decision or the paper
-# simulation, so results before and after the change get different fingerprints.
-# The value is the date of the change, with .2, .3 for later changes that day.
-COPY_ENGINE_VERSION = "2026-12-03.2"
+# Bump with every code change that alters a copy decision, the paper simulation,
+# or how a wallet is scored, so results before and after the change get
+# different fingerprints. The value is the date of the change, with .2, .3 for
+# later changes that day.
+COPY_ENGINE_VERSION = "2026-12-03.3"
 
-POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_")
+POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_", "scoring_")
 # Rules outside the prefixes: the realtime slot count and the loss limits paper
 # shares with live.
 EXTRA_POLICY_SETTINGS = (
@@ -43,8 +45,22 @@ EXTRA_POLICY_SETTINGS = (
     "live_trading_max_drawdown_pct",
     "live_trading_hard_stop_drawdown_pct",
 )
-# A switch and the account list, not rules.
-NON_POLICY_SETTINGS = frozenset({"paper_copy_accounts", "paper_copy_enabled"})
+# Switches, the account list, and how often and how fast scoring runs: no rules.
+NON_POLICY_SETTINGS = frozenset(
+    {
+        "paper_copy_accounts",
+        "paper_copy_enabled",
+        "scoring_enabled",
+        "scoring_run_on_worker_start",
+        "scoring_interval_seconds",
+        "scoring_equity_refresh_hours",
+        "scoring_equity_max_wallets_per_run",
+        "scoring_equity_concurrency",
+        "scoring_current_drawdown_concurrency",
+        "scoring_current_drawdown_run_timeout_seconds",
+        "scoring_current_drawdown_user_abstraction_refresh_hours",
+    }
+)
 COPY_POLICY_SETTING_NAMES: tuple[str, ...] = tuple(
     sorted(
         {
@@ -57,6 +73,7 @@ COPY_POLICY_SETTING_NAMES: tuple[str, ...] = tuple(
 )
 FINGERPRINT_LENGTH = 12
 ENGINE_VERSION_CHANGE = "engine_version"
+NEW_SETTINGS_CHANGE = "new_settings"
 
 
 @dataclass(frozen=True)
@@ -116,13 +133,21 @@ def copy_policy_stamp(
 
 
 def copy_policy_changes(previous: CopyPolicy, current: CopyPolicy) -> list[str]:
-    """What differs between two recorded policies: the engine version, then setting names."""
+    """What differs between two recorded policies: the engine version, then setting names.
+
+    A setting the previous policy did not record has no earlier value to compare,
+    so all of those count as one change instead of one name each: a policy
+    recorded before the scoring rules joined would otherwise list every one.
+    """
 
     changes = [ENGINE_VERSION_CHANGE] if previous.engine_version != current.engine_version else []
-    names = sorted(set(previous.settings) | set(current.settings))
     changes.extend(
-        name for name in names if previous.settings.get(name) != current.settings.get(name)
+        name
+        for name in sorted(previous.settings)
+        if name not in current.settings or previous.settings[name] != current.settings[name]
     )
+    if set(current.settings) - set(previous.settings):
+        changes.append(NEW_SETTINGS_CHANGE)
     return changes
 
 

@@ -191,6 +191,7 @@ def test_shared_trading_config_is_loaded_from_dedicated_file(
     assert config["trading_copy_source_state_cache_max_age_seconds"] == 15
     assert config["trading_copy_source_state_refresh_seconds"] == 5
     assert config["trading_copy_exit_watch_seconds"] == 5
+    assert config["trading_copy_exit_watch_max_budget_share"] == 0.25
     assert "paper_copy_top_wallet_count" not in config
     assert "paper_copy_max_total_allocation_pct" not in config
     assert "paper_copy_min_order_notional_usd" not in config
@@ -290,6 +291,7 @@ def test_strategy_scoring_config_is_loaded_from_files(monkeypatch: pytest.Monkey
     assert settings.scoring_copyability_reference_equity_usd == Decimal("1000")
     assert settings.scoring_copyability_small_copy_min_ratio == Decimal("0.5")
     assert settings.scoring_copyability_cost_coverage_min_ratio == Decimal("1.5")
+    assert settings.scoring_copyability_cost_coverage_retain_ratio == Decimal("1.2")
     assert settings.scoring_copyability_cost_coverage_max_score == Decimal("45")
     assert settings.scoring_copyability_cost_coverage_slippage_bps == Decimal("5")
     assert settings.scoring_shrinkage_full_credibility_trades == 40

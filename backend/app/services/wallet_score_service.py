@@ -151,6 +151,8 @@ class WalletScoreMetrics:
     traded_notional_by_coin: tuple[tuple[str, Decimal], ...] = ()
     # Taker fees and slippage of copying that trading; None until fee terms are loaded.
     copy_cost_usd: Decimal | None = None
+    # The wallet is an active copy source right now.
+    copy_source: bool = False
 
     @property
     def traded_notional_usd(self) -> Decimal:
@@ -868,10 +870,25 @@ async def load_wallet_score_metrics(
             operation_run_id=operation_run_id,
         )
     reference_equity = await resolve_copy_reference_equity(session, settings=settings)
+    copy_sources = await load_copy_source_addresses(session)
     return [
-        metric_with_copy_scale(metric, reference_equity_usd=reference_equity, settings=settings)
+        replace(
+            metric_with_copy_scale(
+                metric, reference_equity_usd=reference_equity, settings=settings
+            ),
+            copy_source=metric.wallet_address.lower() in copy_sources,
+        )
         for metric in enriched_metrics
     ]
+
+
+async def load_copy_source_addresses(session: AsyncSession) -> frozenset[str]:
+    """The wallets the allocation refresh marks as active copy sources."""
+
+    addresses = await session.scalars(
+        select(WatchedWallet.address).where(WatchedWallet.copy_eligibility_started_at.is_not(None))
+    )
+    return frozenset(str(address).lower() for address in addresses)
 
 
 async def metrics_with_equity(
@@ -1483,7 +1500,9 @@ def calculate_wallet_score(
     )
     copy_score_cap = small_copy_score_cap(copy_size.ratio, settings=settings)
     coverage = cost_coverage_ratio(metrics)
-    coverage_score_cap = cost_coverage_score_cap(coverage, settings=settings)
+    coverage_score_cap = cost_coverage_score_cap(
+        coverage, copy_source=metrics.copy_source, settings=settings
+    )
 
     weight_sum = score_weight_sum(settings)
     gross_score = (
@@ -1597,18 +1616,40 @@ def cost_coverage_ratio(metrics: WalletScoreMetrics) -> Decimal | None:
     return (metrics.total_pnl_usd / metrics.copy_cost_usd).quantize(RATIO_QUANT)
 
 
-def cost_coverage_score_cap(coverage: Decimal | None, *, settings: Settings) -> Decimal | None:
+def cost_coverage_score_cap(
+    coverage: Decimal | None,
+    *,
+    copy_source: bool,
+    settings: Settings,
+) -> Decimal | None:
     """Cap wallets whose realized edge does not clearly cover the cost of copying it.
 
     Every copied fill pays a taker fee and slippage, so a wallet that earns little
     more per traded dollar than that leaves its copies nothing. A coverage of zero
     or less, a loss before any cost, caps the score at zero.
+
+    The cap drops a score below the copy minimum in one step. A wallet that is
+    already copied therefore keeps its score down to the lower retain ratio, and
+    has to reach the minimum again once it has been dropped: a coverage that
+    hovers around the minimum would otherwise drop and re-add the source with
+    every scoring run.
     """
 
     min_ratio = settings.scoring_copyability_cost_coverage_min_ratio
-    if coverage is None or min_ratio <= ZERO or coverage >= min_ratio:
+    if coverage is None or min_ratio <= ZERO:
+        return None
+    if coverage >= cost_coverage_threshold(copy_source=copy_source, settings=settings):
         return None
     return score_value(coverage / min_ratio * settings.scoring_copyability_cost_coverage_max_score)
+
+
+def cost_coverage_threshold(*, copy_source: bool, settings: Settings) -> Decimal:
+    """The coverage below which the cap applies: lower for a wallet that is already copied."""
+
+    min_ratio = settings.scoring_copyability_cost_coverage_min_ratio
+    if not copy_source:
+        return min_ratio
+    return min_decimal(min_ratio, settings.scoring_copyability_cost_coverage_retain_ratio)
 
 
 def calculate_score_explanation(
@@ -2342,11 +2383,22 @@ def cost_coverage_detail(metrics: WalletScoreMetrics, *, settings: Settings) -> 
         "of it: each market's taker fee plus "
         f"{settings.scoring_copyability_cost_coverage_slippage_bps} bps slippage per fill. "
     )
-    cap = cost_coverage_score_cap(coverage, settings=settings)
+    threshold = cost_coverage_threshold(copy_source=metrics.copy_source, settings=settings)
+    cap = cost_coverage_score_cap(coverage, copy_source=metrics.copy_source, settings=settings)
+    if cap is not None and threshold < min_ratio:
+        return (
+            f"{measured}That is below the {threshold}x a wallet that is already copied "
+            f"has to hold, so the final score is capped at {cap}."
+        )
     if cap is not None:
         return f"{measured}That is below {min_ratio}x, so the final score is capped at {cap}."
     if min_ratio <= ZERO:
         return f"{measured}The cap is turned off."
+    if coverage < min_ratio:
+        return (
+            f"{measured}That is below {min_ratio}x, but the wallet is already copied and "
+            f"keeps its score down to {threshold}x."
+        )
     return (
         f"{measured}Below {min_ratio}x the final score is capped, from "
         f"{settings.scoring_copyability_cost_coverage_max_score} down to 0."

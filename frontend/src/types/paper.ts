@@ -290,7 +290,10 @@ export type PaperPolicySegment = {
   firstFilledAt: string;
   lastFilledAt: string;
   isCurrent: boolean;
-  /** Settings that differ from the current policy, "engine_version" for a code change; null when unknown. */
+  /**
+   * Settings that differ from the current policy, "engine_version" for a code change and
+   * "new_settings" for settings this policy did not record yet; null when unknown.
+   */
   changedSettings: string[] | null;
 };
 

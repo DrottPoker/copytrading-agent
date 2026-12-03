@@ -51,6 +51,7 @@ async def test_exit_watched_sources_load_with_the_realtime_state_while_fresh(
             session,
             watched_wallets=("0xCCC",),
             worker_instance_id="worker-1",
+            poll_interval_seconds=5,
             observed_at=observed_at,
         )
         await session.commit()

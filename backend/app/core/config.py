@@ -313,6 +313,9 @@ SCORING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("copyability", "cost_coverage_cap", "min_ratio"): (
         "scoring_copyability_cost_coverage_min_ratio"
     ),
+    ("copyability", "cost_coverage_cap", "retain_ratio"): (
+        "scoring_copyability_cost_coverage_retain_ratio"
+    ),
     ("copyability", "cost_coverage_cap", "max_score"): (
         "scoring_copyability_cost_coverage_max_score"
     ),
@@ -365,6 +368,7 @@ TRADING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ),
     ("copy", "source_state_refresh_seconds"): "trading_copy_source_state_refresh_seconds",
     ("copy", "exit_watch_seconds"): "trading_copy_exit_watch_seconds",
+    ("copy", "exit_watch_max_budget_share"): "trading_copy_exit_watch_max_budget_share",
 }
 LIVE_TRADING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("account", "capital_mode"): "live_trading_capital_mode",
@@ -497,6 +501,9 @@ class Settings(BaseSettings):
     trading_copy_source_state_refresh_seconds: float = Field(default=5, ge=1, le=300)
     # Poll interval for the exits of retained sources without a realtime slot; 0 turns it off.
     trading_copy_exit_watch_seconds: float = Field(default=5, ge=0, le=300)
+    # Share of the info request budget the exit watcher's polls may use; with more
+    # watched sources than that covers, its passes come further apart.
+    trading_copy_exit_watch_max_budget_share: float = Field(default=0.25, gt=0, le=1)
     paper_copy_enabled: bool = True
     paper_copy_accounts: list[PaperTradingAccountConfig] = Field(
         default_factory=list,
@@ -929,6 +936,14 @@ class Settings(BaseSettings):
     # the minimum the final score is capped proportionally from max_score to 0.
     scoring_copyability_cost_coverage_min_ratio: Decimal = Field(
         default=Decimal("1.5"),
+        ge=0,
+        le=100,
+    )
+    # A wallet that is already copied is capped only below this lower ratio, so a
+    # coverage that hovers around the minimum does not drop and re-add the source.
+    # A value above the minimum has no effect.
+    scoring_copyability_cost_coverage_retain_ratio: Decimal = Field(
+        default=Decimal("1.2"),
         ge=0,
         le=100,
     )

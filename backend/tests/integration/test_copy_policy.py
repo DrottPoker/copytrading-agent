@@ -176,9 +176,13 @@ async def test_an_experiment_account_runs_a_policy_of_its_own(
             policy.fingerprint: policy for policy in await session.scalars(select(CopyPolicy))
         }
     assert set(policies) == {first.fingerprint, experiment.policy_fingerprint}
+    # Seen from the experiment, the shared policy lacks its rule.
+    assert copy_policy_changes(
+        policies[experiment.policy_fingerprint], policies[first.fingerprint]
+    ) == ["experiment.join_preexisting_on_add"]
     assert copy_policy_changes(
         policies[first.fingerprint], policies[experiment.policy_fingerprint]
-    ) == ["experiment.join_preexisting_on_add"]
+    ) == ["new_settings"]
 
     # A changed shared rule moves both accounts; the experiment keeps its rule.
     changed_config = settings(app_version="v2", trading_copy_max_entry_age_seconds=15)
