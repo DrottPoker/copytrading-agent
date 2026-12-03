@@ -164,9 +164,13 @@ An entry is skipped when:
   to one source until that source is flat. Paper lets sources share a coin on
   the same side in cross margin, see Paper Parity;
 - the source's allocation is inactive, for example a retained source that has
-  dropped out of the top ten.
+  dropped out of the top ten. A retained source is reduce only: it can neither
+  open a new position nor add to one, in paper and live alike.
 
-None of these filters apply to exits.
+None of these filters apply to exits. A retained source keeps a realtime slot
+only when the copy candidates leave one free; otherwise the exit watcher reads
+its positions about every five seconds and pulls in its exit fills, so the
+copies still follow it out.
 
 ## Account Loss Limits
 
@@ -269,6 +273,10 @@ and add the parts of reality that paper would otherwise skip:
 A strategy that only works on paper because paper ignores one of these is not
 a strategy we want live.
 
+Both engines also judge an entry's age from the same first observation of
+the source fill, close a copy whose source went flat only after the same
+60 second grace period, and give the realtime slots in the same order.
+
 One difference is deliberate. Reserving a coin for one source can block every
 other source from BTC or ETH for weeks, so paper tests sharing a coin before
 live gets it. Sources share only on the same side and in cross margin, where
@@ -276,6 +284,20 @@ the positions add up to one exchange position and the single leverage setting
 does not change size, PnL, or liquidation. The source that opened the coin
 sets the leverage. An opposite side or isolated margin still blocks the entry.
 Live keeps one source per coin until the paper results justify the change.
+
+Every such difference is listed in the parity registry,
+`backend/app/services/copy_parity.py`. While the list is not empty, live is
+not in sync with paper: every live account shows a warning that live should
+not be used yet, and starting a live account requires accepting each listed
+difference. A change that makes paper behave differently from live adds an
+entry in the same change, and bumps `COPY_ENGINE_VERSION` so the paper results
+before and after the change stay apart. A bumped engine version that nobody
+compared with live shows up as a difference of its own.
+
+Each paper fill records the copy policy, a fingerprint of the engine version
+and the copy settings, and the app version that decided it. Paper results are
+only a clean measurement of one policy; the account page warns when the
+results since a reset mix policies and lists them per policy.
 
 ## What the Limits Do Not Cover
 

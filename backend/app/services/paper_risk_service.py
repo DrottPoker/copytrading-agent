@@ -30,6 +30,7 @@ from app.db.models import (
     PaperTradingAccount,
 )
 from app.integrations.hyperliquid_client import HyperliquidClient
+from app.services.copy_policy import copy_policy_stamp
 from app.services.copy_risk_rules import (
     AccountLossBreach,
     AccountLossState,
@@ -460,6 +461,7 @@ async def liquidate_paper_position(
     realized_pnl = liquidation_realized_pnl(simulated, mark_price=mark_price)
     fee = notional_usd * settings.paper_copy_fee_rate
     apply_account_realized_result(account, pnl_usd=realized_pnl, fee_usd=fee)
+    stamp = copy_policy_stamp(settings)
     session.add(
         PaperCopyFill(
             account_key=account.key,
@@ -494,6 +496,8 @@ async def liquidate_paper_position(
                     "marginUsd": str(position.margin_usd),
                 },
             },
+            app_version=stamp.app_version,
+            policy_fingerprint=stamp.fingerprint,
         )
     )
     logger.warning(

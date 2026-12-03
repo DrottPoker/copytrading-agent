@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Setting
 
 REALTIME_SUBSCRIPTION_STATE_KEY = "realtime_subscription_state"
+# Sources the exit watcher polls because they hold copies but no realtime slot.
+EXIT_WATCH_STATE_KEY = "copy_exit_watch_state"
 ACTIVE_SUBSCRIPTION_STATUSES = frozenset({"connecting", "connected"})
 SUBSCRIPTION_STATUSES = ACTIVE_SUBSCRIPTION_STATUSES | frozenset({"idle", "disconnected"})
 
@@ -25,6 +27,7 @@ class RealtimeSubscriptionSnapshot:
     worker_role: str | None
     worker_instance_id: str | None
     updated_at: datetime | None
+    exit_watched_wallets: frozenset[str] = frozenset()
 
 
 async def mark_realtime_subscription_state(
@@ -60,23 +63,82 @@ async def mark_realtime_subscription_state(
     )
 
 
+async def mark_exit_watch_state(
+    session: AsyncSession,
+    *,
+    watched_wallets: list[str] | tuple[str, ...],
+    worker_instance_id: str,
+    observed_at: datetime | None = None,
+) -> None:
+    now = observed_at or datetime.now(UTC)
+    value = {
+        "watchedWallets": normalize_wallets(watched_wallets),
+        "workerInstanceId": worker_instance_id,
+        "updatedAt": now.isoformat(),
+    }
+    stmt = insert(Setting).values(key=EXIT_WATCH_STATE_KEY, value=value)
+    await session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["key"],
+            set_={"value": stmt.excluded.value},
+        )
+    )
+
+
 async def load_realtime_subscription_state(
     session: AsyncSession,
     *,
     stale_after_seconds: int,
     now: datetime | None = None,
 ) -> RealtimeSubscriptionSnapshot:
-    setting = await session.scalar(
-        select(Setting).where(Setting.key == REALTIME_SUBSCRIPTION_STATE_KEY)
-    )
-    value = dict(setting.value) if setting is not None and isinstance(setting.value, dict) else {}
-    if setting is not None and "updatedAt" not in value and setting.updated_at is not None:
-        value["updatedAt"] = setting.updated_at.isoformat()
-    return parse_realtime_subscription_state(
-        value,
+    stored = {
+        setting.key: setting
+        for setting in (
+            await session.scalars(
+                select(Setting).where(
+                    Setting.key.in_((REALTIME_SUBSCRIPTION_STATE_KEY, EXIT_WATCH_STATE_KEY))
+                )
+            )
+        ).all()
+    }
+    snapshot = parse_realtime_subscription_state(
+        setting_value(stored.get(REALTIME_SUBSCRIPTION_STATE_KEY)),
         stale_after_seconds=stale_after_seconds,
         now=now,
     )
+    return replace(
+        snapshot,
+        exit_watched_wallets=parse_exit_watched_wallets(
+            setting_value(stored.get(EXIT_WATCH_STATE_KEY)),
+            stale_after_seconds=stale_after_seconds,
+            now=now,
+        ),
+    )
+
+
+def setting_value(setting: Setting | None) -> dict[str, Any]:
+    value = dict(setting.value) if setting is not None and isinstance(setting.value, dict) else {}
+    if setting is not None and "updatedAt" not in value and setting.updated_at is not None:
+        value["updatedAt"] = setting.updated_at.isoformat()
+    return value
+
+
+def parse_exit_watched_wallets(
+    value: dict[str, Any],
+    *,
+    stale_after_seconds: int,
+    now: datetime | None = None,
+) -> frozenset[str]:
+    """The sources the exit watcher polls, or none when its state went stale."""
+
+    observed_at = now or datetime.now(UTC)
+    updated_at = parse_datetime(value.get("updatedAt"))
+    if (
+        updated_at is None
+        or max((observed_at - updated_at).total_seconds(), 0) > stale_after_seconds
+    ):
+        return frozenset()
+    return frozenset(normalize_wallets(value.get("watchedWallets")))
 
 
 def parse_realtime_subscription_state(

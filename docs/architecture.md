@@ -147,15 +147,33 @@ stuck after a process exit.
 Trading worker responsibilities:
 
 - Refresh paper allocations and select up to `max_realtime_wallets` wallets from
-  that same allocation result. When live trading is enabled, source wallets with
-  open live source-attributed positions or unresolved exit lifecycle rows are
-  retained first, then remaining slots are filled by the highest scored eligible
-  copy candidates. Paper-only open exposure stays in allocation recovery but
-  does not consume a live realtime slot. Paper-only mode retains open
-  paper-position sources first.
+  that same allocation result, for paper and live alike
+  (`select_realtime_slot_sources`). The copy candidates get the slots first;
+  retained sources, which only hold copied exposure (open paper or live
+  positions, or unresolved live exit lifecycle rows), take the slots that
+  remain. A retained source keeps its copies reduce only, with or without a
+  slot. Without copy processing the worker monitors open-position sources
+  first, then wallets by polling tier.
+- Follow the exits of retained sources without a slot with the exit watcher
+  (`copy-exit-watch`, every `trading_copy_exit_watch_seconds`, default 5).
+  Every pass reads the source's `clearinghouseState` for each dex behind its
+  copied markets, at background priority. When a watched position shrinks, closes, or flips, or
+  when a source is first watched, the watcher imports the source's fills since
+  its last complete poll through `userFillsByTime` and requests paper and live
+  copy recovery for that source. A failed import keeps the change for the next
+  pass. The watched wallets are stored in `copy_exit_watch_state` and shown as
+  `exit_watch` monitor status. A close and a reopen to at least the old size
+  between two passes looks unchanged; the pool fill import brings that close
+  minutes later.
 - Check the desired realtime subscription list every
   `realtime_subscription_refresh_seconds`; keep the current WebSocket open when
-  the list is unchanged and reconnect only when selected wallets change.
+  the list is unchanged. A changed list is applied on the open connection:
+  `unsubscribe` for wallets that left, then `subscribe` for wallets that
+  joined, each with the exact subscription object, so wallets that stay keep
+  their acknowledgement and their fills keep flowing. The loop reconnects only
+  when a refresh finds wallets still unacknowledged, and closes the connection
+  when no wallet is left. WebSocket `error` channel messages are logged as
+  warnings.
 - A desired slot and actual monitoring are separate states. `hasRealtimeSlot`
   means the allocator selected the source. `isRealtimeMonitored` and
   `monitorStatus = "monitored"` are emitted only after Hyperliquid acknowledges
@@ -1349,7 +1367,8 @@ margin from the market's maximum leverage, so the setting only changes locked
 margin. The account row lock serializes these checks with the new position
 across sources. Live copy still reserves one source per account and market,
 so this is a deliberate paper-only difference until live attribution supports
-shared positions.
+shared positions. It is listed in the paper and live parity registry
+(`copy_parity.PARITY_GAPS`).
 Successful paper fills also store a `raw_payload.tradeIntent` object from the
 shared trading core. That intent contains side, action, size, notional, limit
 price, reduce-only state, and deterministic client order id, so live execution
@@ -1358,9 +1377,13 @@ Allocation refresh also restores open paper-position sources into
 `watched_wallets` as neutral `pool` rows if an earlier prune removed the pool
 row.
 Retained sources outside the current top 10 keep their allocation record only
-for managing existing exposure. They can add to matching open paper positions
-and can reduce or close them, but new entries are skipped with
-`retained_source_new_position_blocked`.
+for managing existing exposure. They are reduce only in paper and live alike:
+they can reduce or close matching copies, a new entry is skipped with
+`retained_source_new_position_blocked` (live
+`live_retained_source_new_market`), and an add to an open copy is skipped
+with `retained_source_add_blocked` (live `live_retained_source_add_blocked`).
+Both engines take the rule from `copy_decision.entry_precheck`, and live
+checks it again at its final submission gate.
 The paper summary reports slot state separately from trade state. Allocation rows
 use `monitorStatus` as `monitored`, `connecting`, `offline`, or `waiting`.
 Source history rows use `monitorStatus` as `monitored` or `history`.

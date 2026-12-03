@@ -5,7 +5,7 @@ reset zeroes the account totals but keeps the fill history.
 """
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -15,12 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.models import (
+    CopyPolicy,
     PaperAccountEquitySnapshot,
     PaperCopyFill,
     PaperFundingPayment,
     PaperTradingAccount,
     WalletFill,
 )
+from app.services.copy_policy import copy_policy_changes, copy_policy_fingerprint
 
 ZERO = Decimal("0")
 PAPER_TRADE_END_ACTIONS = ("close", "flip_close", "liquidation")
@@ -167,6 +169,23 @@ class PaperTradeStats:
     current_streak_kind: str | None
 
 
+@dataclass
+class PaperPolicySegment:
+    """The fills after the reset that one copy policy decided."""
+
+    policy_fingerprint: str | None
+    app_versions: list[str]
+    fill_count: int
+    copied_fill_count: int
+    realized_pnl_usd: Decimal
+    fee_usd: Decimal
+    first_filled_at: datetime
+    last_filled_at: datetime
+    engine_version: str | None = None
+    is_current: bool = False
+    changed_settings: list[str] | None = None
+
+
 @dataclass(frozen=True)
 class EquityDrawdown:
     max_drawdown_usd: Decimal
@@ -218,6 +237,89 @@ async def load_paper_round_trips(
         )
         for row in result.mappings().all()
     ]
+
+
+async def load_paper_policy_segments(
+    session: AsyncSession,
+    *,
+    account_key: str,
+    since: datetime | None,
+    current_fingerprint: str,
+) -> list[PaperPolicySegment]:
+    """One account's fills after `since` by the copy policy that decided them, oldest first.
+
+    Fills from before policies were recorded form one segment without a
+    fingerprint.
+    """
+
+    stmt = (
+        select(
+            PaperCopyFill.policy_fingerprint,
+            PaperCopyFill.app_version,
+            func.count(PaperCopyFill.id).label("fill_count"),
+            func.count(PaperCopyFill.id)
+            .filter(PaperCopyFill.action != "skip")
+            .label("copied_fill_count"),
+            func.coalesce(func.sum(PaperCopyFill.realized_pnl_usd), ZERO).label("realized_pnl_usd"),
+            func.coalesce(func.sum(PaperCopyFill.fee_usd), ZERO).label("fee_usd"),
+            func.min(PaperCopyFill.filled_at).label("first_filled_at"),
+            func.max(PaperCopyFill.filled_at).label("last_filled_at"),
+        )
+        .where(PaperCopyFill.account_key == account_key)
+        .group_by(PaperCopyFill.policy_fingerprint, PaperCopyFill.app_version)
+        .order_by(func.min(PaperCopyFill.filled_at).asc())
+    )
+    if since is not None:
+        stmt = stmt.where(PaperCopyFill.filled_at >= since)
+
+    segments: dict[str | None, PaperPolicySegment] = {}
+    for row in (await session.execute(stmt)).all():
+        segment = segments.get(row.policy_fingerprint)
+        if segment is None:
+            segments[row.policy_fingerprint] = PaperPolicySegment(
+                policy_fingerprint=row.policy_fingerprint,
+                app_versions=[row.app_version] if row.app_version else [],
+                fill_count=int(row.fill_count),
+                copied_fill_count=int(row.copied_fill_count),
+                realized_pnl_usd=Decimal(row.realized_pnl_usd),
+                fee_usd=Decimal(row.fee_usd),
+                first_filled_at=row.first_filled_at,
+                last_filled_at=row.last_filled_at,
+            )
+            continue
+        # Rows come oldest first, so app versions stay in the order they ran.
+        if row.app_version and row.app_version not in segment.app_versions:
+            segment.app_versions.append(row.app_version)
+        segment.fill_count += int(row.fill_count)
+        segment.copied_fill_count += int(row.copied_fill_count)
+        segment.realized_pnl_usd += Decimal(row.realized_pnl_usd)
+        segment.fee_usd += Decimal(row.fee_usd)
+        segment.first_filled_at = min(segment.first_filled_at, row.first_filled_at)
+        segment.last_filled_at = max(segment.last_filled_at, row.last_filled_at)
+
+    fingerprints = sorted({fingerprint for fingerprint in segments if fingerprint is not None})
+    policies = {
+        policy.fingerprint: policy
+        for policy in await session.scalars(
+            select(CopyPolicy).where(
+                CopyPolicy.fingerprint.in_([*fingerprints, current_fingerprint])
+            )
+        )
+    }
+    current_policy = policies.get(current_fingerprint)
+    for segment in segments.values():
+        policy = (
+            policies.get(segment.policy_fingerprint)
+            if segment.policy_fingerprint is not None
+            else None
+        )
+        segment.engine_version = policy.engine_version if policy is not None else None
+        segment.is_current = segment.policy_fingerprint == current_fingerprint
+        if segment.is_current:
+            segment.changed_settings = []
+        elif policy is not None and current_policy is not None:
+            segment.changed_settings = copy_policy_changes(policy, current_policy)
+    return sorted(segments.values(), key=lambda segment: segment.first_filled_at)
 
 
 def paper_trade_stats(trades: Iterable[PaperRoundTrip]) -> PaperTradeStats:
@@ -398,6 +500,14 @@ async def build_paper_account_performance(
     ]
     stats = paper_trade_stats(round_trips)
     recent_trades = round_trips[:closed_trade_limit]
+    # The worker moves the account onto its policy; until then the configured one.
+    policy_fingerprint = account.policy_fingerprint or copy_policy_fingerprint(settings)
+    policy_segments = await load_paper_policy_segments(
+        session,
+        account_key=account.key,
+        since=paper_stats_since(account),
+        current_fingerprint=policy_fingerprint,
+    )
     liquidation_ids = await load_liquidation_source_fill_ids(
         session,
         pairs={
@@ -444,6 +554,10 @@ async def build_paper_account_performance(
             )
             for trade in recent_trades
         ],
+        "policy_fingerprint": policy_fingerprint,
+        "policy_started_at": account.policy_started_at,
+        "policy_segments": [asdict(segment) for segment in policy_segments],
+        "policy_mixed": any(not segment.is_current for segment in policy_segments),
         "updated_at": datetime.now(UTC),
     }
 

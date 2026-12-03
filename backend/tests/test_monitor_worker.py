@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import Settings
+from app.integrations.hyperliquid_ws_client import UserFillsSubscriptions
 from app.services.copy_execution_cache import (
     AllocationSnapshotCache,
     LiveCopyLaneSyncTracker,
@@ -1413,6 +1414,197 @@ async def test_realtime_wallet_refresh_stores_the_allocation_snapshot(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_live_owned_sources_without_a_slot_do_not_take_realtime_slots(monkeypatch) -> None:
+    allocations = {
+        "0xcandidate": SimpleNamespace(
+            source_wallet="0xcandidate", active=True, has_realtime_slot=True
+        ),
+        "0xowned": SimpleNamespace(source_wallet="0xowned", active=False, has_realtime_slot=False),
+    }
+
+    async def fake_refresh(*_args: object, **_kwargs: object):
+        return allocations
+
+    async def fake_accounts(*_args: object, **_kwargs: object) -> list[object]:
+        return []
+
+    async def fake_synchronize(*_args: object, **_kwargs: object) -> set[tuple[str, str]]:
+        return {("live", "0xowned")}
+
+    monkeypatch.setattr(monitor_worker, "refresh_copy_allocations", fake_refresh)
+    monkeypatch.setattr(monitor_worker, "load_live_accounts_for_source_copy", fake_accounts)
+    monkeypatch.setattr(monitor_worker, "synchronize_live_copy_lanes", fake_synchronize)
+
+    wallets = await monitor_worker.load_realtime_wallets(
+        sessionmaker=dummy_sessionmaker,
+        max_wallets=10,
+        settings=SimpleNamespace(
+            live_trading_enabled=True,
+            live_copy_enabled=True,
+            paper_trading_enabled=True,
+            paper_copy_enabled=True,
+        ),
+    )
+
+    assert wallets == ["0xcandidate"]
+
+
+def realtime_loop_settings() -> SimpleNamespace:
+    return SimpleNamespace(
+        max_realtime_wallets=10,
+        realtime_subscription_refresh_seconds=0.01,
+        realtime_reconnect_seconds=0.01,
+    )
+
+
+def patch_realtime_side_effects(
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[dict[str, Any]],
+) -> None:
+    async def fake_persist(**_kwargs: object) -> None:
+        return None
+
+    async def fake_publish_event(_redis: object, **kwargs: Any) -> None:
+        events.append(kwargs)
+
+    monkeypatch.setattr(monitor_worker, "persist_realtime_subscription_runtime", fake_persist)
+    monkeypatch.setattr(monitor_worker, "publish_event", fake_publish_event)
+
+
+@pytest.mark.asyncio
+async def test_realtime_wallet_changes_update_the_open_subscription(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stop_event = asyncio.Event()
+    runtime = monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",))
+    wallet_sets = [
+        ["0xkeep", "0xold"],
+        # The same wallets in another order are no change.
+        ["0xold", "0xkeep"],
+        ["0xkeep", "0xnew"],
+    ]
+    loads = 0
+    observed: dict[str, Any] = {}
+    streams: list[UserFillsSubscriptions] = []
+    filtered_by: list[tuple[str, ...]] = []
+    events: list[dict[str, Any]] = []
+    patch_realtime_side_effects(monkeypatch, events)
+
+    async def fake_load_realtime_wallets(**_kwargs: object) -> list[str]:
+        nonlocal loads
+        loads += 1
+        if loads > len(wallet_sets):
+            observed["status"] = runtime.realtime_subscription_status
+            observed["monitored"] = runtime.realtime_subscription_monitored_wallets
+            stop_event.set()
+        return wallet_sets[min(loads, len(wallet_sets)) - 1]
+
+    async def fake_stream_user_fills(
+        *,
+        subscriptions: UserFillsSubscriptions,
+        on_message: Any,
+        on_subscribed: Any,
+        **_kwargs: object,
+    ) -> None:
+        # Acknowledges every wallet it is asked to follow, like Hyperliquid.
+        streams.append(subscriptions)
+        acknowledged: set[str] = set()
+        while True:
+            subscriptions.changed.clear()
+            acknowledged &= set(subscriptions.wallets)
+            for wallet in subscriptions.wallets:
+                if wallet not in acknowledged:
+                    acknowledged.add(wallet)
+                    await on_subscribed(wallet)
+            await on_message({"channel": "userFills", "data": {"user": "0xold", "fills": []}})
+            await subscriptions.changed.wait()
+
+    async def fake_handle_websocket_message(
+        _message: object,
+        *,
+        wallet_addresses: tuple[str, ...],
+        **_kwargs: object,
+    ) -> None:
+        filtered_by.append(tuple(wallet_addresses))
+
+    monkeypatch.setattr(monitor_worker, "load_realtime_wallets", fake_load_realtime_wallets)
+    monkeypatch.setattr(monitor_worker, "stream_user_fills", fake_stream_user_fills)
+    monkeypatch.setattr(monitor_worker, "handle_websocket_message", fake_handle_websocket_message)
+
+    await asyncio.wait_for(
+        monitor_worker.run_realtime_monitor_loop(
+            sessionmaker=dummy_sessionmaker,
+            redis=object(),
+            stop_event=stop_event,
+            settings=realtime_loop_settings(),
+            runtime=runtime,
+        ),
+        timeout=2,
+    )
+
+    assert len(streams) == 1
+    assert streams[0].wallets == ("0xkeep", "0xnew")
+    # Messages are filtered by the wallets followed when they arrive.
+    assert filtered_by == [("0xkeep", "0xold"), ("0xkeep", "0xnew")]
+    assert observed == {"status": "connected", "monitored": ("0xkeep", "0xnew")}
+    assert [event["payload"] for event in events if "added" in event["payload"]] == [
+        {"walletAddresses": ["0xkeep", "0xnew"], "added": ["0xnew"], "removed": ["0xold"]}
+    ]
+    assert runtime.realtime_subscription_status == "disconnected"
+
+
+@pytest.mark.asyncio
+async def test_realtime_subscription_closes_when_no_wallet_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stop_event = asyncio.Event()
+    runtime = monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",))
+    loads = 0
+    cancelled: list[tuple[str, ...]] = []
+    patch_realtime_side_effects(monkeypatch, [])
+
+    async def fake_load_realtime_wallets(**_kwargs: object) -> list[str]:
+        nonlocal loads
+        loads += 1
+        if loads == 1:
+            return ["0xonly"]
+        if loads == 3:
+            stop_event.set()
+        return []
+
+    async def fake_stream_user_fills(
+        *,
+        subscriptions: UserFillsSubscriptions,
+        on_subscribed: Any,
+        **_kwargs: object,
+    ) -> None:
+        for wallet in subscriptions.wallets:
+            await on_subscribed(wallet)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(subscriptions.wallets)
+            raise
+
+    monkeypatch.setattr(monitor_worker, "load_realtime_wallets", fake_load_realtime_wallets)
+    monkeypatch.setattr(monitor_worker, "stream_user_fills", fake_stream_user_fills)
+
+    await asyncio.wait_for(
+        monitor_worker.run_realtime_monitor_loop(
+            sessionmaker=dummy_sessionmaker,
+            redis=object(),
+            stop_event=stop_event,
+            settings=realtime_loop_settings(),
+            runtime=runtime,
+        ),
+        timeout=2,
+    )
+
+    assert cancelled == [("0xonly",)]
+    assert runtime.realtime_subscription_status == "idle"
+
+
+@pytest.mark.asyncio
 async def test_source_state_warmup_refreshes_only_active_sources(monkeypatch) -> None:
     resources = fake_copy_resources()
     resources.allocation_cache.store(
@@ -1447,15 +1639,21 @@ async def test_source_state_warmup_refreshes_only_active_sources(monkeypatch) ->
 @pytest.mark.asyncio
 async def test_paper_risk_loop_runs_a_pass_and_stops(monkeypatch) -> None:
     passes: list[object] = []
+    steps: list[str] = []
     stop_event = asyncio.Event()
 
+    async def fake_record_copy_policy(_session: object, **_kwargs: object) -> None:
+        steps.append("record policy")
+
     async def fake_pass(*_args: object, **kwargs: object):
+        steps.append("risk pass")
         passes.append(kwargs["state"])
         return SimpleNamespace(liquidated=0, funding_payments=0, snapshots=1)
 
     async def stop_after_first_pass(event: asyncio.Event, _seconds: float) -> None:
         event.set()
 
+    monkeypatch.setattr(monitor_worker, "record_copy_policy", fake_record_copy_policy)
     monkeypatch.setattr(monitor_worker, "run_paper_risk_once", fake_pass)
     monkeypatch.setattr(monitor_worker, "sleep_until_stop", stop_after_first_pass)
 
@@ -1466,3 +1664,141 @@ async def test_paper_risk_loop_runs_a_pass_and_stops(monkeypatch) -> None:
     )
 
     assert len(passes) == 1
+    # Accounts move onto the running policy before each pass.
+    assert steps == ["record policy", "risk pass"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_copy_policy_record_does_not_stop_the_risk_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def failing_record_copy_policy(_session: object, **_kwargs: object) -> None:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(monitor_worker, "record_copy_policy", failing_record_copy_policy)
+
+    with caplog.at_level(logging.ERROR, logger=monitor_worker.logger.name):
+        await monitor_worker.record_copy_policy_once(
+            dummy_sessionmaker,
+            settings=Settings(_env_file=None),
+        )
+
+    assert "copy policy record failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_requested_sources_recover_right_away_and_lock_contention_retries() -> None:
+    requests = monitor_worker.CopyRecoveryRequests(retry_seconds=0.01)
+    stop_event = asyncio.Event()
+    calls: list[str | None] = []
+    contended = {"0xbusy"}
+
+    async def recover(source_wallet: str | None) -> CopyBatchResult | None:
+        calls.append(source_wallet)
+        if source_wallet in contended:
+            contended.discard(source_wallet)
+            return None
+        if calls.count("0xbusy") == 2:
+            stop_event.set()
+        return CopyBatchResult()
+
+    requests.request(["0xBusy", "0xexit"])
+    await asyncio.wait_for(
+        monitor_worker.run_copy_recovery_schedule(
+            recover=recover,
+            stop_event=stop_event,
+            interval_seconds=60,
+            recovery_requests=requests,
+        ),
+        timeout=2,
+    )
+
+    # Both requests ran without waiting for the full pass, and the source that
+    # met the job lock ran again shortly after.
+    assert calls == ["0xbusy", "0xexit", "0xbusy"]
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_requests_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    allocation_cache: AllocationSnapshotCache[Any] = AllocationSnapshotCache(max_age_seconds=30)
+    allocation_cache.store(
+        {
+            "0xslot": SimpleNamespace(has_realtime_slot=True),
+            "0xretained": SimpleNamespace(has_realtime_slot=False),
+        },
+        signature=frozenset(),
+    )
+    excluded: list[set[str]] = []
+    caught_up: list[str] = []
+    persisted: list[tuple[str, ...]] = []
+
+    async def fake_markets(_session: object, *, excluded_sources: set[str]) -> dict:
+        excluded.append(set(excluded_sources))
+        return {"0xretained": {"BTC"}}
+
+    async def fake_catch_up(_session: object, *, wallet_address: str, **_kwargs: object):
+        caught_up.append(wallet_address)
+        return FillCatchUpResult(status="imported", inserted=0)
+
+    async def fake_mark_state(
+        _session: object, *, watched_wallets: tuple[str, ...], **_kwargs: object
+    ) -> None:
+        persisted.append(watched_wallets)
+
+    class FakeClient:
+        async def clearinghouse_state(self, *, user: str, dex: str | None = None) -> dict:
+            return {"assetPositions": []}
+
+    monkeypatch.setattr(monitor_worker, "load_exit_watch_markets", fake_markets)
+    monkeypatch.setattr(monitor_worker, "catch_up_fills_since_last_poll", fake_catch_up)
+    monkeypatch.setattr(monitor_worker, "mark_exit_watch_state", fake_mark_state)
+    state = monitor_worker.ExitWatchState()
+    paper_requests = monitor_worker.CopyRecoveryRequests()
+    live_requests = monitor_worker.CopyRecoveryRequests()
+
+    async def run_once() -> None:
+        await monitor_worker.run_copy_exit_watch_once(
+            sessionmaker=dummy_sessionmaker,
+            redis=object(),
+            settings=SimpleNamespace(),
+            client=FakeClient(),  # type: ignore[arg-type]
+            state=state,
+            allocation_cache=allocation_cache,
+            runtime=monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",)),
+            recovery_requests=(paper_requests, live_requests),
+        )
+
+    await run_once()
+    # The source is flat and was already caught up, so a second pass does nothing.
+    await run_once()
+
+    assert excluded == [{"0xslot"}, {"0xslot"}]
+    assert caught_up == ["0xretained"]
+    assert paper_requests.take() == ["0xretained"]
+    assert live_requests.take() == ["0xretained"]
+    assert persisted == [("0xretained",), ("0xretained",)]
+    assert state.observations == {"0xretained": {"BTC": None}}
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_waits_for_the_allocation_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_markets(*_args: object, **_kwargs: object) -> dict:
+        raise AssertionError("the watch must not run without allocation slots")
+
+    monkeypatch.setattr(monitor_worker, "load_exit_watch_markets", fail_markets)
+
+    result = await monitor_worker.run_copy_exit_watch_once(
+        sessionmaker=dummy_sessionmaker,
+        redis=object(),
+        settings=SimpleNamespace(),
+        client=object(),  # type: ignore[arg-type]
+        state=monitor_worker.ExitWatchState(),
+        allocation_cache=AllocationSnapshotCache(max_age_seconds=30),
+        runtime=monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",)),
+        recovery_requests=(),
+    )
+
+    assert result is None

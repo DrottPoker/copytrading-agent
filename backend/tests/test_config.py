@@ -188,6 +188,7 @@ def test_shared_trading_config_is_loaded_from_dedicated_file(
     assert config["trading_copy_market_price_cache_dexes"] == []
     assert config["trading_copy_source_state_cache_max_age_seconds"] == 15
     assert config["trading_copy_source_state_refresh_seconds"] == 5
+    assert config["trading_copy_exit_watch_seconds"] == 5
     assert "paper_copy_top_wallet_count" not in config
     assert "paper_copy_max_total_allocation_pct" not in config
     assert "paper_copy_min_order_notional_usd" not in config

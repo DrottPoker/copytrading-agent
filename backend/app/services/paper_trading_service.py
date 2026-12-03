@@ -38,18 +38,28 @@ from app.schemas.paper_trading import (
 from app.schemas.wallet import normalize_wallet_address
 from app.services.copy_decision import (
     ALLOCATION_INACTIVE,
+    ALLOCATION_INACTIVE_ADD,
     CLOSE_BELOW_MIN_ORDER,
     CLOSE_RATIO_MISSING,
     CLOSE_SIZE_ZERO,
+    FIRST_OBSERVATION_MISSING,
     INVALID_SOURCE_PRICE,
     MATCHING_POSITION_MISSING,
     OPPOSITE_POSITION,
     SOURCE_EQUITY_MISSING,
+    SOURCE_FILL_TOO_OLD,
     CopyPosition,
     aggregate_below_min_close,
     decide_close,
     decide_entry,
+    entry_admission_reason,
     entry_precheck,
+    source_flat_close_due,
+)
+from app.services.copy_policy import (
+    COPY_ENGINE_VERSION,
+    copy_policy_fingerprint,
+    copy_policy_stamp,
 )
 from app.services.copy_risk_rules import HARD_STOP_RULE, hard_stop_breached
 from app.services.copy_signal_service import (
@@ -76,7 +86,6 @@ from app.services.copy_signal_service import (
     resolve_source_current_position,
     side_from_fill_direction,
     sorted_source_fills,
-    source_fill_age_exceeds_entry_limit,
     source_fill_from_wallet_fill,
     source_state_available_for_reconciliation,
     timestamp_ms,
@@ -168,9 +177,12 @@ RETRIABLE_EXIT_SKIP_REASONS = frozenset(
 SUMMARY_MARKET_PRICE_CACHE = MarketPriceCache()
 # Stored paper reason names for engine-neutral decision reasons.
 PAPER_DECISION_REASONS = {
+    FIRST_OBSERVATION_MISSING: "source_fill_first_observation_missing",
+    SOURCE_FILL_TOO_OLD: "source_fill_too_old",
     INVALID_SOURCE_PRICE: "invalid_price",
     OPPOSITE_POSITION: "opposite_paper_position",
     ALLOCATION_INACTIVE: "retained_source_new_position_blocked",
+    ALLOCATION_INACTIVE_ADD: "retained_source_add_blocked",
     SOURCE_EQUITY_MISSING: "source_perp_equity_zero",
     MATCHING_POSITION_MISSING: "no_matching_paper_position",
     CLOSE_RATIO_MISSING: "missing_source_start_position",
@@ -1036,6 +1048,9 @@ def paper_account_reads(
                 "enabled": account.enabled,
                 "exit_only_at": account.exit_only_at,
                 "exit_only_reason": account.exit_only_reason,
+                "app_version": account.app_version,
+                "policy_fingerprint": account.policy_fingerprint,
+                "policy_started_at": account.policy_started_at,
                 "created_at": account.created_at,
                 "updated_at": account.updated_at,
             }
@@ -1188,6 +1203,9 @@ def paper_monitor_status(
     normalized_source = source_wallet.lower()
     if normalized_source in realtime_monitoring.monitored_wallets:
         return "monitored"
+    if normalized_source in realtime_monitoring.exit_watched_wallets:
+        # No realtime slot, but the exit watcher polls the source's positions.
+        return "exit_watch"
     if not has_realtime_slot:
         return "waiting"
     if normalized_source in realtime_monitoring.desired_wallets:
@@ -1202,6 +1220,7 @@ def realtime_monitoring_read(
         "status": realtime_monitoring.status,
         "desired_wallets": list(realtime_monitoring.desired_wallets),
         "monitored_wallets": sorted(realtime_monitoring.monitored_wallets),
+        "exit_watched_wallets": sorted(realtime_monitoring.exit_watched_wallets),
         "worker_role": realtime_monitoring.worker_role,
         "worker_instance_id": realtime_monitoring.worker_instance_id,
         "updated_at": realtime_monitoring.updated_at,
@@ -1517,6 +1536,7 @@ async def process_paper_copy_fills(
     price_cache: MarketPriceCache | None = None,
     allocation_cache: CopyAllocationCache | None = None,
     source_state_cache: SourceStateCache | None = None,
+    first_observed_at_by_fill_id: Mapping[str, datetime] | None = None,
 ) -> CopyBatchResult:
     resolved_settings = settings or get_settings()
     if (
@@ -1554,6 +1574,7 @@ async def process_paper_copy_fills(
                 price_cache=price_cache,
                 allocation_cache=allocation_cache,
                 source_state_cache=source_state_cache,
+                first_observed_at_by_fill_id=first_observed_at_by_fill_id,
             )
 
     source_account_states_task = asyncio.create_task(
@@ -1600,6 +1621,12 @@ async def process_paper_copy_fills(
                 await load_mark_prices(client=client, coins=missing_coins, price_cache=price_cache)
             )
 
+    first_observed_at = await load_paper_first_observations(
+        session,
+        source_wallet=normalized_source_wallet,
+        fills=fills,
+        overrides=first_observed_at_by_fill_id,
+    )
     await lock_paper_source_mutation(session, source_wallet=normalized_source_wallet)
     accounts = await load_paper_accounts_for_source_copy(
         session,
@@ -1680,6 +1707,7 @@ async def process_paper_copy_fills(
                     source_leverages=source_leverages,
                     market_prices=market_prices,
                     settings=resolved_settings,
+                    first_observed_at=first_observed_at.get(str(fill.get("externalFillId") or "")),
                     order_book=order_books.get(str(fill.get("coin") or "")),
                     mark_prices=risk_mark_prices,
                 )
@@ -1698,6 +1726,43 @@ async def process_paper_copy_fills(
         realized_pnl_usd=realized_pnl,
         fee_usd=fee_usd,
     )
+
+
+async def load_paper_first_observations(
+    session: AsyncSession,
+    *,
+    source_wallet: str,
+    fills: list[dict[str, Any]],
+    overrides: Mapping[str, datetime] | None = None,
+) -> dict[str, datetime]:
+    """When each source fill was first stored, the time live judges entries by too.
+
+    The stored `WalletFill.received_at` always wins. Explicit values only stand
+    in for fills that were never stored, as in isolated service tests.
+    """
+
+    first_observed_at = {
+        str(fill_id): observed_at
+        for fill_id, observed_at in (overrides or {}).items()
+        if fill_id and observed_at is not None
+    }
+    fill_ids = {str(fill.get("externalFillId") or "") for fill in fills}
+    fill_ids.discard("")
+    if fill_ids:
+        result = await session.execute(
+            select(WalletFill.external_fill_id, WalletFill.received_at).where(
+                WalletFill.wallet_address == source_wallet,
+                WalletFill.external_fill_id.in_(fill_ids),
+            )
+        )
+        first_observed_at.update(
+            {
+                str(fill_id): received_at
+                for fill_id, received_at in result.all()
+                if fill_id and received_at is not None
+            }
+        )
+    return first_observed_at
 
 
 async def process_paper_copy_recovery(
@@ -1885,7 +1950,15 @@ async def reconcile_open_paper_positions_for_source(
     source_wallet: str,
     settings: Settings,
     client: HyperliquidClient,
+    now: datetime | None = None,
 ) -> CopyBatchResult:
+    """Close paper copies that the source no longer holds, by live's rule.
+
+    The first pass that sees the source flat only marks the position. A later
+    pass closes it once the source has stayed flat for the shared grace period,
+    so a late close fill can still arrive, exactly as live waits for it.
+    """
+
     positions = await load_open_paper_positions_for_source(
         session,
         source_wallet=source_wallet,
@@ -1922,8 +1995,10 @@ async def reconcile_open_paper_positions_for_source(
     if not positions:
         return CopyBatchResult()
 
+    resolved_now = now or datetime.now(UTC)
     result = CopyBatchResult()
     updated_accounts: set[str] = set()
+    markers_changed = False
     for position in positions:
         source_state = source_states.get(dex_from_coin(position.coin))
         if not source_state_available_for_reconciliation(source_state):
@@ -1933,6 +2008,18 @@ async def reconcile_open_paper_positions_for_source(
             position.coin,
         )
         if source_position is not None and source_position.side == position.side:
+            if position.source_flat_observed_at is not None:
+                position.source_flat_observed_at = None
+                markers_changed = True
+            continue
+        if position.source_flat_observed_at is None:
+            position.source_flat_observed_at = resolved_now
+            markers_changed = True
+            continue
+        if not source_flat_close_due(
+            observed_at=position.source_flat_observed_at,
+            now=resolved_now,
+        ):
             continue
 
         account = accounts.get(position.account_key)
@@ -1954,7 +2041,7 @@ async def reconcile_open_paper_positions_for_source(
         if close_result.accounts_updated > 0:
             updated_accounts.add(account.key)
 
-    if result.processed_fills > 0:
+    if result.processed_fills > 0 or markers_changed:
         await session.commit()
     return CopyBatchResult(
         processed_fills=result.processed_fills,
@@ -2509,15 +2596,31 @@ async def ensure_open_paper_sources_watched(session: AsyncSession) -> None:
 
 
 def open_copy_source_select() -> Any:
-    paper_sources = select(func.lower(PaperPosition.source_wallet).label("source_wallet")).where(
-        PaperPosition.source_wallet != ""
-    )
-    return paper_sources.union_all(live_open_copy_source_select())
+    """Every source with open paper or live copy exposure, one row per market."""
+
+    markets = open_copy_market_select().subquery("open_copy_markets")
+    return select(markets.c.source_wallet)
+
+
+def open_copy_market_select() -> Any:
+    """Source and coin of every open paper or live copy exposure."""
+
+    paper_markets = select(
+        func.lower(PaperPosition.source_wallet).label("source_wallet"),
+        PaperPosition.coin.label("coin"),
+    ).where(PaperPosition.source_wallet != "")
+    return paper_markets.union_all(live_open_copy_market_select())
 
 
 def live_open_copy_source_select() -> Any:
-    position_sources = select(
-        func.lower(TradingPosition.source_wallet).label("source_wallet")
+    markets = live_open_copy_market_select().subquery("live_open_copy_markets")
+    return select(markets.c.source_wallet)
+
+
+def live_open_copy_market_select() -> Any:
+    position_markets = select(
+        func.lower(TradingPosition.source_wallet).label("source_wallet"),
+        TradingPosition.coin.label("coin"),
     ).where(
         TradingPosition.account_type == "live",
         TradingPosition.source_wallet != "",
@@ -2525,8 +2628,9 @@ def live_open_copy_source_select() -> Any:
         TradingPosition.source_wallet != LIVE_MANUAL_TEST_SOURCE,
         TradingPosition.size > LIVE_POSITION_EPSILON,
     )
-    unresolved_order_sources = select(
-        func.lower(TradingOrder.source_wallet).label("source_wallet")
+    unresolved_order_markets = select(
+        func.lower(TradingOrder.source_wallet).label("source_wallet"),
+        TradingOrder.coin.label("coin"),
     ).where(
         TradingOrder.account_type == "live",
         TradingOrder.source_wallet != "",
@@ -2534,35 +2638,30 @@ def live_open_copy_source_select() -> Any:
         TradingOrder.source_wallet != LIVE_MANUAL_TEST_SOURCE,
         live_copy_unresolved_order_predicate(),
     )
-    unresolved_exit_sources = select(
-        func.lower(LiveCopyFillState.source_wallet).label("source_wallet")
+    unresolved_exit_markets = select(
+        func.lower(LiveCopyFillState.source_wallet).label("source_wallet"),
+        LiveCopyFillState.coin.label("coin"),
     ).where(live_copy_unresolved_exit_predicate())
-    return position_sources.union_all(unresolved_order_sources, unresolved_exit_sources)
+    return position_markets.union_all(unresolved_order_markets, unresolved_exit_markets)
 
 
 def select_realtime_slot_sources(
     *,
-    open_source_wallets: Iterable[str],
-    live_open_source_wallets: set[str],
     candidate_source_wallets: Iterable[str],
-    live_trading_enabled: bool,
+    retained_source_wallets: Iterable[str],
     max_realtime_slots: int,
 ) -> list[str]:
+    """Give the realtime slots to the copy candidates first, then to retained sources.
+
+    Paper and live share this order. A retained source left without a slot keeps
+    its copies reduce only, and the exit watcher follows its exits by polling.
+    """
+
     if max_realtime_slots <= 0:
         return []
 
-    normalized_live_sources = {source.lower() for source in live_open_source_wallets if source}
-    priority_open_sources = (
-        (
-            source
-            for source in open_source_wallets
-            if source and source.lower() in normalized_live_sources
-        )
-        if live_trading_enabled
-        else open_source_wallets
-    )
     selected: list[str] = []
-    for source in (*priority_open_sources, *candidate_source_wallets):
+    for source in (*candidate_source_wallets, *retained_source_wallets):
         normalized_source = source.lower()
         if normalized_source and normalized_source not in selected:
             selected.append(normalized_source)
@@ -2973,17 +3072,9 @@ async def load_copy_source_allocations(
         )
     )
     open_source_rows = list(open_source_result.mappings().all())
-    live_open_source_result = await session.execute(live_open_copy_source_select())
-    live_open_source_wallets = {
-        str(source_wallet).lower()
-        for source_wallet in live_open_source_result.scalars().all()
-        if source_wallet
-    }
     slot_sources = select_realtime_slot_sources(
-        open_source_wallets=(str(row["source_wallet"]) for row in open_source_rows),
-        live_open_source_wallets=live_open_source_wallets,
         candidate_source_wallets=(str(row["address"]) for row in candidate_rows),
-        live_trading_enabled=settings.live_trading_enabled,
+        retained_source_wallets=(str(row["source_wallet"]) for row in open_source_rows),
         max_realtime_slots=settings.max_realtime_wallets,
     )
 
@@ -3146,6 +3237,7 @@ async def apply_paper_fill_part(
     source_leverages: dict[str, Decimal],
     market_prices: ExecutionMarketPrices,
     settings: Settings,
+    first_observed_at: datetime | None,
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
     mark_prices: dict[str, Decimal] | None = None,
@@ -3177,6 +3269,7 @@ async def apply_paper_fill_part(
             source_leverages=source_leverages,
             market_prices=market_prices,
             settings=settings,
+            first_observed_at=first_observed_at,
             source_account_state=source_account_state,
             order_book=order_book,
             mark_prices=mark_prices,
@@ -3207,6 +3300,7 @@ async def apply_open_part(
     source_leverages: dict[str, Decimal],
     market_prices: ExecutionMarketPrices,
     settings: Settings,
+    first_observed_at: datetime | None,
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
     mark_prices: dict[str, Decimal] | None = None,
@@ -3232,8 +3326,14 @@ async def apply_open_part(
 
     if not account.enabled:
         return await skip("paper_account_disabled")
-    if source_fill_age_exceeds_entry_limit(fill, settings=settings):
-        return await skip("source_fill_too_old")
+    # The same admission as live: the entry's age at its first observation.
+    admission_reason = entry_admission_reason(
+        fill,
+        first_observed_at=first_observed_at,
+        settings=settings,
+    )
+    if admission_reason is not None:
+        return await skip(admission_reason)
 
     coin = str(fill.get("coin") or "")
     position = await load_paper_position(
@@ -3853,6 +3953,7 @@ def paper_copy_fill(
     source_exposure_pct = (
         part.source_notional_usd / source_perp_equity if source_perp_equity > ZERO else None
     )
+    stamp = copy_policy_stamp(settings)
     return PaperCopyFill(
         account_key=account.key,
         source_wallet=allocation.source_wallet,
@@ -3888,6 +3989,8 @@ def paper_copy_fill(
             opened_at=opened_at,
             book_fill=book_fill,
         ),
+        app_version=stamp.app_version,
+        policy_fingerprint=stamp.fingerprint,
     )
 
 
@@ -4079,6 +4182,8 @@ def effective_leverage(
 def paper_trading_policy(settings: Settings) -> PaperTradingPolicyRead:
     return PaperTradingPolicyRead(
         enabled=settings.paper_trading_enabled and settings.paper_copy_enabled,
+        engine_version=COPY_ENGINE_VERSION,
+        fingerprint=copy_policy_fingerprint(settings),
         top_wallet_count=settings.trading_copy_top_wallet_count,
         source_allocation_pct=copy_allocation_pct(settings),
         max_total_allocation_pct=settings.trading_copy_max_total_allocation_pct,

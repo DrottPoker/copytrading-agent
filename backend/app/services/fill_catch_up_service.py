@@ -85,3 +85,27 @@ async def catch_up_fills_after_snapshot(
         history_complete=result.history_complete,
         start_time_ms=start_time_ms,
     )
+
+
+async def catch_up_fills_since_last_poll(
+    session: AsyncSession,
+    *,
+    wallet_address: str,
+    observed_at: datetime,
+    settings: Settings,
+    client: HyperliquidClient,
+) -> FillCatchUpResult:
+    """Fetch the fills since the last complete poll of a wallet without a subscription.
+
+    The exit watcher calls this when a source it polls exits, so the fills of
+    that exit are stored before copy recovery replays them.
+    """
+
+    return await catch_up_fills_after_snapshot(
+        session,
+        wallet_address=wallet_address,
+        oldest_snapshot_fill_ms=None,
+        observed_at=observed_at,
+        settings=settings,
+        client=client,
+    )

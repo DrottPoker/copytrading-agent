@@ -35,6 +35,7 @@ import {
   latestUpdatedAt,
 } from "@/lib/trading/accounts";
 import { buildLiveCopyDecisionActivities, liveCloseAllWarning } from "@/lib/trading/live";
+import { parityAcknowledgement } from "@/lib/trading/parity";
 import {
   buildEquitySeries,
   buildPerformanceTimeline,
@@ -53,6 +54,7 @@ import type { PaperAccountPerformanceResponse, PaperTradingSummaryResponse } fro
 import type { LiveCloseAllResponse, TradingAccount, TradingAccountsResponse } from "@/types/trading";
 
 import { AccountDetailsPanel, PerformancePanel, RiskPanel } from "./AccountPanels";
+import { LiveStartConfirmation } from "./LiveStartConfirmation";
 import {
   CreateAccountDialog,
   DEFAULT_CREATE_DRAFT,
@@ -216,8 +218,14 @@ export function TradingWorkspace({
 
   /** Runs a mutation, applies a returned paper summary directly, and refreshes everything else. */
   const mutate = useCallback(
-    async (path: string, method: "POST" | "DELETE", fallback: string, returnsPaperSummary: boolean) => {
-      const payload = await apiRequest<unknown>(path, { fallback, method });
+    async (
+      path: string,
+      method: "POST" | "DELETE",
+      fallback: string,
+      returnsPaperSummary: boolean,
+      body?: unknown,
+    ) => {
+      const payload = await apiRequest<unknown>(path, { body, fallback, method });
       if (returnsPaperSummary && payload) {
         setSummary(payload as PaperTradingSummaryResponse);
         setLastRefreshAt(new Date());
@@ -236,6 +244,8 @@ export function TradingWorkspace({
       const isPaper = option.accountType === "paper";
       const base = isPaper ? "/paper-trading/accounts" : "/trading/accounts";
       const key = encodeURIComponent(option.key);
+      // The differences from paper shown in the start dialog are the ones the start accepts.
+      const parity = tradingAccounts.copyParity;
       const confirmations: Partial<Record<AccountAction, Parameters<typeof confirm>[0]>> = {
         "close-all-and-stop": {
           body: isPaper
@@ -262,8 +272,8 @@ export function TradingWorkspace({
         start: isPaper
           ? undefined
           : {
-              body: "The account starts sending real orders for new copy trades as soon as reconciliation is complete. If a loss limit stopped this account, starting it measures the loss limits from now.",
-              confirmLabel: "Start live trading",
+              body: <LiveStartConfirmation parity={parity} />,
+              confirmLabel: parity.inSync ? "Start live trading" : "Accept differences and start",
               title: `Start live trading in ${option.label}?`,
               tone: "danger",
             },
@@ -282,7 +292,9 @@ export function TradingWorkspace({
         } else if (kind === "reconcile") {
           await mutate(`/trading/accounts/${key}/reconcile`, "POST", "Reconcile account failed", false);
         } else {
-          const payload = await mutate(`${base}/${key}/${kind}`, "POST", `${actionTitle(kind)} failed`, isPaper);
+          const body =
+            kind === "start" && !isPaper ? { acknowledgedParityGaps: parityAcknowledgement(parity) } : undefined;
+          const payload = await mutate(`${base}/${key}/${kind}`, "POST", `${actionTitle(kind)} failed`, isPaper, body);
           if (kind === "close-all-and-stop" && !isPaper) {
             setActionError(liveCloseAllWarning(payload as LiveCloseAllResponse | undefined));
           }
@@ -294,7 +306,7 @@ export function TradingWorkspace({
         setAction(null);
       }
     },
-    [action, confirm, mutate, refresh],
+    [action, confirm, mutate, refresh, tradingAccounts.copyParity],
   );
 
   const closePosition = useCallback(

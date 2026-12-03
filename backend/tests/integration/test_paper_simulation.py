@@ -1,6 +1,7 @@
 """Paper risk limits, market simulation, and shared exit rules on a real database."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -11,12 +12,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.db.models import (
     PaperAccountEquitySnapshot,
+    PaperCopyAllocation,
     PaperCopyFill,
     PaperFundingPayment,
     PaperPosition,
     PaperTradingAccount,
+    WalletFill,
     WatchedWallet,
 )
+from app.services import paper_trading_service
+from app.services.copy_decision import SOURCE_FLAT_CLOSE_GRACE_SECONDS
+from app.services.copy_policy import copy_policy_fingerprint
 from app.services.copy_signal_service import (
     ExecutionMarketPrices,
     SourceAccountState,
@@ -37,8 +43,10 @@ from app.services.paper_trading_service import (
     apply_paper_fill_part,
     close_paper_account_positions_manually,
     close_paper_position_manually,
+    load_paper_first_observations,
     lock_paper_source_mutation,
     paper_close_failures_detail,
+    reconcile_open_paper_positions_for_source,
     reset_paper_trading_account_balance,
     run_paper_hard_stops,
     set_paper_trading_account_enabled,
@@ -327,6 +335,8 @@ async def test_isolated_positions_are_liquidated_and_lose_at_most_their_margin(
     assert remaining == 0
     assert record is not None
     assert record.realized_pnl_usd == Decimal("-10")
+    assert record.policy_fingerprint == copy_policy_fingerprint(settings())
+    assert record.app_version == settings().app_version
     assert paper_account is not None
     assert paper_account.cash_balance_usd == Decimal("990")
 
@@ -485,6 +495,7 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
             source_leverages={"BTC": Decimal("10")},
             market_prices=PRICES,
             settings=settings(),
+            first_observed_at=datetime.now(UTC),
             source_account_state=source_state(holds=True),
             order_book=thin_book,
         )
@@ -507,6 +518,7 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
             source_leverages={"BTC": Decimal("10")},
             market_prices=PRICES,
             settings=settings(),
+            first_observed_at=datetime.now(UTC),
             source_account_state=source_state(holds=True),
             order_book=empty_book,
         )
@@ -517,6 +529,149 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
     assert held.size == Decimal("0.5")
     assert held.margin_mode == "isolated"
     assert unfilled.skip_reasons == {"paper_ioc_unfilled": 1}
+
+
+@pytest.mark.asyncio
+async def test_paper_judges_an_entry_by_its_first_observation_like_live(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    filled_at = datetime.now(UTC) - timedelta(minutes=5)
+    aged = settings(trading_copy_max_entry_age_seconds=20)
+
+    async def enter(fill_id: str, first_observed_at: datetime | None) -> object:
+        async with integration_sessionmaker() as session:
+            paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+            assert paper_account is not None
+            result = await apply_open_part(
+                session,
+                account=paper_account,
+                allocation=allocation(),
+                fill=source_fill(fill_id, timestamp=filled_at),
+                part=open_part(),
+                source_perp_equity=Decimal("10000"),
+                source_leverages={"BTC": Decimal("10")},
+                market_prices=PRICES,
+                settings=aged,
+                first_observed_at=first_observed_at,
+                source_account_state=source_state(holds=True),
+            )
+            await session.rollback()
+            return result
+
+    async with integration_sessionmaker() as session:
+        await seed(session)
+
+    # Replayed five minutes later, a fill first stored on time still enters.
+    on_time = await enter("on-time", filled_at + timedelta(seconds=2))
+    late = await enter("late", filled_at + timedelta(seconds=30))
+    unobserved = await enter("unobserved", None)
+
+    assert on_time.processed_fills == 1  # type: ignore[attr-defined]
+    assert late.skip_reasons == {"source_fill_too_old": 1}  # type: ignore[attr-defined]
+    assert unobserved.skip_reasons == {  # type: ignore[attr-defined]
+        "source_fill_first_observation_missing": 1
+    }
+
+
+@pytest.mark.asyncio
+async def test_paper_fills_record_the_policy_and_app_version_that_decided_them(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    config = settings(app_version="2026-12-03 abc1234")
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+        result = await apply_open_part(
+            session,
+            account=paper_account,
+            allocation=allocation(),
+            fill=source_fill("stamped"),
+            part=open_part(),
+            source_perp_equity=Decimal("10000"),
+            source_leverages={"BTC": Decimal("10")},
+            market_prices=PRICES,
+            settings=config,
+            first_observed_at=datetime.now(UTC),
+            source_account_state=source_state(holds=True),
+        )
+        await session.commit()
+        record = await session.scalar(
+            select(PaperCopyFill).where(PaperCopyFill.source_fill_id == "stamped")
+        )
+
+    assert result.processed_fills == 1
+    assert record is not None
+    assert record.action == "open"
+    assert record.app_version == "2026-12-03 abc1234"
+    assert record.policy_fingerprint == copy_policy_fingerprint(config)
+
+
+@pytest.mark.asyncio
+async def test_paper_reads_the_first_observation_from_the_stored_source_fill(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    stored_at = datetime(2026, 10, 1, 12, 0, 3, tzinfo=UTC)
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            WalletFill(
+                wallet_address=SOURCE,
+                external_fill_id="stored",
+                coin="BTC",
+                side="buy",
+                price=Decimal("100"),
+                size=Decimal("1"),
+                timestamp_ms=int(NOW.timestamp() * 1000),
+                received_at=stored_at,
+                raw_json={},
+            ),
+        )
+        first_observed_at = await load_paper_first_observations(
+            session,
+            source_wallet=SOURCE,
+            fills=[source_fill("stored"), source_fill("unstored")],
+            overrides={"stored": NOW, "unstored": NOW},
+        )
+
+    # The stored observation wins; an override only stands in for an unstored fill.
+    assert first_observed_at == {"stored": stored_at, "unstored": NOW}
+
+
+@pytest.mark.asyncio
+async def test_a_retained_paper_source_is_reduce_only(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed(session, position(opened_at=datetime.now(UTC)))
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+        result = await apply_open_part(
+            session,
+            account=paper_account,
+            allocation=replace(allocation(), active=False, status_reason="existing_exposure_only"),
+            fill=source_fill("retained-add"),
+            part=SourceFillPart(
+                action="open",
+                side="long",
+                source_size=Decimal("100"),
+                source_notional_usd=Decimal("10000"),
+                sequence_index=0,
+                start_position=Decimal("100"),
+            ),
+            source_perp_equity=Decimal("10000"),
+            source_leverages={"BTC": Decimal("10")},
+            market_prices=PRICES,
+            settings=settings(),
+            first_observed_at=datetime.now(UTC),
+            source_account_state=source_state(holds=True),
+        )
+        await session.flush()
+        held = await session.scalar(select(PaperPosition))
+
+    assert result.skip_reasons == {"retained_source_add_blocked": 1}
+    assert held is not None
+    assert held.size == Decimal("1")
 
 
 @pytest.mark.asyncio
@@ -585,6 +740,8 @@ async def test_an_exit_the_book_cannot_fill_is_retried_like_a_live_ioc_exit(
                 source_leverages={"BTC": Decimal("10")},
                 market_prices=PRICES,
                 settings=settings(),
+                # Exits are never judged by their age.
+                first_observed_at=None,
                 source_account_state=source_state(holds=True, margin_mode="cross"),
                 order_book=book,  # type: ignore[arg-type]
             )
@@ -633,6 +790,83 @@ async def test_a_manual_close_locks_the_account_and_realizes_the_result(
     assert remaining == 0
     assert paper_account is not None
     assert paper_account.realized_pnl_usd > Decimal("0")
+
+
+@pytest.mark.asyncio
+async def test_paper_closes_a_copy_its_source_left_after_the_same_grace_period_as_live(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = position(margin_mode="cross")
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            held,
+            PaperCopyAllocation(
+                account_key=ACCOUNT,
+                source_wallet=SOURCE,
+                rank=1,
+                allocation_pct=Decimal("0.2"),
+                allocation_usd=Decimal("200"),
+                max_total_allocation_pct=Decimal("1"),
+                active=True,
+            ),
+        )
+    states = {"": source_state(holds=False)}
+
+    async def keep_allocations(*_: object, **__: object) -> dict:
+        return {}
+
+    async def source_states(**_: object) -> dict[str, SourceAccountState]:
+        return dict(states)
+
+    monkeypatch.setattr(paper_trading_service, "refresh_copy_allocations", keep_allocations)
+    monkeypatch.setattr(
+        paper_trading_service, "load_source_account_states_for_positions", source_states
+    )
+
+    async def reconcile(at: datetime) -> tuple[int, PaperPosition | None]:
+        async with integration_sessionmaker() as session:
+            result = await reconcile_open_paper_positions_for_source(
+                session,
+                source_wallet=SOURCE,
+                settings=settings(),
+                client=MidsClient(),  # type: ignore[arg-type]
+                now=at,
+            )
+        async with integration_sessionmaker() as session:
+            return result.processed_fills, await session.scalar(select(PaperPosition))
+
+    grace = timedelta(seconds=SOURCE_FLAT_CLOSE_GRACE_SECONDS)
+    # The first flat observation only marks the copy, and it stays open inside the grace.
+    closed, marked = await reconcile(NOW)
+    assert closed == 0
+    assert marked is not None
+    assert marked.source_flat_observed_at == NOW
+    closed, marked = await reconcile(NOW + grace - timedelta(seconds=1))
+    assert closed == 0
+    assert marked is not None
+
+    # The source holding the position again clears the mark.
+    states[""] = source_state(holds=True)
+    closed, cleared = await reconcile(NOW + grace)
+    assert closed == 0
+    assert cleared is not None
+    assert cleared.source_flat_observed_at is None
+
+    states[""] = source_state(holds=False)
+    restarted = NOW + timedelta(minutes=5)
+    await reconcile(restarted)
+    closed, remaining = await reconcile(restarted + grace)
+    async with integration_sessionmaker() as session:
+        close_row = await session.scalar(
+            select(PaperCopyFill).where(PaperCopyFill.action == "close")
+        )
+
+    assert closed == 1
+    assert remaining is None
+    assert close_row is not None
+    assert close_row.source_fill_id == f"reconcile-close:{held.id}"
 
 
 def drawdown_snapshots(*, latest: str) -> list[PaperAccountEquitySnapshot]:

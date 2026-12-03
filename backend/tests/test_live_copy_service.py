@@ -14,7 +14,7 @@ from app.db.models import (
     TradingOrder,
     TradingPosition,
 )
-from app.services import live_copy_service, live_order_submission
+from app.services import copy_decision, live_copy_service, live_order_submission
 from app.services.copy_decision import (
     CloseDecision,
     CopyPosition,
@@ -1019,7 +1019,7 @@ async def test_stale_live_entry_becomes_terminal_state_without_trading_order(
         return next(stale_results)
 
     monkeypatch.setattr(
-        live_copy_service,
+        copy_decision,
         "source_fill_age_exceeds_entry_limit",
         fake_source_fill_age_exceeds_entry_limit,
     )
@@ -1174,7 +1174,7 @@ async def test_fresh_live_open_is_claimed_once_and_executes_in_normal_pass(
         copyable_lifecycle,
     )
     monkeypatch.setattr(
-        live_copy_service,
+        copy_decision,
         "source_fill_age_exceeds_entry_limit",
         lambda *_args, **_kwargs: False,
     )
@@ -1256,7 +1256,7 @@ def test_live_entry_admission_remains_fresh_for_deferred_retry() -> None:
         settings=settings,
     )
 
-    assert live_copy_service.source_fill_age_exceeds_entry_limit(
+    assert copy_decision.source_fill_age_exceeds_entry_limit(
         fill,
         settings=settings,
         now=source_fill_at + timedelta(seconds=90),

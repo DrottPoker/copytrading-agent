@@ -31,6 +31,10 @@ class PaperTradingAccountRead(CamelModel):
     enabled: bool
     exit_only_at: datetime | None = None
     exit_only_reason: str | None = None
+    # The app version and copy policy the trading worker decides with.
+    app_version: str | None = None
+    policy_fingerprint: str | None = None
+    policy_started_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -129,6 +133,10 @@ class PaperCopyFillRead(CamelModel):
 
 class PaperTradingPolicyRead(CamelModel):
     enabled: bool
+    # The copy engine version and the fingerprint of the copy policy these
+    # settings make; paper fills record the fingerprint they were decided under.
+    engine_version: str
+    fingerprint: str
     top_wallet_count: int
     source_allocation_pct: Decimal
     max_total_allocation_pct: Decimal
@@ -149,6 +157,8 @@ class RealtimeMonitoringRead(CamelModel):
     status: str = "disconnected"
     desired_wallets: list[str] = Field(default_factory=list)
     monitored_wallets: list[str] = Field(default_factory=list)
+    # Sources with copies but no realtime slot whose exits are followed by polling.
+    exit_watched_wallets: list[str] = Field(default_factory=list)
     worker_role: str | None = None
     worker_instance_id: str | None = None
     updated_at: datetime | None = None
@@ -252,6 +262,28 @@ class PaperTradeStatsRead(CamelModel):
     current_streak_kind: Literal["win", "loss"] | None = None
 
 
+class PaperPolicySegmentRead(CamelModel):
+    """The fills of one copy policy since the account's last reset.
+
+    PnL and fees are those of the fills decided under the policy: a position
+    opened under one policy and closed under the next counts for the next.
+    """
+
+    policy_fingerprint: str | None = None
+    engine_version: str | None = None
+    app_versions: list[str] = Field(default_factory=list)
+    fill_count: int
+    copied_fill_count: int
+    realized_pnl_usd: Decimal
+    fee_usd: Decimal
+    first_filled_at: datetime
+    last_filled_at: datetime
+    is_current: bool
+    # Settings that differ from the current policy, and "engine_version" when
+    # the code differs; None when the policy was not recorded.
+    changed_settings: list[str] | None = None
+
+
 class PaperAccountPerformanceResponse(CamelModel):
     """Equity history and round trip statistics of one paper account since its last reset."""
 
@@ -268,4 +300,10 @@ class PaperAccountPerformanceResponse(CamelModel):
     max_drawdown_trough_at: datetime | None = None
     trade_stats: PaperTradeStatsRead
     closed_trades: list[PaperClosedTradeRead]
+    policy_fingerprint: str
+    policy_started_at: datetime | None = None
+    # Oldest first; more than one, or one that is not current, means the
+    # statistics mix results of different copy policies.
+    policy_segments: list[PaperPolicySegmentRead] = Field(default_factory=list)
+    policy_mixed: bool = False
     updated_at: datetime

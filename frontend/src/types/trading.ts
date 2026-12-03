@@ -256,10 +256,27 @@ export type LiveCopyDecision = {
   updatedAt: string;
 };
 
+/** One way live copy trading still differs from the paper simulation. */
+export type CopyParityGap = {
+  key: string;
+  title: string;
+  detail: string;
+  sinceEngineVersion: string;
+};
+
+/** Live matches paper only when it is in sync; each gap must be accepted to start live. */
+export type CopyParity = {
+  engineVersion: string;
+  reviewedEngineVersion: string;
+  inSync: boolean;
+  gaps: CopyParityGap[];
+};
+
 export type TradingAccountsResponse = {
   accounts: TradingAccount[];
   liveTradingEnabled: boolean;
   riskLimits: LiveRiskLimits;
+  copyParity: CopyParity;
   positions: TradingPosition[];
   recentFills: TradingFill[];
   recentOrders: TradingOrder[];

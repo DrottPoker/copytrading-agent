@@ -135,6 +135,27 @@ Services:
 The local Compose file publishes these ports on `127.0.0.1` only, so the
 development passwords are not reachable from other machines on the network.
 
+## Changing Copy Behavior
+
+Paper trading measures the live strategy, so its results must stay comparable
+over time and must predict live:
+
+- Put a rule that paper and live share in
+  `backend/app/services/copy_decision.py` and call it from both engines.
+- Bump `COPY_ENGINE_VERSION` in `backend/app/services/copy_policy.py` to the
+  date of the change whenever code changes what paper or live copies, or how
+  paper simulates it. Paper fills carry the version in their policy
+  fingerprint, so results before and after the change stay apart. A changed
+  setting needs no bump: settings named `trading_copy_*` or `paper_copy_*`, and
+  those in `EXTRA_POLICY_SETTINGS`, are part of the fingerprint already.
+- Compare the change with live. List every rule paper applies that live does
+  not, or the other way round, in `PARITY_GAPS` in
+  `backend/app/services/copy_parity.py`, and remove an entry in the change
+  that brings live in line. Then set `PARITY_REVIEWED_ENGINE_VERSION` to the new
+  engine version; `test_live_parity_was_reviewed_against_the_running_copy_engine`
+  fails until you do. Every listed difference makes the dashboard warn that
+  live is not in sync with paper, and a live start must accept it.
+
 ## Test Suites
 
 Install the backend development tools once:

@@ -116,7 +116,10 @@ export function buildSourceLabels(summary: PaperTradingSummaryResponse, tradingA
   return labels;
 }
 
-/** Monitored only after the realtime subscription is acknowledged by the worker. */
+/**
+ * Monitored only after the realtime subscription is acknowledged by the worker. A source
+ * with copies but no realtime slot is on exit watch while the worker polls its exits.
+ */
 export function resolveCurrentMonitorStatus({
   hasRealtimeSlot,
   realtimeMonitoring,
@@ -129,6 +132,9 @@ export function resolveCurrentMonitorStatus({
   const source = sourceWallet.toLowerCase();
   if (realtimeMonitoring.monitoredWallets.some((wallet) => wallet.toLowerCase() === source)) {
     return "monitored";
+  }
+  if (realtimeMonitoring.exitWatchedWallets.some((wallet) => wallet.toLowerCase() === source)) {
+    return "exit_watch";
   }
   if (!hasRealtimeSlot) {
     return "waiting";
@@ -162,6 +168,7 @@ export function summarizeCopySourceStatuses(
 ) {
   return {
     connecting: sources.filter((source) => source.monitorStatus === "connecting").length,
+    exitWatch: sources.filter((source) => source.monitorStatus === "exit_watch").length,
     monitored: sources.filter((source) => source.monitorStatus === "monitored").length,
     offline: sources.filter((source) => source.monitorStatus === "offline").length,
     trading: sources.filter((source) => source.sourceState === "trading").length,
@@ -179,6 +186,7 @@ export const SOURCE_STATE_LABELS: Record<SourceState, string> = {
 
 export const MONITOR_STATUS_LABELS: Record<SourceMonitorStatus, string> = {
   connecting: "Connecting",
+  exit_watch: "Exit watch",
   monitored: "Live",
   offline: "Offline",
   waiting: "No slot",
@@ -385,10 +393,9 @@ export function buildLiveSourceRows({
       const sourceOrders = ordersBySource.get(source) ?? [];
       const metadata = metadataBySource.get(source);
       const canOpenNewPositions = liveSourceCanOpenNewPositions(allocations, liveCopyReady);
+      // Retained sources share the slot order with paper: without a slot they are on exit watch.
       const hasRealtimeSlot =
-        allocations.some((allocation) => allocation.hasRealtimeSlot) ||
-        realtimeSources.has(source) ||
-        (allocations.length === 0 && openPositions.length > 0);
+        allocations.some((allocation) => allocation.hasRealtimeSlot) || realtimeSources.has(source);
       const monitorStatus = resolveCurrentMonitorStatus({
         hasRealtimeSlot,
         realtimeMonitoring: summary.realtimeMonitoring,

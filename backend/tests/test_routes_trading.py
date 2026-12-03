@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -16,7 +17,13 @@ from app.api.routes_trading import (
 )
 from app.core.config import Settings
 from app.db.models import LiveCopyFillState, TradingAccountCashFlow, TradingPosition
-from app.schemas.trading import LiveCopyDecisionRead
+from app.schemas.trading import (
+    LiveAccountStartRequest,
+    LiveCopyDecisionRead,
+    TradingAccountStatusRequest,
+)
+from app.services.copy_parity import current_parity_gaps
+from app.services.copy_policy import COPY_ENGINE_VERSION
 from app.services.paper_trading_service import (
     WalletMonitoringSummary,
 )
@@ -331,6 +338,11 @@ async def test_trading_accounts_route_exposes_recent_live_copy_decisions_separat
 
     response = await routes_trading.list_trading_accounts_route(session, Settings())  # type: ignore[arg-type]
 
+    # Every live view learns how live differs from paper.
+    gaps = current_parity_gaps()
+    assert response.copy_parity.engine_version == COPY_ENGINE_VERSION
+    assert [gap.key for gap in response.copy_parity.gaps] == [gap.key for gap in gaps]
+    assert response.copy_parity.in_sync is (not gaps)
     assert response.recent_fills == []
     assert response.recent_orders == []
     assert len(response.recent_live_copy_decisions) == 1
@@ -421,3 +433,52 @@ async def test_live_source_metadata_uses_all_live_fills_and_monitoring_time(
     assert "trading_fills.account_type = 'live'" in performance_sql
     assert "trading_fills.source_wallet IN ('0xsource')" in performance_sql
     assert "GROUP BY trading_fills.source_wallet" in performance_sql
+
+
+class CommitSession:
+    async def commit(self) -> None:
+        return None
+
+    async def rollback(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_live_start_routes_pass_on_the_acknowledged_parity_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    acknowledged: list[Any] = []
+
+    async def fake_start(*_args: Any, **kwargs: Any) -> object:
+        acknowledged.append(kwargs["acknowledged_parity_gaps"])
+        return object()
+
+    async def fake_read(*_args: Any, **_kwargs: Any) -> str:
+        return "account"
+
+    monkeypatch.setattr(routes_trading, "start_live_trading_account", fake_start)
+    monkeypatch.setattr(routes_trading, "trading_account_read", fake_read)
+    request = SimpleNamespace(state=SimpleNamespace(audit_actor="admin"))
+    body = LiveAccountStartRequest.model_validate(
+        {"acknowledgedParityGaps": ["shared_coin_positions"]}
+    )
+
+    for payload in (body, None):
+        await routes_trading.start_live_account_route(
+            "live_test",
+            request,  # type: ignore[arg-type]
+            CommitSession(),  # type: ignore[arg-type]
+            Settings(),
+            payload,
+        )
+    await routes_trading.set_trading_account_status_route(
+        "live_test",
+        TradingAccountStatusRequest.model_validate(
+            {"status": "enabled", "acknowledgedParityGaps": ["shared_coin_positions"]}
+        ),
+        request,  # type: ignore[arg-type]
+        CommitSession(),  # type: ignore[arg-type]
+        Settings(),
+    )
+
+    assert acknowledged == [["shared_coin_positions"], (), ["shared_coin_positions"]]

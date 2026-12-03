@@ -24,6 +24,9 @@ from app.db.models import (
     WatchedWallet,
 )
 from app.schemas.trading import (
+    CopyParityGapRead,
+    CopyParityRead,
+    LiveAccountStartRequest,
     LiveCloseAllResponse,
     LiveCopyDecisionRead,
     LiveOrderSubmitResponse,
@@ -43,6 +46,8 @@ from app.schemas.trading import (
     TradingPositionRead,
     TradingSourceMetadataRead,
 )
+from app.services.copy_parity import PARITY_REVIEWED_ENGINE_VERSION, current_parity_gaps
+from app.services.copy_policy import COPY_ENGINE_VERSION
 from app.services.hyperliquid_account_mode import normalize_user_abstraction
 from app.services.live_account_access import load_live_account
 from app.services.live_account_state import (
@@ -103,6 +108,24 @@ POSITION_CLOSE_FILL_ACTIONS = frozenset({"reduce", "close", "flip_close"})
 
 def request_audit_actor(request: Request) -> str:
     return str(getattr(request.state, "audit_actor", "dashboard"))
+
+
+def copy_parity_read() -> CopyParityRead:
+    gaps = current_parity_gaps()
+    return CopyParityRead(
+        engine_version=COPY_ENGINE_VERSION,
+        reviewed_engine_version=PARITY_REVIEWED_ENGINE_VERSION,
+        in_sync=not gaps,
+        gaps=[
+            CopyParityGapRead(
+                key=gap.key,
+                title=gap.title,
+                detail=gap.detail,
+                since_engine_version=gap.since_engine_version,
+            )
+            for gap in gaps
+        ],
+    )
 
 
 def live_risk_limits_read(settings: Settings) -> LiveRiskLimitsRead:
@@ -854,6 +877,7 @@ async def list_trading_accounts_route(
         ],
         live_trading_enabled=settings.live_trading_enabled,
         risk_limits=live_risk_limits_read(settings),
+        copy_parity=copy_parity_read(),
         positions=[
             trading_position_read(
                 position,
@@ -981,6 +1005,7 @@ async def set_trading_account_status_route(
                 account_key=account_key,
                 settings=settings,
                 actor=request_audit_actor(request),
+                acknowledged_parity_gaps=payload.acknowledged_parity_gaps,
             )
         elif payload.status == "exit_only":
             account = await stop_live_trading_account(
@@ -1009,6 +1034,7 @@ async def start_live_account_route(
     request: Request,
     session: Annotated[AsyncSession, Depends(db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
+    payload: LiveAccountStartRequest | None = None,
 ) -> TradingAccountRead:
     try:
         account = await start_live_trading_account(
@@ -1016,6 +1042,7 @@ async def start_live_account_route(
             account_key=account_key,
             settings=settings,
             actor=request_audit_actor(request),
+            acknowledged_parity_gaps=payload.acknowledged_parity_gaps if payload else (),
         )
         response = await trading_account_read(session, account, settings)
         await session.commit()

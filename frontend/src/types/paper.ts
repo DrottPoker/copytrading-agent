@@ -16,6 +16,10 @@ export type PaperTradingAccount = {
   enabled: boolean;
   exitOnlyAt?: string | null;
   exitOnlyReason?: string | null;
+  /** The app version and copy policy the trading worker decides with. */
+  appVersion?: string | null;
+  policyFingerprint?: string | null;
+  policyStartedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -114,6 +118,9 @@ export type PaperCopyFill = {
 
 export type PaperTradingPolicy = {
   enabled: boolean;
+  /** The copy engine version and the fingerprint of the policy these settings make. */
+  engineVersion: string;
+  fingerprint: string;
   topWalletCount: number;
   sourceAllocationPct: string;
   maxTotalAllocationPct: string;
@@ -205,6 +212,8 @@ export type PaperTradingSummaryResponse = {
     status: "idle" | "connecting" | "connected" | "disconnected";
     desiredWallets: string[];
     monitoredWallets: string[];
+    /** Sources with copies but no realtime slot whose exits the worker follows by polling. */
+    exitWatchedWallets: string[];
     workerRole: string | null;
     workerInstanceId: string | null;
     updatedAt: string | null;
@@ -234,6 +243,27 @@ export type PaperTradeStats = {
   currentStreakKind: "win" | "loss" | null;
 };
 
+/**
+ * The fills of one copy policy since the account's last reset. PnL and fees are those of the
+ * fills decided under the policy, so a position opened under one policy and closed under the
+ * next counts for the next.
+ */
+export type PaperPolicySegment = {
+  /** Null for fills from before policies were recorded. */
+  policyFingerprint: string | null;
+  engineVersion: string | null;
+  appVersions: string[];
+  fillCount: number;
+  copiedFillCount: number;
+  realizedPnlUsd: string;
+  feeUsd: string;
+  firstFilledAt: string;
+  lastFilledAt: string;
+  isCurrent: boolean;
+  /** Settings that differ from the current policy, "engine_version" for a code change; null when unknown. */
+  changedSettings: string[] | null;
+};
+
 /** Equity history and round trip statistics of one paper account since its last reset. */
 export type PaperAccountPerformanceResponse = {
   accountKey: string;
@@ -249,5 +279,11 @@ export type PaperAccountPerformanceResponse = {
   maxDrawdownTroughAt: string | null;
   tradeStats: PaperTradeStats;
   closedTrades: PaperClosedTrade[];
+  policyFingerprint: string;
+  policyStartedAt: string | null;
+  /** Oldest first. */
+  policySegments: PaperPolicySegment[];
+  /** The statistics mix results of more than one copy policy. */
+  policyMixed: boolean;
   updatedAt: string;
 };

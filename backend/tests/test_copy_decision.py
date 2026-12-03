@@ -1,6 +1,6 @@
 """The shared entry and exit rules both copy engines apply."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -112,6 +112,14 @@ def entry(**overrides: object):
             copy_decision.OPPOSITE_POSITION,
         ),
         ({"allocation_active": False}, copy_decision.ALLOCATION_INACTIVE),
+        (
+            {
+                "allocation_active": False,
+                "position": CopyPosition(side="long", size=Decimal("1")),
+                "part": entry_part(start_position="100"),
+            },
+            copy_decision.ALLOCATION_INACTIVE_ADD,
+        ),
         ({"source_equity_usd": Decimal("0")}, copy_decision.SOURCE_EQUITY_MISSING),
         (
             {"market_prices": ExecutionMarketPrices(prices={}, sources={})},
@@ -164,6 +172,37 @@ def test_precheck_needs_no_prices() -> None:
             source_price=Decimal("100"),
         )
         is None
+    )
+
+
+def test_entries_are_judged_by_their_age_at_the_first_observation() -> None:
+    settings = Settings(_env_file=None, trading_copy_max_entry_age_seconds=20)
+    filled_at = datetime(2026, 1, 1, tzinfo=UTC)
+    source_fill = {"timestampMs": int(filled_at.timestamp() * 1000)}
+
+    def admission(first_observed_at: datetime | None) -> str | None:
+        return copy_decision.entry_admission_reason(
+            source_fill,
+            first_observed_at=first_observed_at,
+            settings=settings,
+        )
+
+    # The time of processing never matters, only when the fill was first stored.
+    assert admission(filled_at + timedelta(seconds=19)) is None
+    assert admission((filled_at + timedelta(seconds=19)).replace(tzinfo=None)) is None
+    assert admission(filled_at + timedelta(seconds=21)) == copy_decision.SOURCE_FILL_TOO_OLD
+    assert admission(None) == copy_decision.FIRST_OBSERVATION_MISSING
+
+
+def test_a_reduce_only_source_still_reports_an_opposite_position_first() -> None:
+    assert (
+        entry_precheck(
+            part=entry_part(start_position="100"),
+            position=CopyPosition(side="short", size=Decimal("1")),
+            allocation_active=False,
+            source_price=Decimal("100"),
+        )
+        == copy_decision.OPPOSITE_POSITION
     )
 
 
@@ -244,9 +283,12 @@ def test_small_partial_closes_are_combined_before_they_are_sent() -> None:
 
 def test_both_engines_name_every_shared_reason() -> None:
     shared_entry = {
+        copy_decision.FIRST_OBSERVATION_MISSING,
+        copy_decision.SOURCE_FILL_TOO_OLD,
         copy_decision.INVALID_SOURCE_PRICE,
         copy_decision.OPPOSITE_POSITION,
         copy_decision.ALLOCATION_INACTIVE,
+        copy_decision.ALLOCATION_INACTIVE_ADD,
         copy_decision.MATCHING_POSITION_MISSING,
         copy_decision.CLOSE_RATIO_MISSING,
         copy_decision.CLOSE_SIZE_ZERO,

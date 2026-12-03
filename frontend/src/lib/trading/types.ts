@@ -105,7 +105,7 @@ export type ExecutionRow = {
   sourceWallet: string;
 };
 
-export type SourceMonitorStatus = "monitored" | "connecting" | "offline" | "waiting";
+export type SourceMonitorStatus = "monitored" | "connecting" | "offline" | "waiting" | "exit_watch";
 
 export type SourceState =
   | "trading"
@@ -164,6 +164,23 @@ export type AccountNotice = {
   tone: Tone;
 };
 
+/** One copy policy's fills since a paper account's last reset, ready to show. */
+export type PolicySegmentRow = {
+  key: string;
+  label: string;
+  current: boolean;
+  fingerprint: string | null;
+  engineVersion: string | null;
+  appVersions: string[];
+  firstFilledAt: string;
+  lastFilledAt: string;
+  fillCount: number;
+  copiedFillCount: number;
+  /** Realized PnL minus fees of the fills decided under the policy. */
+  netRealizedUsd: number;
+  changes: string;
+};
+
 export type AccountView = {
   accountKey: string;
   accountType: AccountType;
@@ -173,6 +190,8 @@ export type AccountView = {
   executions: ExecutionRow[];
   marketRows: MarketRow[];
   notices: AccountNotice[];
+  /** Paper only: the account's results by the copy policy that decided them. */
+  policySegments: PolicySegmentRow[];
   positions: PositionRow[];
   sources: CopySourceRow[];
   summary: AccountSummary;

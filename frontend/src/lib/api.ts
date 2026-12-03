@@ -407,6 +407,8 @@ function emptyTradingAccounts(): TradingAccountsResponse {
       entryIntentTtlSeconds: 0,
       reduceOnlyWhenStopped: false,
     },
+    // Unknown parity is never shown as in sync.
+    copyParity: { engineVersion: "", gaps: [], inSync: false, reviewedEngineVersion: "" },
     positions: [],
     closedTrades: [],
     recentFills: [],
@@ -421,6 +423,8 @@ function emptyPaperTradingSummary(): PaperTradingSummaryResponse {
   return {
     policy: {
       enabled: false,
+      engineVersion: "",
+      fingerprint: "",
       topWalletCount: 5,
       sourceAllocationPct: "0.20",
       maxTotalAllocationPct: "1.00",
@@ -445,6 +449,7 @@ function emptyPaperTradingSummary(): PaperTradingSummaryResponse {
       status: "disconnected",
       desiredWallets: [],
       monitoredWallets: [],
+      exitWatchedWallets: [],
       workerRole: null,
       workerInstanceId: null,
       updatedAt: null,

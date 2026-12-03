@@ -29,6 +29,7 @@ from app.services.paper_trading_service import (
     copy_allocations,
     live_open_copy_source_select,
     monitored_hours,
+    open_copy_market_select,
     open_copy_source_select,
     paper_entry_leverage,
     paper_monitor_status,
@@ -436,28 +437,38 @@ def test_live_open_copy_source_select_excludes_paper_and_exchange_positions() ->
     assert "trading_positions.source_wallet != '__exchange__'" in compiled
 
 
-def test_live_realtime_slots_do_not_reserve_paper_only_sources() -> None:
+def test_realtime_slots_go_to_copy_candidates_before_retained_sources() -> None:
     selected = select_realtime_slot_sources(
-        open_source_wallets=["0xpaper", "0xlive"],
-        live_open_source_wallets={"0xlive"},
-        candidate_source_wallets=["0xcandidate1", "0xcandidate2"],
-        live_trading_enabled=True,
+        candidate_source_wallets=["0xCandidate1", "0xcandidate2"],
+        retained_source_wallets=["0xretained1", "0xcandidate2", "0xretained2"],
         max_realtime_slots=3,
     )
 
-    assert selected == ["0xlive", "0xcandidate1", "0xcandidate2"]
+    assert selected == ["0xcandidate1", "0xcandidate2", "0xretained1"]
 
 
-def test_paper_only_realtime_slots_still_prioritize_open_paper_sources() -> None:
+def test_retained_sources_get_no_slot_when_candidates_fill_them() -> None:
     selected = select_realtime_slot_sources(
-        open_source_wallets=["0xpaper", "0xlive"],
-        live_open_source_wallets={"0xlive"},
-        candidate_source_wallets=["0xcandidate1"],
-        live_trading_enabled=False,
+        candidate_source_wallets=["0xcandidate1", "0xcandidate2"],
+        retained_source_wallets=["0xpaper", "0xlive"],
         max_realtime_slots=2,
     )
 
-    assert selected == ["0xpaper", "0xlive"]
+    assert selected == ["0xcandidate1", "0xcandidate2"]
+
+
+def test_open_copy_market_select_names_the_market_of_every_exposure() -> None:
+    compiled = str(
+        open_copy_market_select().compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+
+    assert "paper_positions.coin" in compiled
+    assert "trading_positions.coin" in compiled
+    assert "trading_orders.coin" in compiled
+    assert "live_copy_fill_states.coin" in compiled
 
 
 def test_wallet_monitoring_snapshot_accumulates_closes_and_restarts() -> None:
@@ -838,6 +849,9 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
         enabled=True,
         exit_only_at=None,
         exit_only_reason=None,
+        app_version="2026-12-03 abc1234",
+        policy_fingerprint="9ce3f4509f8f",
+        policy_started_at=datetime(2026, 12, 3, tzinfo=UTC),
         created_at=datetime(2026, 10, 1, tzinfo=UTC),
         updated_at=datetime(2026, 10, 1, tzinfo=UTC),
     )
@@ -857,3 +871,6 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
     # 20 realized - 5 fees - 3 funding + 7 unrealized, matching cash 1012 + 7 - 1000.
     assert read["total_pnl_usd"] == Decimal("19")
     assert read["total_pnl_pct"] == Decimal("0.019")
+    assert read["app_version"] == "2026-12-03 abc1234"
+    assert read["policy_fingerprint"] == "9ce3f4509f8f"
+    assert read["policy_started_at"] == datetime(2026, 12, 3, tzinfo=UTC)
