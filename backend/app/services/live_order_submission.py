@@ -1,5 +1,6 @@
 """Send a live order: the entry gates, the per-account execution lock, and dispatch recovery."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -113,9 +114,13 @@ from app.services.live_trading_errors import (
 )
 from app.services.source_fill_ordering import source_fill_order_components
 from app.services.trading_core import (
+    EntryExposure,
     MarginMode,
     TradeIntent,
+    entry_exposure_room,
+    entry_sizing_limits,
     margin_from_notional,
+    side_sign,
 )
 from app.services.trading_safety_service import (
     record_audit_log,
@@ -505,27 +510,21 @@ async def mark_live_copy_entry_state_terminal(
     await session.commit()
 
 
-@dataclass(frozen=True)
-class LiveCopyExposure:
-    """Notional exposure that copy sizing and the entry gate count against caps."""
-
-    source_usd: Decimal
-    account_usd: Decimal
-
-
 async def load_live_copy_exposure(
     session: AsyncSession,
     *,
     account: TradingAccount,
     source_wallet: str,
     coin: str,
+    side: str,
     settings: Settings,
     exclude_client_order_id: str | None = None,
     lock: bool = False,
-) -> LiveCopyExposure:
-    """Sum current position notional and unfilled entry orders.
+) -> EntryExposure:
+    """Sum current position notional and unfilled entry orders for an entry on ``side``.
 
-    Account exposure takes the larger of the attributed source positions and the
+    Positions count at the exchange's current position value. Account, net and
+    coin exposure take the larger of the attributed source positions and the
     authoritative exchange positions: source positions move immediately on fills,
     while exchange positions also include unattributed exposure.
     """
@@ -586,26 +585,35 @@ async def load_live_copy_exposure(
             materialized_size=materialized_size_by_order.get(order.id, ZERO),
         )
 
-    source_positions = sum(
-        (position_notional(p) for p in positions if p.source_wallet == source_wallet),
-        ZERO,
-    )
-    attributed_positions = sum(
-        (position_notional(p) for p in positions if p.source_wallet != LIVE_EXCHANGE_SOURCE),
-        ZERO,
-    )
-    exchange_positions = sum(
-        (position_notional(p) for p in positions if p.source_wallet == LIVE_EXCHANGE_SOURCE),
-        ZERO,
-    )
+    direction = side_sign(side)
+    attributed = [p for p in positions if p.source_wallet != LIVE_EXCHANGE_SOURCE]
+    exchange = [p for p in positions if p.source_wallet == LIVE_EXCHANGE_SOURCE]
+
+    def gross(items: Iterable[TradingPosition]) -> Decimal:
+        return sum((position_notional(p) for p in items), ZERO)
+
+    def side_net(items: Iterable[TradingPosition]) -> Decimal:
+        return sum((direction * side_sign(p.side) * position_notional(p) for p in items), ZERO)
+
     source_orders = sum(
         (order_notional(order) for order in orders if order.source_wallet == source_wallet),
         ZERO,
     )
     all_orders = sum((order_notional(order) for order in orders), ZERO)
-    return LiveCopyExposure(
-        source_usd=source_positions + source_orders,
-        account_usd=max(attributed_positions, exchange_positions) + all_orders,
+    side_net_orders = sum(
+        (direction * side_sign(order.side) * order_notional(order) for order in orders),
+        ZERO,
+    )
+    coin_orders = sum((order_notional(order) for order in orders if order.coin == coin), ZERO)
+    coin_positions = max(
+        gross(p for p in attributed if p.coin == coin),
+        gross(p for p in exchange if p.coin == coin),
+    )
+    return EntryExposure(
+        source_usd=gross(p for p in positions if p.source_wallet == source_wallet) + source_orders,
+        account_usd=max(gross(attributed), gross(exchange)) + all_orders,
+        side_net_usd=max(side_net(attributed), side_net(exchange)) + side_net_orders,
+        coin_usd=coin_positions + coin_orders,
     )
 
 
@@ -688,23 +696,19 @@ async def validate_live_copy_entry_capacity_gate(
         account=account,
         source_wallet=intent.source_wallet,
         coin=intent.coin,
+        side=intent.side,
         settings=settings,
         exclude_client_order_id=intent.client_order_id,
         lock=True,
     )
-    allocation_usd = allocation_equity_usd * allocation_pct
-    source_room = (
-        settings.trading_copy_max_source_exposure_multiple * allocation_usd - exposure.source_usd
-    )
-    total_room = (
-        settings.trading_copy_max_total_exposure_multiple * allocation_equity_usd
-        - exposure.account_usd
+    room, _ = entry_exposure_room(
+        limits=entry_sizing_limits(settings),
+        allocation_usd=allocation_equity_usd * allocation_pct,
+        account_equity_usd=allocation_equity_usd,
+        exposure=exposure,
     )
     incoming_notional = max(decimal_or_none(intent.notional_usd) or ZERO, ZERO)
-    if (
-        incoming_notional > source_room + POSITION_EPSILON
-        or incoming_notional > total_room + POSITION_EPSILON
-    ):
+    if incoming_notional > room + POSITION_EPSILON:
         raise LiveCopyEntryLifecycleDeferred("live_allocation_capacity_changed")
 
 

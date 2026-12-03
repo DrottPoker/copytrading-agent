@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.core.config import Settings
-from app.services import copy_decision
+from app.services import copy_decision, trading_core
 from app.services.copy_outcomes import (
     BLOCKED_SKIP_REASONS,
     FOLLOWING_STOPPED_SKIP_REASONS,
@@ -24,7 +24,8 @@ from app.services.paper_trading_service import (
 )
 
 # Reasons paper stores without a constant: account and risk checks, shared
-# markets, the order book, source state, and the entry sizing in trading_core.
+# markets, the order book, source state, and the entry sizing in trading_core;
+# its exposure cap reasons are constants, read below.
 LITERAL_PAPER_SKIP_REASONS = {
     "paper_account_disabled",
     "paper_account_exit_only",
@@ -36,8 +37,6 @@ LITERAL_PAPER_SKIP_REASONS = {
     "unsupported_source_fill_direction",
     "source_account_state_missing",
     "sizing_inputs_unavailable",
-    "source_exposure_cap_reached",
-    "total_exposure_cap_reached",
     "target_position_reached",
     "below_min_order_notional",
 }
@@ -75,8 +74,12 @@ def stored_paper_skip_reasons() -> set[str]:
     }
     # Engine-neutral reasons are stored under the paper name where one exists.
     stored = {PAPER_DECISION_REASONS.get(reason, reason) for reason in decision_reasons}
+    cap_reasons = {
+        value for name, value in vars(trading_core).items() if name.endswith("_CAP_REACHED")
+    }
     return (
         stored
+        | cap_reasons
         | set(RETRIABLE_EXIT_SKIP_REASONS)
         | {PAPER_CLOSE_AGGREGATED_REASON}
         | LITERAL_PAPER_SKIP_REASONS
@@ -107,6 +110,8 @@ def test_each_reason_has_exactly_one_outcome() -> None:
         ("paper_ioc_unfilled", "missed"),
         ("preexisting_source_position", "blocked"),
         ("source_exposure_cap_reached", "blocked"),
+        ("net_exposure_cap_reached", "blocked"),
+        ("coin_exposure_cap_reached", "blocked"),
         ("retained_source_new_position_blocked", "blocked"),
         ("no_matching_paper_position", "nothing_to_copy"),
         ("close_aggregated", "nothing_to_copy"),

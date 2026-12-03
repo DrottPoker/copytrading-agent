@@ -6,6 +6,44 @@ used to live in the README.
 
 ## 2026-12-03
 
+### How far the account leans, and caps on it
+
+The paper account's results move with the market, but the trading page showed
+only gross exposure, so how far the account leaned long or short, and how that
+lined up with BTC, could not be read. Nothing stopped the account from leaning
+further when many sources traded the same direction or the same coin. Paper
+also charged one fee on every market.
+
+- **Net exposure, now and over time.** The risk panel and the headline strip
+  show the net exposure of equity, long minus short. The performance panel's
+  new Exposure view draws it over time, with BTC's price change in a panel
+  below on the same time axis. Paper equity snapshots record the long and
+  short notional at mark and the BTC price (migration `c4e6a8b0d2f3`), so the
+  history starts at this update.
+- **Net and coin caps.** The shared entry sizing has two more caps: the net
+  exposure in the entry's direction may reach 1.5x equity
+  (`trading_copy_max_net_exposure_multiple`), and one coin across all sources
+  0.5x equity (`trading_copy_max_coin_exposure_multiple`). They limit entries
+  only, in paper and live alike, and a blocked entry is skipped with
+  `net_exposure_cap_reached` or `coin_exposure_cap_reached` (live adds the
+  `live_` prefix). The defaults sit above what the paper account holds today,
+  so they bound a further run in one direction rather than change today's
+  copying.
+- **Sizing at mark, like live.** Paper sized entries against its cash and
+  counted exposure at entry notional. It now uses equity at mark, cash plus
+  unrealized PnL, and exposure at the mark price, which is how the exchange
+  values the live account.
+- **Fees per market.** Paper charges each market's own taker fee: the base
+  0.045% on validator perps, and on HIP-3 markets the base rate scaled by the
+  deployer fee scale and growth mode the exchange publishes for each market.
+  Most `xyz` markets are in growth mode and cost 0.009%; `xyz:GOLD` and
+  `xyz:MSTR` cost 0.09%.
+- The copy engine version is `2026-12-03.2`, so these results stay apart from
+  the earlier ones. Live gets the same caps and sizing basis, so the parity
+  registry lists no new difference.
+- A chart that replaces its empty state measures its width when it appears,
+  instead of drawing at a default width.
+
 ### Analytics for one account, with the misses that matter
 
 The analytics page blended every paper account and all history into one skip

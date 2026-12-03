@@ -1679,7 +1679,12 @@ class CopyPolicy(Base):
 
 
 class PaperAccountEquitySnapshot(Base):
-    """Marked-to-market paper equity used for the paper account loss limits."""
+    """Marked-to-market paper equity used for the paper account loss limits.
+
+    Each snapshot also keeps the long and short exposure at mark and the BTC price,
+    so net exposure over time can be read next to the market it leaned into.
+    Snapshots from before these were recorded have them null.
+    """
 
     __tablename__ = "paper_account_equity_snapshots"
     __table_args__ = (
@@ -1690,6 +1695,15 @@ class PaperAccountEquitySnapshot(Base):
             name="fk_paper_account_equity_snapshots_account",
         ),
         CheckConstraint("equity_usd >= 0", name="ck_paper_account_equity_snapshots_equity"),
+        CheckConstraint(
+            "(long_notional_usd is null or long_notional_usd >= 0) "
+            "and (short_notional_usd is null or short_notional_usd >= 0)",
+            name="ck_paper_account_equity_snapshots_exposure",
+        ),
+        CheckConstraint(
+            "btc_price is null or btc_price > 0",
+            name="ck_paper_account_equity_snapshots_btc_price",
+        ),
         Index("ix_paper_account_equity_snapshots_account_recorded", "account_key", "recorded_at"),
     )
 
@@ -1698,6 +1712,9 @@ class PaperAccountEquitySnapshot(Base):
     )
     account_key: Mapped[str] = mapped_column(Text, nullable=False)
     equity_usd: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
+    long_notional_usd: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    short_notional_usd: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    btc_price: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

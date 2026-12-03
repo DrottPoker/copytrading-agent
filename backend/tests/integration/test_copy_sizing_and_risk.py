@@ -404,6 +404,7 @@ async def test_exposure_counts_positions_and_unfilled_entry_orders(
             account=account,
             source_wallet=SOURCE,
             coin="BTC",
+            side="long",
             settings=Settings(),
         )
         excluding_pending = await load_live_copy_exposure(
@@ -411,15 +412,30 @@ async def test_exposure_counts_positions_and_unfilled_entry_orders(
             account=account,
             source_wallet=SOURCE,
             coin="BTC",
+            side="long",
             settings=Settings(),
             exclude_client_order_id="pending-entry",
+        )
+        short_entry = await load_live_copy_exposure(
+            session,
+            account=account,
+            source_wallet=SOURCE,
+            coin="BTC",
+            side="short",
+            settings=Settings(),
         )
 
     assert exposure.source_usd == Decimal("150")
     # Attributed positions (300) exceed the exchange snapshot (250); plus the open order.
     assert exposure.account_usd == Decimal("350")
+    # Everything is long, so a long entry meets the whole lean.
+    assert exposure.side_net_usd == Decimal("350")
+    # BTC: the exchange holds 250 against 100 attributed, plus the open BTC order.
+    assert exposure.coin_usd == Decimal("300")
     assert excluding_pending.source_usd == Decimal("100")
     assert excluding_pending.account_usd == Decimal("300")
+    # A short entry leans against the long book and the long order.
+    assert short_entry.side_net_usd == Decimal("-300")
 
 
 PAPER_ACCOUNT_KEY = "paper_sizing"

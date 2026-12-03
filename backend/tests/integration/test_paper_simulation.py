@@ -29,7 +29,8 @@ from app.services.copy_signal_service import (
     SourceCurrentPosition,
     SourceFillPart,
 )
-from app.services.copy_types import CopySourceAllocation
+from app.services.copy_types import CopyBatchResult, CopySourceAllocation
+from app.services.market_fees import MarketFeeTerms
 from app.services.paper_execution_simulator import parse_order_book
 from app.services.paper_risk_service import (
     apply_paper_funding,
@@ -1053,3 +1054,164 @@ async def test_close_all_does_not_hold_the_account_while_waiting_for_the_next_so
     assert result.closed.processed_fills == 2  # type: ignore[attr-defined]
     assert result.failures == ()  # type: ignore[attr-defined]
     assert remaining == 0
+
+
+def second_source_eth(*, side: str, size: str) -> PaperPosition:
+    """Another source's cross position in ETH, opened at 100."""
+
+    return position(
+        source_wallet=SECOND_SOURCE,
+        coin="ETH",
+        side=side,
+        size=Decimal(size),
+        notional_usd=Decimal(size) * Decimal("100"),
+        margin_mode="cross",
+    )
+
+
+async def enter_btc_beside(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    held: PaperPosition,
+    *,
+    eth_mark: str,
+) -> tuple[CopyBatchResult, Decimal | None]:
+    """Copy a 100 BTC source entry next to ``held``; returns the result and the copied size."""
+
+    async with sessionmaker() as session:
+        await seed(session, held)
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+        result = await apply_open_part(
+            session,
+            account=paper_account,
+            allocation=allocation(),
+            fill=source_fill("beside"),
+            part=open_part(),
+            source_perp_equity=Decimal("10000"),
+            source_leverages={"BTC": Decimal("10")},
+            market_prices=PRICES,
+            settings=settings(),
+            first_observed_at=datetime.now(UTC),
+            source_account_state=source_state(holds=True),
+            mark_prices={"BTC": Decimal("100"), "ETH": Decimal(eth_mark)},
+        )
+        await session.commit()
+        copied = await session.scalar(
+            select(PaperPosition.size).where(PaperPosition.source_wallet == SOURCE)
+        )
+    return result, copied
+
+
+@pytest.mark.asyncio
+async def test_paper_sizes_an_entry_against_equity_at_mark_like_live(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    # 10 ETH bought at 100 trade at 150: the account is worth 1,500 at mark, not its
+    # 1,000 cash, so the 20% allocation is 300 and copies 3% of the 100 BTC source position.
+    result, copied = await enter_btc_beside(
+        integration_sessionmaker,
+        second_source_eth(side="long", size="10"),
+        eth_mark="150",
+    )
+
+    assert result.processed_fills == 1
+    assert copied == Decimal("3")
+
+
+@pytest.mark.asyncio
+async def test_the_net_cap_holds_back_entries_the_way_the_account_leans(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    # 15 ETH long at mark is 1.5x the 1,000 equity: no room for another long.
+    blocked, _ = await enter_btc_beside(
+        integration_sessionmaker,
+        second_source_eth(side="long", size="15"),
+        eth_mark="100",
+    )
+
+    assert blocked.skip_reasons == {"net_exposure_cap_reached": 1}
+
+
+@pytest.mark.asyncio
+async def test_the_net_cap_lets_an_entry_against_the_lean_through(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    result, copied = await enter_btc_beside(
+        integration_sessionmaker,
+        second_source_eth(side="short", size="15"),
+        eth_mark="100",
+    )
+
+    assert result.processed_fills == 1
+    assert copied == Decimal("2")
+
+
+@pytest.mark.asyncio
+async def test_a_hip3_entry_pays_its_market_fee(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    coin = "xyz:TSLA"
+    state = replace(
+        source_state(holds=True),
+        dex="xyz",
+        leverage_by_coin={coin: Decimal("10")},
+        positions_by_coin={
+            coin: SourceCurrentPosition(coin=coin, side="long", size=Decimal("100")),
+        },
+        margin_mode_by_coin={coin: "isolated"},  # type: ignore[dict-item]
+    )
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+        result = await apply_open_part(
+            session,
+            account=paper_account,
+            allocation=allocation(),
+            fill={**source_fill("hip3"), "coin": coin},
+            part=open_part(),
+            source_perp_equity=Decimal("10000"),
+            source_leverages={coin: Decimal("10")},
+            market_prices=ExecutionMarketPrices(
+                prices={coin: Decimal("100")},
+                sources={coin: "test"},
+            ),
+            settings=settings(paper_copy_fee_rate=Decimal("0.00045")),
+            first_observed_at=datetime.now(UTC),
+            source_account_state=state,
+            fee_terms={coin: MarketFeeTerms(deployer_fee_scale=Decimal("1"), growth_mode=True)},
+        )
+        await session.commit()
+        copied = await session.scalar(select(PaperCopyFill).where(PaperCopyFill.coin == coin))
+
+    # A growth mode market with scale 1 charges 0.2x the base rate: 200 * 0.045% * 0.2.
+    assert result.processed_fills == 1
+    assert copied is not None
+    assert copied.notional_usd == Decimal("200")
+    assert copied.fee_usd == Decimal("0.018")
+
+
+@pytest.mark.asyncio
+async def test_equity_snapshots_keep_exposure_at_mark_and_the_btc_price(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            position(margin_mode="cross"),
+            second_source_eth(side="short", size="3"),
+        )
+        await record_paper_equity_snapshots(
+            session,
+            mark_prices={"BTC": Decimal("110"), "ETH": Decimal("90")},
+            now=NOW,
+        )
+        await session.commit()
+        snapshot = await session.scalar(select(PaperAccountEquitySnapshot))
+
+    assert snapshot is not None
+    # 1 BTC long at 110 gains 10 and 3 ETH short at 90 gain 30 on 1,000 cash.
+    assert snapshot.equity_usd == Decimal("1040")
+    assert snapshot.long_notional_usd == Decimal("110")
+    assert snapshot.short_notional_usd == Decimal("270")
+    assert snapshot.btc_price == Decimal("110")

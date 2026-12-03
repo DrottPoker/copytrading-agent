@@ -142,8 +142,11 @@ class PaperTradingPolicyRead(CamelModel):
     max_total_allocation_pct: Decimal
     max_source_exposure_multiple: Decimal
     max_total_exposure_multiple: Decimal
+    max_net_exposure_multiple: Decimal
+    max_coin_exposure_multiple: Decimal
     min_order_notional_usd: Decimal
     min_order_round_up_ratio: Decimal
+    # Base taker rate; a HIP-3 market scales it by its deployer fee scale and growth mode.
     fee_rate: Decimal
     slippage_bps: Decimal
     latency_ms: int
@@ -245,6 +248,11 @@ class PaperTradingSummaryResponse(CamelModel):
 class PaperEquityPointRead(CamelModel):
     recorded_at: datetime
     equity_usd: Decimal
+    # Exposure at mark and the BTC price when the snapshot was taken; None on
+    # snapshots from before they were recorded.
+    long_notional_usd: Decimal | None = None
+    short_notional_usd: Decimal | None = None
+    btc_price: Decimal | None = None
 
 
 class PaperTradeStatsRead(CamelModel):

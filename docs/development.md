@@ -144,7 +144,8 @@ over time and must predict live:
   `backend/app/services/copy_decision.py` and call it from both engines.
 - Bump `COPY_ENGINE_VERSION` in `backend/app/services/copy_policy.py` to the
   date of the change whenever code changes what paper or live copies, or how
-  paper simulates it. Paper fills carry the version in their policy
+  paper simulates it. A second change on the same day appends `.2`, a third
+  `.3`, so versions still sort by time. Paper fills carry the version in their policy
   fingerprint, so results before and after the change stay apart. A changed
   setting needs no bump: settings named `trading_copy_*` or `paper_copy_*`, and
   those in `EXTRA_POLICY_SETTINGS`, are part of the fingerprint already.

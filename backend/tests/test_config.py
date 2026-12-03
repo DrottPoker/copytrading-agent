@@ -177,6 +177,8 @@ def test_shared_trading_config_is_loaded_from_dedicated_file(
     assert Decimal(str(config["trading_copy_max_total_allocation_pct"])) == Decimal("2.0")
     assert Decimal(str(config["trading_copy_max_source_exposure_multiple"])) == Decimal("3")
     assert Decimal(str(config["trading_copy_max_total_exposure_multiple"])) == Decimal("3")
+    assert Decimal(str(config["trading_copy_max_net_exposure_multiple"])) == Decimal("1.5")
+    assert Decimal(str(config["trading_copy_max_coin_exposure_multiple"])) == Decimal("0.5")
     assert Decimal(str(config["trading_copy_min_order_notional_usd"])) == Decimal("10")
     assert Decimal(str(config["trading_copy_min_order_round_up_ratio"])) == Decimal("0.5")
     assert config["trading_copy_max_entry_age_seconds"] == 20

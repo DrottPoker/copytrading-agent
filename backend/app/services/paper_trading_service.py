@@ -106,6 +106,12 @@ from app.services.live_copy_state_service import (
     live_copy_unresolved_order_predicate,
 )
 from app.services.live_trading_constants import LIVE_EXCHANGE_SOURCE, LIVE_MANUAL_TEST_SOURCE
+from app.services.market_fees import (
+    MARKET_FEE_SCHEDULE,
+    MarketFeeSchedule,
+    MarketFeeTerms,
+    paper_fee_usd,
+)
 from app.services.market_price_cache import MarketPriceCache
 from app.services.paper_execution_simulator import (
     IocFill,
@@ -126,6 +132,8 @@ from app.services.paper_risk_service import (
     apply_account_realized_result,
     clear_paper_account_exit_only,
     paper_account_loss_state,
+    paper_entry_equity,
+    paper_entry_exposure,
     paper_entry_risk_reason,
     restart_breached_paper_loss_limits,
     trip_paper_account_exit_only,
@@ -528,6 +536,7 @@ async def close_paper_position_manually(
         mark_price = market_prices.get(position_snapshot.coin)
     if mark_price is None or mark_price <= ZERO:
         raise PaperPositionCloseUnavailableError("Execution price is unavailable.")
+    fee_terms = await MARKET_FEE_SCHEDULE.terms_for(client, [position_snapshot.coin])
 
     await lock_paper_source_mutation(
         session,
@@ -583,7 +592,12 @@ async def close_paper_position_manually(
         exit_price=execution_price,
         size=close_size,
     )
-    fee = notional_usd * resolved_settings.paper_copy_fee_rate
+    fee = paper_fee_usd(
+        notional_usd,
+        coin=position.coin,
+        fee_terms=fee_terms,
+        settings=resolved_settings,
+    )
     allocation_usd = max(account.equity_usd, ZERO) * allocation.allocation_pct
     filled_at = datetime.now(UTC)
     fill = manual_close_fill_payload(
@@ -1538,6 +1552,7 @@ async def process_paper_copy_fills(
     allocation_cache: CopyAllocationCache | None = None,
     source_state_cache: SourceStateCache | None = None,
     first_observed_at_by_fill_id: Mapping[str, datetime] | None = None,
+    fee_schedule: MarketFeeSchedule | None = None,
 ) -> CopyBatchResult:
     resolved_settings = settings or get_settings()
     if (
@@ -1576,6 +1591,7 @@ async def process_paper_copy_fills(
                 allocation_cache=allocation_cache,
                 source_state_cache=source_state_cache,
                 first_observed_at_by_fill_id=first_observed_at_by_fill_id,
+                fee_schedule=fee_schedule,
             )
 
     source_account_states_task = asyncio.create_task(
@@ -1598,29 +1614,23 @@ async def process_paper_copy_fills(
         source_account_states_task,
         market_prices_task,
     )
+    fill_coins = {str(fill.get("coin") or "") for fill in fills}
     order_books = await load_paper_order_books(
         client,
-        coins={str(fill.get("coin") or "") for fill in fills},
+        coins=fill_coins,
         settings=resolved_settings,
     )
+    fee_terms = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, fill_coins)
 
     # Network reads finish before the locks below, so they never hold account rows.
+    # Entries size against equity and exposure at mark, so every open market needs a price.
     risk_mark_prices = dict(market_prices.prices)
-    if resolved_settings.paper_copy_loss_limits_enabled:
-        open_coins = set(
-            (
-                await session.scalars(
-                    select(PaperPosition.coin)
-                    .where(PaperPosition.source_wallet == normalized_source_wallet)
-                    .distinct()
-                )
-            ).all()
+    open_coins = set((await session.scalars(select(PaperPosition.coin).distinct())).all())
+    missing_coins = open_coins - set(risk_mark_prices)
+    if missing_coins:
+        risk_mark_prices.update(
+            await load_mark_prices(client=client, coins=missing_coins, price_cache=price_cache)
         )
-        missing_coins = open_coins - set(risk_mark_prices)
-        if missing_coins:
-            risk_mark_prices.update(
-                await load_mark_prices(client=client, coins=missing_coins, price_cache=price_cache)
-            )
 
     first_observed_at = await load_paper_first_observations(
         session,
@@ -1711,6 +1721,7 @@ async def process_paper_copy_fills(
                     first_observed_at=first_observed_at.get(str(fill.get("externalFillId") or "")),
                     order_book=order_books.get(str(fill.get("coin") or "")),
                     mark_prices=risk_mark_prices,
+                    fee_terms=fee_terms,
                 )
                 processed += fill_result.processed_fills
                 skipped += fill_result.skipped_fills
@@ -1978,6 +1989,7 @@ async def reconcile_open_paper_positions_for_source(
         source_wallet=source_wallet,
         positions=positions,
     )
+    fee_terms = await MARKET_FEE_SCHEDULE.terms_for(client, {p.coin for p in positions})
 
     await lock_paper_source_mutation(session, source_wallet=source_wallet)
     accounts = {
@@ -2037,6 +2049,7 @@ async def reconcile_open_paper_positions_for_source(
             mark_price=mark_price,
             source_perp_equity=source_state.perp_equity,
             settings=settings,
+            fee_terms=fee_terms,
         )
         result = combine_batch_results(result, close_result)
         if close_result.accounts_updated > 0:
@@ -2123,6 +2136,7 @@ async def reconcile_closed_source_position(
     mark_price: Decimal,
     source_perp_equity: Decimal,
     settings: Settings,
+    fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
     leverage = safe_leverage(position.leverage)
     execution_price = apply_adverse_slippage(
@@ -2153,7 +2167,12 @@ async def reconcile_closed_source_position(
         exit_price=execution_price,
         size=close_size,
     )
-    fee = notional_usd * settings.paper_copy_fee_rate
+    fee = paper_fee_usd(
+        notional_usd,
+        coin=position.coin,
+        fee_terms=fee_terms or {},
+        settings=settings,
+    )
     allocation_usd = max(account.equity_usd, ZERO) * allocation.allocation_pct
     filled_at = datetime.now(UTC)
     fill = reconciled_close_fill_payload(
@@ -3242,6 +3261,7 @@ async def apply_paper_fill_part(
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
     mark_prices: dict[str, Decimal] | None = None,
+    fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
     source_fill_id = str(fill.get("externalFillId") or "")
     if not source_fill_id:
@@ -3274,6 +3294,7 @@ async def apply_paper_fill_part(
             source_account_state=source_account_state,
             order_book=order_book,
             mark_prices=mark_prices,
+            fee_terms=fee_terms,
         )
     return await apply_close_part(
         session,
@@ -3287,6 +3308,7 @@ async def apply_paper_fill_part(
         market_prices=market_prices,
         settings=settings,
         order_book=order_book,
+        fee_terms=fee_terms,
     )
 
 
@@ -3305,6 +3327,7 @@ async def apply_open_part(
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
     mark_prices: dict[str, Decimal] | None = None,
+    fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
     source_leverage = leverage_for_fill(fill=fill, source_leverages=source_leverages)
 
@@ -3378,12 +3401,23 @@ async def apply_open_part(
         position=position,
         other_source_positions=other_source_positions,
     )
+    resolved_mark_prices = mark_prices if mark_prices is not None else market_prices.prices
+    account_positions = list(
+        (
+            await session.scalars(
+                select(PaperPosition).where(PaperPosition.account_key == account.key)
+            )
+        ).all()
+    )
+    # Live sizes against the exchange's account value and position values, both at mark.
+    equity_usd = paper_entry_equity(account, account_positions, resolved_mark_prices)
     risk_reason = await paper_entry_risk_reason(
         session,
         account=account,
         source_wallet=allocation.source_wallet,
-        mark_prices=mark_prices if mark_prices is not None else market_prices.prices,
+        mark_prices=resolved_mark_prices,
         settings=settings,
+        equity_usd=equity_usd,
     )
     if risk_reason is not None:
         return await skip(risk_reason)
@@ -3394,16 +3428,17 @@ async def apply_open_part(
         position=copy_position,
         allocation_active=allocation.active,
         allocation_pct=allocation.allocation_pct,
-        account_equity_usd=account.equity_usd,
+        account_equity_usd=equity_usd,
         source_equity_usd=source_perp_equity,
         source_leverage=leverage,
         market_prices=market_prices,
-        source_exposure_usd=await open_notional_for_source(
-            session,
-            account_key=account.key,
+        exposure=paper_entry_exposure(
+            account_positions,
             source_wallet=allocation.source_wallet,
+            coin=coin,
+            side=part.side,
+            mark_prices=resolved_mark_prices,
         ),
-        account_exposure_usd=await open_notional_for_account(session, account_key=account.key),
         settings=settings,
         min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
     )
@@ -3436,7 +3471,7 @@ async def apply_open_part(
         if decision.sizing.rounded_up
         else None
     )
-    fee = notional_usd * settings.paper_copy_fee_rate
+    fee = paper_fee_usd(notional_usd, coin=coin, fee_terms=fee_terms or {}, settings=settings)
     filled_at = fill_datetime(fill)
     action = decision.action
     trade_intent = build_copy_trade_intent(
@@ -3540,6 +3575,7 @@ async def apply_close_part(
     settings: Settings,
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
+    fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
     coin = str(fill.get("coin") or "")
     position = await load_paper_position(
@@ -3640,7 +3676,7 @@ async def apply_close_part(
         exit_price=price,
         size=close_size,
     )
-    fee = notional_usd * settings.paper_copy_fee_rate
+    fee = paper_fee_usd(notional_usd, coin=coin, fee_terms=fee_terms or {}, settings=settings)
     allocation_usd = max(account.equity_usd, ZERO) * allocation.allocation_pct
     filled_at = fill_datetime(fill)
     opened_at = position.opened_at
@@ -4146,30 +4182,6 @@ def can_retry_existing_paper_fill(fill: PaperCopyFill, part: SourceFillPart) -> 
     )
 
 
-async def open_notional_for_source(
-    session: AsyncSession,
-    *,
-    account_key: str,
-    source_wallet: str,
-) -> Decimal:
-    value = await session.scalar(
-        select(func.coalesce(func.sum(PaperPosition.notional_usd), ZERO)).where(
-            PaperPosition.account_key == account_key,
-            PaperPosition.source_wallet == source_wallet,
-        )
-    )
-    return decimal_or_zero(value)
-
-
-async def open_notional_for_account(session: AsyncSession, *, account_key: str) -> Decimal:
-    value = await session.scalar(
-        select(func.coalesce(func.sum(PaperPosition.notional_usd), ZERO)).where(
-            PaperPosition.account_key == account_key,
-        )
-    )
-    return decimal_or_zero(value)
-
-
 def effective_leverage(
     *,
     notional_usd: Decimal,
@@ -4191,6 +4203,8 @@ def paper_trading_policy(settings: Settings) -> PaperTradingPolicyRead:
         max_total_allocation_pct=settings.trading_copy_max_total_allocation_pct,
         max_source_exposure_multiple=settings.trading_copy_max_source_exposure_multiple,
         max_total_exposure_multiple=settings.trading_copy_max_total_exposure_multiple,
+        max_net_exposure_multiple=settings.trading_copy_max_net_exposure_multiple,
+        max_coin_exposure_multiple=settings.trading_copy_max_coin_exposure_multiple,
         min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
         min_order_round_up_ratio=settings.trading_copy_min_order_round_up_ratio,
         fee_rate=settings.paper_copy_fee_rate,
@@ -4255,6 +4269,8 @@ def paper_fill_payload(
             "minOrderRoundUpRatio": str(settings.trading_copy_min_order_round_up_ratio),
             "maxSourceExposureMultiple": str(settings.trading_copy_max_source_exposure_multiple),
             "maxTotalExposureMultiple": str(settings.trading_copy_max_total_exposure_multiple),
+            "maxNetExposureMultiple": str(settings.trading_copy_max_net_exposure_multiple),
+            "maxCoinExposureMultiple": str(settings.trading_copy_max_coin_exposure_multiple),
             "slippageBps": str(settings.paper_copy_slippage_bps),
             "latencyMs": settings.paper_copy_latency_ms,
             "maxPriceDriftBps": str(settings.trading_copy_max_price_drift_bps),

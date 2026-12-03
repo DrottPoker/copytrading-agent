@@ -132,17 +132,37 @@ whose state cannot be read never closes anything.
 
 ## Exposure Caps
 
-Caps apply to notional size, not margin:
+Caps apply to notional size, not margin, and limit entries only; exits are
+never capped. The cap with the least room left decides an entry:
 
 | Cap | Default | Setting |
 | --- | --- | --- |
 | One source | 3x its allocation | `trading_copy_max_source_exposure_multiple` |
 | Whole account | 3x account equity | `trading_copy_max_total_exposure_multiple` |
+| Net exposure in the entry's direction | 1.5x account equity | `trading_copy_max_net_exposure_multiple` |
+| One coin, all sources together | 0.5x account equity | `trading_copy_max_coin_exposure_multiple` |
 
-An opening that only partly fits is trimmed to the remaining room if that room
-still holds a minimum order. Rounding never pushes an order past a cap. Live
-re-checks both caps under the account lock just before sending, counting
-attributed positions, exchange positions, and open orders.
+The net cap counts long minus short for a long entry and short minus long for
+a short one. It stops the account from leaning too far one way when many
+sources trade the same direction, which is how a broad market move turns into
+a large loss. An entry against the lean lowers the net exposure, so the net
+cap gives it more room. The coin cap stops several sources from stacking one
+coin, since one coin is one price risk however many sources hold it.
+
+Equity and exposure are valued at mark, as the exchange values a live account:
+equity includes unrealized PnL, and a position counts its size times the mark
+price. An opening that only partly fits is trimmed to the remaining room if
+that room still holds a minimum order. Rounding never pushes an order past a
+cap. Live re-checks every cap under the account lock just before sending,
+counting attributed positions, exchange positions, and unfilled entry orders.
+A live account in the `standard_per_dex` capital mode sizes against the equity
+of the market's perp dex and counts only the positions on that dex, so there
+its caps apply per dex. The default `unified` mode, which paper simulates,
+applies them across the whole account.
+
+The trading page shows the net exposure of equity now, in the risk panel and
+the headline strip, and over time in the Exposure view of the performance
+panel, beside BTC's price change over the same period.
 
 ## Entry Filters
 

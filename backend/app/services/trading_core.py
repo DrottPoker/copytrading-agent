@@ -179,12 +179,76 @@ def margin_from_notional(notional_usd: Decimal, leverage: Decimal | None) -> Dec
     return notional_usd / resolved_leverage
 
 
+def side_sign(side: str) -> Decimal:
+    """+1 for a long and -1 for a short, so net exposure is long minus short."""
+
+    return Decimal("1") if side == "long" else Decimal("-1")
+
+
 @dataclass(frozen=True)
 class EntrySizingLimits:
     min_order_notional_usd: Decimal
     min_order_round_up_ratio: Decimal
     max_source_exposure_multiple: Decimal
     max_total_exposure_multiple: Decimal
+    max_net_exposure_multiple: Decimal
+    max_coin_exposure_multiple: Decimal
+
+
+@dataclass(frozen=True)
+class EntryExposure:
+    """Current exposure an entry counts against the caps, as notional in USD.
+
+    Each engine values positions at the current mark and adds its unfilled entry
+    orders. ``side_net_usd`` is the account's net exposure in the entry's
+    direction: long minus short for a long entry, short minus long for a short
+    one, so an entry against the account's lean is never held back by it.
+    """
+
+    source_usd: Decimal
+    account_usd: Decimal
+    side_net_usd: Decimal
+    coin_usd: Decimal
+
+
+SOURCE_EXPOSURE_CAP_REACHED = "source_exposure_cap_reached"
+TOTAL_EXPOSURE_CAP_REACHED = "total_exposure_cap_reached"
+NET_EXPOSURE_CAP_REACHED = "net_exposure_cap_reached"
+COIN_EXPOSURE_CAP_REACHED = "coin_exposure_cap_reached"
+
+
+def entry_exposure_room(
+    *,
+    limits: EntrySizingLimits,
+    allocation_usd: Decimal,
+    account_equity_usd: Decimal,
+    exposure: EntryExposure,
+) -> tuple[Decimal, str]:
+    """Notional an entry may still add under every exposure cap, and the cap that binds.
+
+    On a tie the cap listed first is named, so a reason never depends on order of
+    evaluation.
+    """
+
+    rooms = (
+        (
+            limits.max_source_exposure_multiple * allocation_usd - exposure.source_usd,
+            SOURCE_EXPOSURE_CAP_REACHED,
+        ),
+        (
+            limits.max_total_exposure_multiple * account_equity_usd - exposure.account_usd,
+            TOTAL_EXPOSURE_CAP_REACHED,
+        ),
+        (
+            limits.max_net_exposure_multiple * account_equity_usd - exposure.side_net_usd,
+            NET_EXPOSURE_CAP_REACHED,
+        ),
+        (
+            limits.max_coin_exposure_multiple * account_equity_usd - exposure.coin_usd,
+            COIN_EXPOSURE_CAP_REACHED,
+        ),
+    )
+    return min(rooms, key=lambda item: item[0])
 
 
 @dataclass(frozen=True)
@@ -212,6 +276,8 @@ def entry_sizing_limits(
         min_order_round_up_ratio=settings.trading_copy_min_order_round_up_ratio,
         max_source_exposure_multiple=settings.trading_copy_max_source_exposure_multiple,
         max_total_exposure_multiple=settings.trading_copy_max_total_exposure_multiple,
+        max_net_exposure_multiple=settings.trading_copy_max_net_exposure_multiple,
+        max_coin_exposure_multiple=settings.trading_copy_max_coin_exposure_multiple,
     )
 
 
@@ -233,8 +299,7 @@ def plan_entry_sizing(
     source_position_after: Decimal,
     current_position_size: Decimal,
     price: Decimal,
-    source_exposure_usd: Decimal,
-    account_exposure_usd: Decimal,
+    exposure: EntryExposure,
     limits: EntrySizingLimits,
 ) -> EntrySizingDecision:
     """Size one copied entry against the proportional target position.
@@ -243,7 +308,8 @@ def plan_entry_sizing(
     position tracks allocation / source equity times the source position, rounded
     to the exchange minimum: an opening order is always at least the minimum,
     later adds round to the nearest minimum step, and an add never chases more
-    than its own fill plus one minimum order. Exposure caps are never exceeded.
+    than its own fill plus one minimum order. Exposure caps, per source, in total,
+    net in the entry's direction and per coin, are never exceeded.
     """
 
     if allocation_usd <= ZERO or source_equity_usd <= ZERO or price <= ZERO:
@@ -254,11 +320,11 @@ def plan_entry_sizing(
     target = copy_ratio * max(source_position_after, ZERO) * price
     current = max(current_position_size, ZERO) * price
     min_order = limits.min_order_notional_usd
-    source_room = limits.max_source_exposure_multiple * allocation_usd - source_exposure_usd
-    total_room = limits.max_total_exposure_multiple * account_equity_usd - account_exposure_usd
-    room = min(source_room, total_room)
-    cap_reason = (
-        "source_exposure_cap_reached" if source_room <= total_room else "total_exposure_cap_reached"
+    room, cap_reason = entry_exposure_room(
+        limits=limits,
+        allocation_usd=allocation_usd,
+        account_equity_usd=account_equity_usd,
+        exposure=exposure,
     )
 
     def decision(

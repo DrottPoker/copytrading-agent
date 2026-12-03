@@ -74,6 +74,8 @@ BLOCKED_SKIP_REASONS = FOLLOWING_STOPPED_SKIP_REASONS | frozenset(
         "paper_shared_market_requires_cross",
         "source_exposure_cap_reached",
         "total_exposure_cap_reached",
+        "net_exposure_cap_reached",
+        "coin_exposure_cap_reached",
         "below_min_order_notional",
         "close_below_min_order_notional",
     }

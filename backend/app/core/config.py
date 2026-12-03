@@ -338,6 +338,8 @@ TRADING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("copy", "max_total_allocation_pct"): "trading_copy_max_total_allocation_pct",
     ("copy", "max_source_exposure_multiple"): "trading_copy_max_source_exposure_multiple",
     ("copy", "max_total_exposure_multiple"): "trading_copy_max_total_exposure_multiple",
+    ("copy", "max_net_exposure_multiple"): "trading_copy_max_net_exposure_multiple",
+    ("copy", "max_coin_exposure_multiple"): "trading_copy_max_coin_exposure_multiple",
     ("copy", "min_order_notional_usd"): "trading_copy_min_order_notional_usd",
     ("copy", "min_order_round_up_ratio"): "trading_copy_min_order_round_up_ratio",
     ("copy", "max_entry_age_seconds"): "trading_copy_max_entry_age_seconds",
@@ -468,6 +470,10 @@ class Settings(BaseSettings):
     trading_copy_max_total_allocation_pct: Decimal = Field(default=Decimal("2.00"), gt=0)
     trading_copy_max_source_exposure_multiple: Decimal = Field(default=Decimal("3"), gt=0, le=100)
     trading_copy_max_total_exposure_multiple: Decimal = Field(default=Decimal("3"), gt=0, le=100)
+    # Entries stop where the account's net exposure in their direction, long minus
+    # short, or its exposure in one coin would pass these multiples of equity.
+    trading_copy_max_net_exposure_multiple: Decimal = Field(default=Decimal("1.5"), gt=0, le=100)
+    trading_copy_max_coin_exposure_multiple: Decimal = Field(default=Decimal("0.5"), gt=0, le=100)
     trading_copy_min_order_notional_usd: Decimal = Field(default=Decimal("10"), ge=0)
     trading_copy_min_order_round_up_ratio: Decimal = Field(default=Decimal("0.5"), ge=0, le=1)
     trading_copy_max_entry_age_seconds: int = Field(default=20, ge=0, le=3600)
@@ -487,6 +493,7 @@ class Settings(BaseSettings):
         default_factory=list,
         max_length=50,
     )
+    # Base taker rate; HIP-3 markets scale it by their deployer fee scale and growth mode.
     paper_copy_fee_rate: Decimal = Field(default=Decimal("0.00045"), ge=0, le=1)
     paper_copy_slippage_bps: Decimal = Field(default=Decimal("5"), ge=0, le=10000)
     paper_copy_latency_ms: int = Field(default=250, ge=0, le=60000)

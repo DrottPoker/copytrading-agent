@@ -2,7 +2,31 @@ import { describe, expect, it } from "vitest";
 
 import { paperPerformance } from "@/test/tradingFixtures";
 
-import { buildEquitySeries, calculatePaperPerformance, summarizeTrades, tradeSummaryFromStats } from "./performance";
+import {
+  buildEquitySeries,
+  buildExposureSeries,
+  calculatePaperPerformance,
+  formatNetExposure,
+  marketNetExposure,
+  netExposureView,
+  summarizeTrades,
+  tradeSummaryFromStats,
+} from "./performance";
+import type { MarketRow } from "./types";
+
+function marketRow(coin: string, longNotionalUsd: number, shortNotionalUsd: number): MarketRow {
+  return {
+    coin,
+    longCount: longNotionalUsd > 0 ? 1 : 0,
+    longNotionalUsd,
+    marginUsd: 0,
+    notionalUsd: longNotionalUsd + shortNotionalUsd,
+    positionCount: (longNotionalUsd > 0 ? 1 : 0) + (shortNotionalUsd > 0 ? 1 : 0),
+    shortCount: shortNotionalUsd > 0 ? 1 : 0,
+    shortNotionalUsd,
+    unrealizedPnlUsd: 0,
+  };
+}
 
 describe("trade summary", () => {
   it("matches the server statistics for the same trades", () => {
@@ -42,6 +66,60 @@ describe("equity series", () => {
     expect(newer).toHaveLength(5);
     expect(newer[4]).toMatchObject({ drawdownUsd: 40, isLive: true, pnlUsd: 40 });
     expect(older).toHaveLength(4);
+  });
+
+  it("carries the recorded exposure and leaves the live mark without it", () => {
+    const series = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
+
+    expect(series[0]).toMatchObject({ btcPrice: null, longUsd: null, netExposurePct: null, shortUsd: null });
+    expect(series[1]).toMatchObject({ btcPrice: 100000, longUsd: 800, shortUsd: 100 });
+    expect(series[1].netExposurePct).toBeCloseTo(700 / 1050, 10);
+    expect(series[3].netExposurePct).toBeCloseTo(0.25, 10);
+    expect(series[4]).toMatchObject({ btcPrice: null, isLive: true, longUsd: null, netExposurePct: null });
+  });
+});
+
+describe("exposure series", () => {
+  it("keeps the samples that recorded exposure, with BTC's change since the first of them", () => {
+    const series = buildExposureSeries(
+      buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 }),
+    );
+
+    expect(series.map((point) => point.at)).toEqual([
+      "2026-01-01T00:05:00Z",
+      "2026-01-01T00:10:00Z",
+      "2026-01-01T00:15:00Z",
+    ]);
+    expect(series.map((point) => point.netUsd)).toEqual([700, 800, 270]);
+    expect(series.map((point) => point.btcChangePct)).toEqual([0, expect.closeTo(-0.02, 10), expect.closeTo(0.03, 10)]);
+  });
+
+  it("measures BTC's change from the first sample in the range that has a price", () => {
+    const performance = paperPerformance();
+    performance.equityPoints[1] = { ...performance.equityPoints[1], btcPrice: null };
+
+    const series = buildExposureSeries(buildEquitySeries(performance, null));
+
+    expect(series[0]).toMatchObject({ btcChangePct: null, btcPrice: null });
+    expect(series[1].btcChangePct).toBe(0);
+    expect(series[2].btcChangePct).toBeCloseTo(103000 / 98000 - 1, 10);
+  });
+});
+
+describe("net exposure", () => {
+  it("reads the lean from long minus short against equity", () => {
+    expect(formatNetExposure(netExposureView(800, 100, 1000))).toBe("Long 70.0%");
+    expect(formatNetExposure(netExposureView(100, 350, 1000))).toBe("Short 25.0%");
+    expect(formatNetExposure(netExposureView(200, 200, 1000))).toBe("Flat");
+    expect(formatNetExposure(netExposureView(0, 0, 1000))).toBe("Flat");
+    expect(formatNetExposure(netExposureView(800, 100, 0))).toBe("Long $700.00");
+  });
+
+  it("sums the long and short notional of every market", () => {
+    const view = marketNetExposure([marketRow("BTC", 500, 0), marketRow("ETH", 0, 200), marketRow("SOL", 50, 50)], 1000);
+
+    expect(view).toMatchObject({ lean: "long", longUsd: 550, shortUsd: 250, usd: 300 });
+    expect(view.pct).toBeCloseTo(0.3, 10);
   });
 });
 

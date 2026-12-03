@@ -126,8 +126,13 @@ export type PaperTradingPolicy = {
   maxTotalAllocationPct: string;
   maxSourceExposureMultiple: string;
   maxTotalExposureMultiple: string;
+  /** Entries stop where net exposure in their direction would pass this multiple of equity. */
+  maxNetExposureMultiple: string;
+  /** Entries stop where one coin would pass this multiple of equity. */
+  maxCoinExposureMultiple: string;
   minOrderNotionalUsd: string;
   minOrderRoundUpRatio: string;
+  /** Base taker rate; a HIP-3 market scales it by its deployer fee scale and growth mode. */
   feeRate: string;
   slippageBps: string;
   latencyMs: number;
@@ -225,6 +230,10 @@ export type PaperTradingSummaryResponse = {
 export type PaperEquityPoint = {
   recordedAt: string;
   equityUsd: string;
+  /** Exposure at mark and the BTC price at the snapshot; null on snapshots from before they were kept. */
+  longNotionalUsd: string | null;
+  shortNotionalUsd: string | null;
+  btcPrice: string | null;
 };
 
 /** Sums and streaks of round trip net PnL; ratios are derived in the dashboard. */

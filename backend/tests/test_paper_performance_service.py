@@ -115,7 +115,7 @@ def test_downsample_keeps_ends_and_the_extremes_of_each_bucket() -> None:
     points[500] = (points[500][0], Decimal("700"))
     points[700] = (points[700][0], Decimal("1400"))
 
-    sampled = downsample_equity(points, max_points=100)
+    sampled = downsample_equity(points, equity=lambda point: point[1], max_points=100)
 
     assert len(sampled) <= 100
     assert sampled[0] == points[0]
@@ -130,4 +130,4 @@ def test_downsample_keeps_ends_and_the_extremes_of_each_bucket() -> None:
 def test_downsample_returns_short_curves_unchanged() -> None:
     points = [(START, Decimal("1000")), (START + timedelta(minutes=5), Decimal("1001"))]
 
-    assert downsample_equity(points, max_points=100) == points
+    assert downsample_equity(points, equity=lambda point: point[1], max_points=100) == points
