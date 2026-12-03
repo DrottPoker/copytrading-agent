@@ -14,6 +14,7 @@ import {
   formatSignedUsd,
   formatUsd,
 } from "@/lib/format";
+import { describeExperiment } from "@/lib/trading/experiments";
 import { formatCapitalMode } from "@/lib/trading/labels";
 import {
   formatNetExposure,
@@ -260,6 +261,14 @@ export function AccountDetailsPanel({
     option.accountType === "paper"
       ? [
           { label: "Internal key", value: <span className="font-mono text-xs">{option.paper.key}</span> },
+          {
+            hint: "An experiment changes copy rules on purpose, fixed when the account was created",
+            label: "Copy rules",
+            tone: option.paper.experiment ? ("warning" as const) : undefined,
+            value: option.paper.experiment
+              ? `Experiment. ${describeExperiment(option.paper.experiment)}`
+              : "The live rules",
+          },
           { label: "Starting balance", value: formatUsd(option.paper.startingBalanceUsd) },
           { label: "Cash balance", value: formatUsd(option.paper.cashBalanceUsd) },
           { label: "Equity before open PnL", value: formatUsd(option.paper.equityUsd) },

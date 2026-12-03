@@ -48,6 +48,7 @@ import {
   shortAddress,
 } from "@/lib/format";
 import { accountFromCookie, SELECTED_ACCOUNT_COOKIE } from "@/lib/selected-account";
+import { buildExperimentNotice } from "@/lib/trading/experiments";
 import type {
   AnalyticsBucket,
   AnalyticsCopying,
@@ -122,6 +123,7 @@ function PaperSection({ paper, scope }: { paper: AnalyticsPaper | null; scope: A
           <AnalyticsScopeControls accountKey={account.key} accounts={scope.accounts} period={scope.period} />
         ) : null}
       </div>
+      {account ? <ExperimentCallout account={account} /> : null}
       {paper && account ? (
         <PaperContent paper={paper} />
       ) : (
@@ -137,6 +139,19 @@ function PaperSection({ paper, scope }: { paper: AnalyticsPaper | null; scope: A
         </Callout>
       )}
     </section>
+  );
+}
+
+/** An experiment's copying never stands for live, so say so above its numbers. */
+function ExperimentCallout({ account }: { account: AnalyticsScopeAccount }) {
+  const notice = buildExperimentNotice(account.experiment);
+  if (!notice) {
+    return null;
+  }
+  return (
+    <Callout tone={notice.tone} title={notice.title}>
+      {notice.detail}
+    </Callout>
   );
 }
 
@@ -329,6 +344,13 @@ function copyingNotes(copying: AnalyticsCopying): Array<{ text: string; tone?: T
   }
   if (copying.manualCloseCount > 0) {
     notes.push({ text: `${pluralize(copying.manualCloseCount, "manual close")} from the trading page.` });
+  }
+  const timeLimitCloses = copying.timeLimitCloseCount ?? 0;
+  if (timeLimitCloses > 0) {
+    notes.push({
+      text: `${pluralize(timeLimitCloses, "time limit close")}: the experiment closed a copy itself after its source stayed reduce only too long.`,
+      tone: "warning",
+    });
   }
   if (copying.unknownSkipCount > 0) {
     notes.push({

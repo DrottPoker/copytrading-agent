@@ -301,6 +301,7 @@ def plan_entry_sizing(
     price: Decimal,
     exposure: EntryExposure,
     limits: EntrySizingLimits,
+    fill_only: bool = False,
 ) -> EntrySizingDecision:
     """Size one copied entry against the proportional target position.
 
@@ -310,6 +311,10 @@ def plan_entry_sizing(
     later adds round to the nearest minimum step, and an add never chases more
     than its own fill plus one minimum order. Exposure caps, per source, in total,
     net in the entry's direction and per coin, are never exceeded.
+
+    ``fill_only`` sizes the entry by its own fill alone and rounds it like an add,
+    whatever ``opening`` says. A paper experiment uses it for a position that
+    joined the source late, so the part the source held before is never copied.
     """
 
     if allocation_usd <= ZERO or source_equity_usd <= ZERO or price <= ZERO:
@@ -345,7 +350,7 @@ def plan_entry_sizing(
             capped=capped,
         )
 
-    if opening:
+    if opening and not fill_only:
         desired = max(target - current, ZERO)
         if desired < min_order:
             if min_order <= room:
@@ -357,10 +362,13 @@ def plan_entry_sizing(
             return decision(room, desired, capped=True)
         return decision(ZERO, desired, skip_reason=cap_reason, capped=True)
 
-    delta = target - current
-    if delta <= ZERO:
-        return decision(ZERO, ZERO, skip_reason="target_position_reached")
-    desired = min(delta, fill_target + min_order)
+    if fill_only:
+        desired = fill_target
+    else:
+        delta = target - current
+        if delta <= ZERO:
+            return decision(ZERO, ZERO, skip_reason="target_position_reached")
+        desired = min(delta, fill_target + min_order)
     allowed = min(desired, max(room, ZERO))
     capped = allowed < desired
     if allowed >= min_order and allowed > ZERO:

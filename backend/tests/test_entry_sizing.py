@@ -56,9 +56,11 @@ def size(
     side_net_exposure_usd: str = "0",
     coin_exposure_usd: str = "0",
     limits: EntrySizingLimits = LIMITS,
+    fill_only: bool = False,
 ):
     return plan_entry_sizing(
         opening=opening,
+        fill_only=fill_only,
         allocation_usd=Decimal(allocation_usd),
         account_equity_usd=Decimal(account_equity_usd),
         source_equity_usd=Decimal(source_equity_usd),
@@ -163,6 +165,68 @@ def test_add_never_chases_more_than_its_own_fill_plus_one_minimum_order() -> Non
 
     assert decision.target_notional_usd == Decimal("2000")
     assert decision.notional_usd == Decimal("30")
+
+
+def test_fill_only_copies_the_fill_and_never_the_part_the_source_held_before() -> None:
+    # The source held 97,500 coins before this 2,500 coin add: the target is
+    # $2,000, the fill's own share $50.
+    decision = size(
+        opening=True,
+        fill_only=True,
+        source_fill_size="2500",
+        source_position_after="100000",
+    )
+
+    assert decision.target_notional_usd == Decimal("2000")
+    assert decision.notional_usd == Decimal("50")
+    assert not decision.rounded_up
+    assert not decision.capped
+
+
+@pytest.mark.parametrize("opening", [True, False])
+def test_fill_only_rounds_like_an_add_whether_or_not_it_opens(opening: bool) -> None:
+    def fill_of(coins: str):
+        return size(
+            opening=opening,
+            fill_only=True,
+            source_fill_size=coins,
+            source_position_after="100000",
+        )
+
+    # $6 is at least half the $10 minimum, so it rounds up; $4 is skipped.
+    rounded = fill_of("300")
+    assert rounded.notional_usd == Decimal("10")
+    assert rounded.rounded_up
+    assert fill_of("200").skip_reason == "below_min_order_notional"
+
+
+def test_fill_only_follows_the_fill_past_the_target_position() -> None:
+    decision = size(
+        fill_only=True,
+        source_fill_size="1000",
+        source_position_after="1000",
+        current_position_size="5",
+    )
+
+    # A target add would stop at the $20 target already held; the fill adds $20.
+    assert decision.target_notional_usd == Decimal("20")
+    assert decision.notional_usd == Decimal("20")
+
+
+def test_fill_only_stays_within_the_exposure_room() -> None:
+    def with_source_exposure(used: str):
+        return size(
+            opening=True,
+            fill_only=True,
+            source_fill_size="2500",
+            source_position_after="100000",
+            source_exposure_usd=used,
+        )
+
+    trimmed = with_source_exposure("590")
+    assert trimmed.notional_usd == Decimal("10")
+    assert trimmed.capped
+    assert with_source_exposure("595").skip_reason == "source_exposure_cap_reached"
 
 
 def test_total_exposure_cap_reason_when_the_account_is_the_binding_limit() -> None:
@@ -420,3 +484,68 @@ def test_sizing_invariants(
         assert current * price + decision.notional_usd <= (
             decision.target_notional_usd + overshoot + epsilon
         )
+
+
+@given(
+    opening=st.booleans(),
+    allocation=st.decimals(min_value=Decimal("1"), max_value=Decimal("5000"), places=2),
+    equity=st.decimals(min_value=Decimal("1"), max_value=Decimal("10000"), places=2),
+    source_equity=positive,
+    fill_size=coins,
+    extra_position=coins,
+    current=st.decimals(min_value=Decimal("0"), max_value=Decimal("100"), places=4),
+    price=positive,
+    source_exposure=exposure,
+    account_exposure=exposure,
+    side_net_exposure=signed_exposure,
+    coin_exposure=exposure,
+)
+def test_fill_only_sizing_invariants(
+    opening: bool,
+    allocation: Decimal,
+    equity: Decimal,
+    source_equity: Decimal,
+    fill_size: Decimal,
+    extra_position: Decimal,
+    current: Decimal,
+    price: Decimal,
+    source_exposure: Decimal,
+    account_exposure: Decimal,
+    side_net_exposure: Decimal,
+    coin_exposure: Decimal,
+) -> None:
+    decision = plan_entry_sizing(
+        opening=opening,
+        fill_only=True,
+        allocation_usd=allocation,
+        account_equity_usd=equity,
+        source_equity_usd=source_equity,
+        source_fill_size=fill_size,
+        source_position_after=fill_size + extra_position,
+        current_position_size=current,
+        price=price,
+        exposure=exposure_of(
+            source=source_exposure,
+            account=account_exposure,
+            side_net=side_net_exposure,
+            coin=coin_exposure,
+        ),
+        limits=LIMITS,
+    )
+    room = min(
+        LIMITS.max_source_exposure_multiple * allocation - source_exposure,
+        LIMITS.max_total_exposure_multiple * equity - account_exposure,
+        LIMITS.max_net_exposure_multiple * equity - side_net_exposure,
+        LIMITS.max_coin_exposure_multiple * equity - coin_exposure,
+    )
+    epsilon = Decimal("0.000001")
+    minimum = LIMITS.min_order_notional_usd
+
+    assert (decision.skip_reason is None) == (decision.notional_usd > 0)
+    if decision.skip_reason is not None:
+        return
+    assert decision.notional_usd >= minimum
+    assert decision.notional_usd <= room + epsilon
+    # The fill's own share alone, rounded up to the minimum at most from half of it.
+    assert decision.notional_usd <= max(decision.fill_target_notional_usd, minimum) + epsilon
+    assert decision.fill_target_notional_usd >= LIMITS.min_order_round_up_ratio * minimum

@@ -1650,11 +1650,16 @@ async def test_paper_risk_loop_runs_a_pass_and_stops(monkeypatch) -> None:
         passes.append(kwargs["state"])
         return SimpleNamespace(liquidated=0, funding_payments=0, snapshots=1)
 
+    async def fake_time_limits(*_args: object, **_kwargs: object) -> int:
+        steps.append("time limits")
+        return 0
+
     async def stop_after_first_pass(event: asyncio.Event, _seconds: float) -> None:
         event.set()
 
     monkeypatch.setattr(monitor_worker, "record_copy_policy", fake_record_copy_policy)
     monkeypatch.setattr(monitor_worker, "run_paper_risk_once", fake_pass)
+    monkeypatch.setattr(monitor_worker, "run_paper_retained_source_time_limits", fake_time_limits)
     monkeypatch.setattr(monitor_worker, "sleep_until_stop", stop_after_first_pass)
 
     await monitor_worker.run_paper_risk_loop(
@@ -1664,8 +1669,33 @@ async def test_paper_risk_loop_runs_a_pass_and_stops(monkeypatch) -> None:
     )
 
     assert len(passes) == 1
-    # Accounts move onto the running policy before each pass.
-    assert steps == ["record policy", "risk pass"]
+    # Accounts move onto the running policy before each pass; experiment time
+    # limits run after it.
+    assert steps == ["record policy", "risk pass", "time limits"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_time_limit_pass_does_not_stop_the_risk_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def failing_time_limits(*_args: object, **_kwargs: object) -> int:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(
+        monitor_worker,
+        "run_paper_retained_source_time_limits",
+        failing_time_limits,
+    )
+
+    with caplog.at_level(logging.ERROR, logger=monitor_worker.logger.name):
+        await monitor_worker.run_paper_time_limits_once(
+            dummy_sessionmaker,
+            client=object(),  # type: ignore[arg-type]
+            settings=Settings(_env_file=None),
+        )
+
+    assert "paper time limit pass failed" in caplog.text
 
 
 @pytest.mark.asyncio

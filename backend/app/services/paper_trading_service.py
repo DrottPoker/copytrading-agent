@@ -56,7 +56,11 @@ from app.services.copy_decision import (
     entry_precheck,
     source_flat_close_due,
 )
-from app.services.copy_outcomes import planned_copy_action
+from app.services.copy_outcomes import (
+    MANUAL_CLOSE_FILL_ID_PREFIX,
+    TIME_LIMIT_CLOSE_FILL_ID_PREFIX,
+    planned_copy_action,
+)
 from app.services.copy_policy import (
     COPY_ENGINE_VERSION,
     copy_policy_fingerprint,
@@ -120,6 +124,12 @@ from app.services.paper_execution_simulator import (
     parse_order_book,
     position_pnl,
     simulate_ioc_fill,
+)
+from app.services.paper_experiments import (
+    JOIN_PREEXISTING_ON_ADD,
+    RETAINED_SOURCE_MAX_HOLD_HOURS,
+    PaperExperimentRules,
+    account_experiment_rules,
 )
 from app.services.paper_performance_service import (
     build_paper_account_performance,
@@ -501,6 +511,29 @@ async def load_open_position_market_prices(
     )
 
 
+@dataclass(frozen=True)
+class PaperMarketClose:
+    """Why paper closes a position at market itself, and how the close is recorded."""
+
+    fill_id_prefix: str
+    price_source: str
+    reason: str
+    experiment_rule: str | None = None
+
+
+DASHBOARD_MARKET_CLOSE = PaperMarketClose(
+    fill_id_prefix=MANUAL_CLOSE_FILL_ID_PREFIX,
+    price_source="manual_live_mid",
+    reason="dashboard_manual_close",
+)
+TIME_LIMIT_MARKET_CLOSE = PaperMarketClose(
+    fill_id_prefix=TIME_LIMIT_CLOSE_FILL_ID_PREFIX,
+    price_source="time_limit_live_mid",
+    reason="retained_source_time_limit",
+    experiment_rule=RETAINED_SOURCE_MAX_HOLD_HOURS,
+)
+
+
 async def close_paper_position_manually(
     session: AsyncSession,
     *,
@@ -508,8 +541,12 @@ async def close_paper_position_manually(
     settings: Settings | None = None,
     client: HyperliquidClient | None = None,
     mark_price: Decimal | None = None,
+    close: PaperMarketClose = DASHBOARD_MARKET_CLOSE,
 ) -> CopyBatchResult:
-    """Close one paper position at market. A positive `mark_price` skips the price fetch."""
+    """Close one paper position at market. A positive `mark_price` skips the price fetch.
+
+    ``close`` says why: the dashboard by default, or an experiment's time limit.
+    """
 
     resolved_settings = settings or get_settings()
     if client is None:
@@ -520,6 +557,7 @@ async def close_paper_position_manually(
                 settings=resolved_settings,
                 client=hyperliquid_client,
                 mark_price=mark_price,
+                close=close,
             )
 
     position_snapshot = await session.scalar(
@@ -563,7 +601,7 @@ async def close_paper_position_manually(
         raise PaperPositionNotFoundError("Paper position was not found or is already closed.")
 
     allocation = await load_paper_allocation_for_position(session, position=position)
-    source_fill_id = f"manual-close:{position.id}"
+    source_fill_id = f"{close.fill_id_prefix}{position.id}"
     if await paper_fill_exists(
         session,
         account_key=account.key,
@@ -571,7 +609,7 @@ async def close_paper_position_manually(
         source_fill_id=source_fill_id,
         sequence_index=0,
     ):
-        raise PaperPositionCloseUnavailableError("Manual close has already been recorded.")
+        raise PaperPositionCloseUnavailableError("This close has already been recorded.")
 
     leverage = safe_leverage(position.leverage)
     execution_price = apply_adverse_slippage(
@@ -605,6 +643,7 @@ async def close_paper_position_manually(
         position=position,
         price=mark_price,
         timestamp_ms=timestamp_ms(filled_at),
+        close=close,
     )
     part = SourceFillPart(
         action="close",
@@ -621,7 +660,7 @@ async def close_paper_position_manually(
         price_drift_bps=ZERO,
         slippage_bps=resolved_settings.paper_copy_slippage_bps,
         latency_ms=resolved_settings.paper_copy_latency_ms,
-        price_source="manual_live_mid",
+        price_source=close.price_source,
     )
 
     apply_account_realized_result(account, pnl_usd=realized_pnl, fee_usd=fee)
@@ -645,6 +684,7 @@ async def close_paper_position_manually(
             settings=resolved_settings,
             execution_context=execution_context,
             opened_at=position.opened_at,
+            experiment_rule=close.experiment_rule,
         )
     )
     return CopyBatchResult(
@@ -856,6 +896,124 @@ async def run_paper_hard_stops(
     return len(breached)
 
 
+async def run_paper_retained_source_time_limits(
+    sessionmaker: Any,
+    *,
+    client: HyperliquidClient,
+    settings: Settings,
+    now: datetime | None = None,
+) -> int:
+    """Close experiment copies whose source stayed reduce only past the account's limit.
+
+    Only experiment accounts with ``retained_source_max_hold_hours`` take part. A
+    source is reduce only while it is not an active copy source; the first pass
+    that sees it so marks the copy, and a source that turns active again clears
+    the mark. Marking locks the account before its positions, like the copy
+    engine, and each close runs in a transaction of its own. A close that fails,
+    for example without a price, is retried on the next pass. Returns the number
+    of positions closed.
+    """
+
+    if not settings.paper_trading_enabled or not settings.paper_copy_enabled:
+        return 0
+    resolved_now = now or datetime.now(UTC)
+    due: list[tuple[UUID, str]] = []
+    async with sessionmaker() as session:
+        experiment_accounts = await session.scalars(
+            select(PaperTradingAccount).where(PaperTradingAccount.experiment_rules.is_not(None))
+        )
+        limits: dict[str, timedelta] = {}
+        for account in experiment_accounts:
+            rules = account_experiment_rules(account)
+            if rules is not None and rules.retained_source_max_hold is not None:
+                limits[account.key] = rules.retained_source_max_hold
+        if not limits:
+            await session.commit()
+            return 0
+
+        active_sources = {
+            str(address).lower()
+            for address in await session.scalars(
+                select(WatchedWallet.address).where(
+                    WatchedWallet.copy_eligibility_started_at.is_not(None)
+                )
+            )
+        }
+        rows = await session.execute(
+            select(
+                PaperPosition.id,
+                PaperPosition.account_key,
+                PaperPosition.source_wallet,
+                PaperPosition.coin,
+                PaperPosition.source_retained_at,
+            ).where(PaperPosition.account_key.in_(sorted(limits)))
+        )
+        marks: dict[str, list[UUID]] = {}
+        clears: dict[str, list[UUID]] = {}
+        for row in rows:
+            retained = row.source_wallet.lower() not in active_sources
+            if retained and row.source_retained_at is None:
+                marks.setdefault(row.account_key, []).append(row.id)
+            elif not retained and row.source_retained_at is not None:
+                clears.setdefault(row.account_key, []).append(row.id)
+            elif retained and resolved_now - row.source_retained_at >= limits[row.account_key]:
+                due.append((row.id, row.coin))
+        await session.commit()
+
+        for account_key in sorted(marks.keys() | clears.keys()):
+            await session.execute(
+                select(PaperTradingAccount.key)
+                .where(PaperTradingAccount.key == account_key)
+                .with_for_update()
+            )
+            if marks.get(account_key):
+                await session.execute(
+                    update(PaperPosition)
+                    .where(
+                        PaperPosition.id.in_(marks[account_key]),
+                        PaperPosition.source_retained_at.is_(None),
+                    )
+                    .values(source_retained_at=resolved_now)
+                )
+            if clears.get(account_key):
+                await session.execute(
+                    update(PaperPosition)
+                    .where(PaperPosition.id.in_(clears[account_key]))
+                    .values(source_retained_at=None)
+                )
+            await session.commit()
+
+    closed = 0
+    for position_id, coin in due:
+        async with sessionmaker() as session:
+            try:
+                await close_paper_position_manually(
+                    session,
+                    position_id=position_id,
+                    settings=settings,
+                    client=client,
+                    close=TIME_LIMIT_MARKET_CLOSE,
+                )
+                await session.commit()
+            except PaperPositionNotFoundError:
+                # The source or another close got there first.
+                await session.rollback()
+                continue
+            except PaperPositionCloseError as exc:
+                await session.rollback()
+                logger.warning(
+                    "paper time limit close deferred position=%s coin=%s error=%s",
+                    position_id,
+                    coin,
+                    exc.detail,
+                )
+                continue
+        closed += 1
+    if closed:
+        logger.info("paper time limit closed positions=%s", closed)
+    return closed
+
+
 async def load_paper_allocation_for_position(
     session: AsyncSession,
     *,
@@ -899,6 +1057,7 @@ def manual_close_fill_payload(
     position: PaperPosition,
     price: Decimal,
     timestamp_ms: int,
+    close: PaperMarketClose = DASHBOARD_MARKET_CLOSE,
 ) -> dict[str, Any]:
     direction = "Close Long" if position.side == "long" else "Close Short"
     return {
@@ -915,8 +1074,8 @@ def manual_close_fill_payload(
         "ingestLatencyMs": None,
         "rawJson": {
             "dir": direction,
-            "manual": True,
-            "reason": "dashboard_manual_close",
+            "manual": close == DASHBOARD_MARKET_CLOSE,
+            "reason": close.reason,
         },
     }
 
@@ -960,6 +1119,8 @@ def paper_position_read(
         "fee_usd": position.fee_usd,
         "add_fill_count": fill_counts[0],
         "close_fill_count": fill_counts[1],
+        "joined_preexisting": position.joined_preexisting is True,
+        "source_retained_at": position.source_retained_at,
         "opened_at": position.opened_at,
         "entry_execution_delay_ms": duration_between_ms(position.opened_at, position.created_at),
         "created_at": position.created_at,
@@ -1066,11 +1227,21 @@ def paper_account_reads(
                 "app_version": account.app_version,
                 "policy_fingerprint": account.policy_fingerprint,
                 "policy_started_at": account.policy_started_at,
+                "experiment": paper_experiment_read(account_experiment_rules(account)),
                 "created_at": account.created_at,
                 "updated_at": account.updated_at,
             }
         )
     return rows
+
+
+def paper_experiment_read(rules: PaperExperimentRules | None) -> dict[str, Any] | None:
+    if rules is None:
+        return None
+    return {
+        JOIN_PREEXISTING_ON_ADD: rules.join_preexisting_on_add,
+        RETAINED_SOURCE_MAX_HOLD_HOURS: rules.retained_source_max_hold_hours,
+    }
 
 
 def paper_allocation_reads(
@@ -1462,11 +1633,17 @@ def paper_copy_fill_reads(
                 fill,
                 "minOrderNotionalUsd",
             ),
+            "experiment_rule": paper_experiment_rule(fill),
             "filled_at": fill.filled_at,
             "created_at": fill.created_at,
         }
         for fill in fills
     ]
+
+
+def paper_experiment_rule(fill: PaperCopyFill) -> str | None:
+    rule = paper_detail_payload(fill).get("experimentRule")
+    return rule if isinstance(rule, str) and rule else None
 
 
 def paper_execution_payload(fill: PaperCopyFill) -> dict[str, Any]:
@@ -2750,17 +2927,27 @@ async def create_paper_trading_account(
     account_type: str,
     starting_balance_usd: Decimal,
     settings: Settings,
+    experiment: PaperExperimentRules | None = None,
 ) -> PaperTradingAccount:
+    """Create a stopped paper account, on the live rules unless ``experiment`` changes some.
+
+    An experiment's rules are fixed for the account's lifetime, so its results
+    always describe one variant; another variant needs another account.
+    """
+
     if account_type == "live":
         raise PaperAccountCreateUnavailableError("Live accounts are not available yet.")
     if account_type != "paper":
         raise PaperAccountCreateError("Unsupported account type.")
+    if experiment is not None and not experiment.changes_rules:
+        raise PaperAccountCreateError("An experiment account must change at least one rule.")
 
     starting_balance = normalize_paper_account_starting_balance(starting_balance_usd)
     await sync_paper_trading_accounts(session, settings=settings)
     key, label = await next_paper_account_identity(
         session,
         starting_balance_usd=starting_balance,
+        experiment=experiment is not None,
     )
     account = PaperTradingAccount(
         key=key,
@@ -2775,6 +2962,7 @@ async def create_paper_trading_account(
             "account_type": "paper",
             "source": "dashboard",
         },
+        experiment_rules=experiment.payload() if experiment is not None else None,
     )
     session.add(account)
     await session.flush()
@@ -2836,20 +3024,24 @@ async def next_paper_account_identity(
     session: AsyncSession,
     *,
     starting_balance_usd: Decimal,
+    experiment: bool = False,
 ) -> tuple[str, str]:
+    # An experiment says so in its key and label, wherever the account is listed.
+    kind = "experiment" if experiment else "paper"
     amount_label = format_paper_account_amount(starting_balance_usd)
-    base_key = f"paper_{paper_account_amount_slug(starting_balance_usd)}"
+    base_key = f"{kind}_{paper_account_amount_slug(starting_balance_usd)}"
+    base_label = f"{kind.capitalize()} {amount_label} USD"
     existing_result = await session.execute(
         select(PaperTradingAccount.key).where(PaperTradingAccount.key.like(f"{base_key}%"))
     )
     existing_keys = {str(key) for key in existing_result.scalars().all()}
     if base_key not in existing_keys:
-        return base_key, f"Paper {amount_label} USD"
+        return base_key, base_label
 
     suffix = 2
     while f"{base_key}_{suffix}" in existing_keys:
         suffix += 1
-    return f"{base_key}_{suffix}", f"Paper {amount_label} USD #{suffix}"
+    return f"{base_key}_{suffix}", f"{base_label} #{suffix}"
 
 
 def normalize_paper_account_starting_balance(value: Decimal) -> Decimal:
@@ -3369,11 +3561,16 @@ async def apply_open_part(
     copy_position = (
         CopyPosition(side=position.side, size=position.size) if position is not None else None
     )
+    experiment = account_experiment_rules(account)
+    join_preexisting = experiment is not None and experiment.join_preexisting_on_add
+    # A copy that joined its source late keeps copying adds by their own size.
+    follow_fill_only = position is not None and position.joined_preexisting is True
     precheck_reason = entry_precheck(
         part=part,
         position=copy_position,
         allocation_active=allocation.active,
         source_price=decimal_or_zero(fill.get("price")),
+        join_preexisting=join_preexisting,
     )
     if precheck_reason is not None:
         return await skip(precheck_reason)
@@ -3441,10 +3638,13 @@ async def apply_open_part(
         ),
         settings=settings,
         min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
+        join_preexisting=join_preexisting,
+        follow_fill_only=follow_fill_only,
     )
     execution_context = decision.execution_context
     if decision.reason is not None or execution_context is None or decision.sizing is None:
         return await skip(decision.reason or "execution_price_unavailable", execution_context)
+    experiment_rule = JOIN_PREEXISTING_ON_ADD if decision.joined or follow_fill_only else None
 
     price = execution_context.execution_price
     paper_size = decision.size
@@ -3513,6 +3713,7 @@ async def apply_open_part(
             margin_mode=margin_mode,
             fee_usd=fee,
             opened_at=filled_at,
+            joined_preexisting=decision.joined,
         )
         session.add(position)
     else:
@@ -3557,6 +3758,7 @@ async def apply_open_part(
             trade_intent=trade_intent,
             min_order_adjustment=min_order_adjustment,
             book_fill=book_fill,
+            experiment_rule=experiment_rule,
         )
     )
     return CopyBatchResult(processed_fills=1, accounts_updated=1, fee_usd=fee)
@@ -3986,11 +4188,12 @@ def paper_copy_fill(
     min_order_adjustment: PaperMinOrderAdjustment | None = None,
     opened_at: datetime | None = None,
     book_fill: IocFill | None = None,
+    experiment_rule: str | None = None,
 ) -> PaperCopyFill:
     source_exposure_pct = (
         part.source_notional_usd / source_perp_equity if source_perp_equity > ZERO else None
     )
-    stamp = copy_policy_stamp(settings)
+    stamp = copy_policy_stamp(settings, account_experiment_rules(account))
     return PaperCopyFill(
         account_key=account.key,
         source_wallet=allocation.source_wallet,
@@ -4026,6 +4229,7 @@ def paper_copy_fill(
             min_order_adjustment=min_order_adjustment,
             opened_at=opened_at,
             book_fill=book_fill,
+            experiment_rule=experiment_rule,
         ),
         app_version=stamp.app_version,
         policy_fingerprint=stamp.fingerprint,
@@ -4250,6 +4454,7 @@ def paper_fill_payload(
     min_order_adjustment: PaperMinOrderAdjustment | None = None,
     opened_at: datetime | None = None,
     book_fill: IocFill | None = None,
+    experiment_rule: str | None = None,
 ) -> dict[str, Any]:
     filled_at = fill_datetime(fill)
     return {
@@ -4287,6 +4492,8 @@ def paper_fill_payload(
             "openedAt": opened_at.isoformat() if opened_at is not None else None,
             "durationMs": duration_between_ms(opened_at, filled_at),
             "orderBookFill": book_fill.payload() if book_fill is not None else None,
+            # The experiment rule that made this fill differ from the live rules.
+            "experimentRule": experiment_rule,
         },
     }
 

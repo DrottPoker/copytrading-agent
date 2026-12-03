@@ -1,7 +1,9 @@
+import type { Tone } from "@/components/ui/tone";
 import {
   dateMs,
   decimal,
   formatBps,
+  formatDateTime,
   formatPrice,
   formatSize,
   formatUsd,
@@ -11,6 +13,7 @@ import type {
   PaperAccountPerformanceResponse,
   PaperClosedTrade,
   PaperCopyFill,
+  PaperExperimentRules,
   PaperPosition,
   PaperTradingAccount,
   PaperTradingSummaryResponse,
@@ -37,6 +40,7 @@ import {
   liveAccountEquity,
   liveReconciliationIsStale,
 } from "./live";
+import { buildExperimentNotice, experimentRuleDetail, timeLimitDueAt } from "./experiments";
 import { buildParityNotice } from "./parity";
 import { buildPolicyMixNotice, policySegmentRows } from "./policy";
 import { buildLiveSourceRows, buildPaperSourceRows, buildSourceLabels, sumNumbers } from "./sources";
@@ -72,6 +76,17 @@ export function buildAccountOptions(
   ];
 }
 
+/** The badge that says what kind of account this is wherever accounts are listed. */
+export function accountKind(summary: Pick<AccountSummary, "accountType" | "experiment">): {
+  label: string;
+  tone: Tone;
+} {
+  if (summary.accountType === "live") {
+    return { label: "Live", tone: "negative" };
+  }
+  return summary.experiment ? { label: "Experiment", tone: "warning" } : { label: "Paper", tone: "neutral" };
+}
+
 export function paperAccountSummary(account: PaperTradingAccount): AccountSummary {
   const grossRealized = decimal(account.realizedPnlUsd);
   const fees = decimal(account.feeUsd);
@@ -84,6 +99,7 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
   return {
     accountType: "paper",
     equityUsd: decimal(account.equityUsd) + unrealized,
+    experiment: Boolean(account.experiment),
     feeUsd: fees,
     fundingUsd: funding,
     grossRealizedPnlUsd: grossRealized,
@@ -136,6 +152,7 @@ export function liveAccountSummary(
   return {
     accountType: "live",
     equityUsd: liveAccountEquity(account),
+    experiment: false,
     feeUsd: fees,
     fundingUsd: funding,
     grossRealizedPnlUsd: grossRealized,
@@ -202,6 +219,11 @@ function buildPaperAccountView(
 ): AccountView {
   const positions = summary.positions.filter((position) => position.accountKey === account.key);
   const notices: AccountNotice[] = [];
+  // First, so nobody reads an experiment's results as a forecast for live.
+  const experimentNotice = buildExperimentNotice(account.experiment);
+  if (experimentNotice) {
+    notices.push(experimentNotice);
+  }
   if (account.exitOnlyAt) {
     notices.push({
       detail: `${account.exitOnlyReason ? `Reason: ${account.exitOnlyReason}. ` : ""}Open positions still follow their sources out. Reset or restart the account to resume entries.`,
@@ -235,7 +257,9 @@ function buildPaperAccountView(
     marketRows: buildMarketRows(positions),
     notices,
     policySegments: policySegmentRows(performance?.policySegments ?? []),
-    positions: positions.map(paperPositionRow).sort(compareRowsOldestFirst),
+    positions: positions
+      .map((position) => paperPositionRow(position, account.experiment ?? null))
+      .sort(compareRowsOldestFirst),
     sources: buildPaperSourceRows(summary, account.key),
     summary: paperAccountSummary(account),
   };
@@ -299,7 +323,7 @@ function buildLiveAccountView(
   };
 }
 
-function paperPositionRow(position: PaperPosition): PositionRow {
+function paperPositionRow(position: PaperPosition, experiment: PaperExperimentRules | null): PositionRow {
   return {
     accountKey: position.accountKey,
     accountType: "paper",
@@ -309,6 +333,7 @@ function paperPositionRow(position: PaperPosition): PositionRow {
     coin: position.coin,
     entryExecutionDelayMs: position.entryExecutionDelayMs,
     entryPrice: position.entryPrice,
+    experimentDetail: paperPositionExperimentDetail(position, experiment),
     fundingUsd: toNumber(position.fundingUsd),
     id: position.id,
     isExchange: false,
@@ -330,6 +355,19 @@ function paperPositionRow(position: PaperPosition): PositionRow {
   };
 }
 
+/** What an experiment's rules do to one paper position: a late join, a running time limit. */
+export function paperPositionExperimentDetail(
+  position: Pick<PaperPosition, "joinedPreexisting" | "sourceRetainedAt">,
+  experiment: PaperExperimentRules | null,
+): string | null {
+  const due = timeLimitDueAt(position.sourceRetainedAt, experiment);
+  const details = [
+    position.joinedPreexisting ? "joined the source's earlier position" : null,
+    due ? `source reduce only, time limit closes it ${formatDateTime(due)}` : null,
+  ].filter(Boolean);
+  return details.length > 0 ? `Experiment: ${details.join("; ")}` : null;
+}
+
 function livePositionRow(position: TradingPosition, sourceLabels: Map<string, string>): PositionRow {
   const isExchange = isLiveExchangeSource(position.sourceWallet);
   return {
@@ -341,6 +379,7 @@ function livePositionRow(position: TradingPosition, sourceLabels: Map<string, st
     coin: position.coin,
     entryExecutionDelayMs: position.entryExecutionDelayMs,
     entryPrice: position.entryPrice,
+    experimentDetail: null,
     fundingUsd: decimal(position.fundingUsd),
     id: position.id,
     isExchange,
@@ -376,6 +415,7 @@ function paperClosedTradeRow(trade: PaperClosedTrade): ClosedTradeRow {
     flags: [
       ...(trade.isSourceLiquidation ? [{ label: "Source liquidated", tone: "negative" as const }] : []),
       ...(trade.isPaperLiquidation ? [{ label: "Paper liquidation", tone: "negative" as const }] : []),
+      ...(trade.isTimeLimitClose ? [{ label: "Time limit", tone: "warning" as const }] : []),
     ],
     fundingUsd: decimal(trade.fundingUsd),
     id: trade.id,
@@ -428,6 +468,7 @@ function paperExecutionRow(fill: PaperCopyFill): ExecutionRow {
     fill.minOrderAdjusted && fill.originalNotionalUsd
       ? `raised to the minimum order from ${formatUsd(fill.originalNotionalUsd)}`
       : null,
+    experimentRuleDetail(fill.experimentRule),
   ].filter(Boolean);
   return {
     action: actionLabel(fill.action),

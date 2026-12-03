@@ -1,16 +1,42 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.schemas.base import CamelModel
+
+
+class PaperExperimentRulesRead(CamelModel):
+    """The copy rules a paper experiment account changes; see app.services.paper_experiments."""
+
+    # An add to a position the source held before it was copied opens a copy
+    # sized by the add alone, and that copy's adds copy their own size only.
+    join_preexisting_on_add: bool = False
+    # Copies of a source that stayed reduce only this long close at market.
+    retained_source_max_hold_hours: Decimal | None = None
+
+
+class PaperExperimentRulesRequest(PaperExperimentRulesRead):
+    retained_source_max_hold_hours: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0.25"),
+        le=Decimal("720"),
+    )
+
+    @model_validator(mode="after")
+    def changes_a_rule(self) -> Self:
+        if not self.join_preexisting_on_add and self.retained_source_max_hold_hours is None:
+            raise ValueError("An experiment account must change at least one rule.")
+        return self
 
 
 class PaperTradingAccountCreateRequest(CamelModel):
     account_type: Literal["paper", "live"] = "paper"
     starting_balance_usd: Decimal = Field(gt=0, le=Decimal("1000000000"))
+    # Null creates an account on the live rules.
+    experiment: PaperExperimentRulesRequest | None = None
 
 
 class PaperTradingAccountRead(CamelModel):
@@ -35,6 +61,8 @@ class PaperTradingAccountRead(CamelModel):
     app_version: str | None = None
     policy_fingerprint: str | None = None
     policy_started_at: datetime | None = None
+    # Set on an experiment account, whose results never predict live results.
+    experiment: PaperExperimentRulesRead | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -86,6 +114,10 @@ class PaperPositionRead(CamelModel):
     fee_usd: Decimal
     add_fill_count: int = 0
     close_fill_count: int = 0
+    # Experiment state: a copy that joined its source late, and when its source
+    # was first seen reduce only by the experiment time limit.
+    joined_preexisting: bool = False
+    source_retained_at: datetime | None = None
     opened_at: datetime
     entry_execution_delay_ms: int
     created_at: datetime
@@ -127,6 +159,8 @@ class PaperCopyFillRead(CamelModel):
     original_notional_usd: Decimal | None = None
     adjusted_notional_usd: Decimal | None = None
     min_order_notional_usd: Decimal | None = None
+    # The experiment rule that made this fill differ from the live rules.
+    experiment_rule: str | None = None
     filled_at: datetime
     created_at: datetime
 
@@ -227,6 +261,7 @@ class PaperClosedTradeRead(CamelModel):
     close_fill_count: int = 0
     is_source_liquidation: bool = False
     is_paper_liquidation: bool = False
+    is_time_limit_close: bool = False
     opened_at: datetime | None = None
     closed_at: datetime
     duration_ms: int | None = None

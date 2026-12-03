@@ -1,3 +1,5 @@
+import type { PaperExperimentRules } from "./paper";
+
 /** Since the last reset, since the current copy policy, the last 7 or 30 days, or all history. */
 export type AnalyticsPeriod = "reset" | "policy" | "7d" | "30d" | "all";
 
@@ -80,6 +82,8 @@ export type AnalyticsScopeAccount = {
   label: string;
   balanceResetAt: string | null;
   policyStartedAt: string | null;
+  /** Null for an account on the live rules. */
+  experiment?: PaperExperimentRules | null;
 };
 
 /** The paper account and period the paper sections describe. */
@@ -102,6 +106,8 @@ export type AnalyticsCopying = {
   exits: AnalyticsCopyOutcomeCounts;
   recoveryCloseCount: number;
   manualCloseCount: number;
+  /** Closes by a paper experiment's time limit, which answer no source exit. */
+  timeLimitCloseCount?: number;
   unknownSkipCount: number;
   unclassifiedSkipCount: number;
   missedEntryRatePct: string | null;

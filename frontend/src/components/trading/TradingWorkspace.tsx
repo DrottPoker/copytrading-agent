@@ -30,6 +30,7 @@ import {
 import { apiRequest, errorMessage } from "@/lib/http";
 import { readRememberedAccount, rememberSelectedAccount } from "@/lib/selected-account";
 import {
+  accountKind,
   accountSummaryFor,
   buildAccountOptions,
   buildAccountView,
@@ -61,6 +62,8 @@ import { LiveStartConfirmation } from "./LiveStartConfirmation";
 import {
   CreateAccountDialog,
   DEFAULT_CREATE_DRAFT,
+  draftExperiment,
+  draftExperimentProblem,
   readCreateDraft,
   writeCreateDraft,
   type CreateAccountDraft,
@@ -388,13 +391,22 @@ export function TradingWorkspace({
       setCreateError("Enter a name for the account.");
       return;
     }
+    const experimentProblem = draftExperimentProblem(draft);
+    if (experimentProblem) {
+      setCreateError(experimentProblem);
+      return;
+    }
     setCreating(true);
     setCreateError(null);
     try {
       if (draft.accountType === "paper") {
         const previous = new Set(summary.accounts.map((account) => account.key));
         const payload = await apiRequest<PaperTradingSummaryResponse>("/paper-trading/accounts", {
-          body: { accountType: "paper", startingBalanceUsd: draft.startingBalance },
+          body: {
+            accountType: "paper",
+            experiment: draftExperiment(draft),
+            startingBalanceUsd: draft.startingBalance,
+          },
           fallback: "Create account failed",
           method: "POST",
         });
@@ -730,6 +742,7 @@ function AccountSwitcher({
     <div role="tablist" aria-label="Accounts" className="flex gap-2 overflow-x-auto pb-0.5">
       {summaries.map((account) => {
         const active = account.key === selectedKey;
+        const kind = accountKind(account);
         return (
           <button
             key={account.key}
@@ -744,9 +757,7 @@ function AccountSwitcher({
           >
             <span className="flex items-center gap-2">
               <span className="truncate text-sm font-medium">{account.label}</span>
-              <Badge tone={account.accountType === "live" ? "negative" : "neutral"}>
-                {account.accountType === "live" ? "Live" : "Paper"}
-              </Badge>
+              <Badge tone={kind.tone}>{kind.label}</Badge>
             </span>
             <span className="mt-1 flex items-center justify-between gap-3 text-xs">
               <StatusDot tone={account.stateTone} label={<span className="text-fg-3">{account.stateLabel}</span>} />

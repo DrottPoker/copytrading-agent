@@ -99,6 +99,7 @@ def sample_outcomes() -> list[dict[str, Any]]:
         outcome_row("skip", None, count=2, reason="unsupported_source_fill_direction"),
         outcome_row("close", "close", count=1, origin="recovery"),
         outcome_row("close", "close", count=1, origin="manual"),
+        outcome_row("close", "close", count=2, origin="time_limit"),
         outcome_row("open", "open", count=4, source=SOURCE_B, minutes=30),
         outcome_row(
             "skip", "open", count=4, source=SOURCE_B, reason="paper_ioc_unfilled", minutes=45
@@ -120,6 +121,8 @@ def test_skips_count_as_missed_blocked_or_nothing_to_copy_by_entry_and_exit() ->
     assert (exits.copied, exits.missed, exits.blocked, exits.nothing_to_copy) == (5, 1, 0, 4)
     assert outcomes.recovery_close_count == 1
     assert outcomes.manual_close_count == 1
+    # A paper experiment's time limit closes answer no source exit.
+    assert outcomes.time_limit_close_count == 2
     assert outcomes.unknown_skip_count == 2
     assert outcomes.unclassified_skip_count == 1
     assert outcomes.source_entries[SOURCE_B].missed == 4

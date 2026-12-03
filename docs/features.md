@@ -1019,6 +1019,37 @@ What it does:
   warns that the results mix copy policies, and Account details shows the
   current policy, when it started, the app version, and the results by policy.
   A balance reset starts a clean measurement.
+- Runs paper experiments. A paper account created on the dashboard can change
+  named copy rules on purpose (`experiment` in `POST /paper-trading/accounts`),
+  so a variant runs next to the live rules against the same sources. The rules
+  are fixed for the account's lifetime and stored in
+  `paper_trading_accounts.experiment_rules`; an account without them follows
+  the live rules. An experiment's key and label start with `experiment_` and
+  Experiment, every account list badges it, and the account page and the
+  Analytics page open with a warning that its results are no forecast for
+  live. The rules:
+  - `join_preexisting_on_add`: an add to a position the source held before it
+    was copied, which the live rules skip as `preexisting_source_position`,
+    opens a copy sized by the add alone and rounded like an add. Later adds of
+    that copy copy their own fill only, so the part the source held before is
+    never copied. The position shows that it joined late.
+  - `retained_source_max_hold_hours`, 0.25 to 720: once a source is reduce
+    only, kept only to close its copies, the paper risk loop marks the
+    experiment's copies of it and closes each at the live mid when the limit
+    has passed (fill id `time-limit:`, price source `time_limit_live_mid`). A
+    source that is copied again clears the mark, and a close without a price
+    waits for the next pass. The position shows when the limit closes it,
+    closed trades carry a Time limit flag, and Analytics counts these closes
+    apart from copied exits.
+  - Every fill a rule makes names it in `raw_payload.paper.experimentRule`. The
+    rules are part of the account's policy fingerprint as `experiment.`
+    settings, so experiment fills never share a policy with the accounts on
+    the live rules. They change neither the copy engine version nor the parity
+    registry, which compares live with the accounts on the live rules.
+  - An experiment's open copies keep their source watched like any other
+    copy, so the source can stay retained, with its exit watch and its
+    blocked entries recorded for the other accounts, as long as the
+    experiment holds a copy of it.
 - Sizes entries against a target position: allocation divided by source perp
   equity, times the source position right after the fill. The source position
   comes from the fill's `startPosition` plus its size. Orders are still placed

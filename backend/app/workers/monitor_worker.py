@@ -94,6 +94,7 @@ from app.services.paper_trading_service import (
     record_wallet_monitoring_snapshot,
     refresh_copy_allocations,
     run_paper_hard_stops,
+    run_paper_retained_source_time_limits,
     store_copy_allocations,
 )
 from app.services.pool_fill_import_service import import_due_pool_wallet_fills
@@ -2636,7 +2637,11 @@ async def run_paper_risk_loop(
     settings: Any,
     price_cache: MarketPriceCache | None = None,
 ) -> None:
-    """Liquidate, charge funding, and snapshot equity for paper accounts like live ones."""
+    """Liquidate, charge funding, and snapshot equity for paper accounts like live ones.
+
+    The same pass applies paper experiment time limits, which only experiment
+    accounts have.
+    """
 
     state = PaperRiskLoopState()
     async with HyperliquidClient(settings) as client:
@@ -2657,7 +2662,22 @@ async def run_paper_risk_loop(
                     result.snapshots,
                 )
             await run_paper_hard_stops(sessionmaker, client=client, settings=settings)
+            await run_paper_time_limits_once(sessionmaker, client=client, settings=settings)
             await sleep_until_stop(stop_event, settings.paper_copy_risk_check_seconds)
+
+
+async def run_paper_time_limits_once(
+    sessionmaker: Any,
+    *,
+    client: HyperliquidClient,
+    settings: Any,
+) -> None:
+    """Apply experiment time limits; a failure is logged and never stops the risk loop."""
+
+    try:
+        await run_paper_retained_source_time_limits(sessionmaker, client=client, settings=settings)
+    except Exception:
+        logger.exception("paper time limit pass failed")
 
 
 async def record_copy_policy_once(sessionmaker: Any, *, settings: Any) -> None:

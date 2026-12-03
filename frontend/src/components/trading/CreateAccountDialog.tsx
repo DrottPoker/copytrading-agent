@@ -1,14 +1,21 @@
 "use client";
 
 import { Plus } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Dialog } from "@/components/ui/client";
 import { buttonClass, Spinner } from "@/components/ui/primitives";
 import { cx } from "@/lib/cx";
 import { formatUsd } from "@/lib/format";
+import { formatHoldHours, MAX_HOLD_HOURS, MIN_HOLD_HOURS, parseHoldHours } from "@/lib/trading/experiments";
 
 export type CreateAccountDraft = {
   accountType: "paper" | "live";
+  /** A paper account follows the live rules unless it is an experiment. */
+  copyRules: "live" | "experiment";
+  experimentJoinPreexisting: boolean;
+  experimentTimeLimit: boolean;
+  experimentTimeLimitHours: string;
   liveLabel: string;
   liveVaultAddress: string;
   liveWalletAddress: string;
@@ -18,12 +25,44 @@ export type CreateAccountDraft = {
 
 export const DEFAULT_CREATE_DRAFT: CreateAccountDraft = {
   accountType: "paper",
+  copyRules: "live",
+  experimentJoinPreexisting: false,
+  experimentTimeLimit: false,
+  experimentTimeLimitHours: "24",
   liveLabel: "Main wallet",
   liveVaultAddress: "",
   liveWalletAddress: "",
   open: false,
   startingBalance: "1000",
 };
+
+/** The experiment rules of a paper draft as the API takes them; null for the live rules. */
+export function draftExperiment(
+  draft: CreateAccountDraft,
+): { joinPreexistingOnAdd: boolean; retainedSourceMaxHoldHours: string | null } | null {
+  if (draft.accountType !== "paper" || draft.copyRules !== "experiment") {
+    return null;
+  }
+  return {
+    joinPreexistingOnAdd: draft.experimentJoinPreexisting,
+    retainedSourceMaxHoldHours: draft.experimentTimeLimit ? draft.experimentTimeLimitHours.trim() : null,
+  };
+}
+
+/** Why a paper experiment draft cannot be created yet, or null when it can. */
+export function draftExperimentProblem(draft: CreateAccountDraft): string | null {
+  const experiment = draftExperiment(draft);
+  if (experiment === null) {
+    return null;
+  }
+  if (!experiment.joinPreexistingOnAdd && experiment.retainedSourceMaxHoldHours === null) {
+    return "Choose at least one rule for the experiment.";
+  }
+  if (experiment.retainedSourceMaxHoldHours !== null && parseHoldHours(experiment.retainedSourceMaxHoldHours) === null) {
+    return `Enter a time limit between ${formatHoldHours(MIN_HOLD_HOURS)} and ${formatHoldHours(MAX_HOLD_HOURS)}.`;
+  }
+  return null;
+}
 
 const DRAFT_STORAGE_KEY = "copyagent.accounts.createAccountDraft";
 
@@ -37,6 +76,13 @@ export function readCreateDraft(): CreateAccountDraft {
     const parsed = JSON.parse(raw) as Partial<CreateAccountDraft>;
     return {
       accountType: parsed.accountType === "live" ? "live" : "paper",
+      copyRules: parsed.copyRules === "experiment" ? "experiment" : "live",
+      experimentJoinPreexisting: parsed.experimentJoinPreexisting === true,
+      experimentTimeLimit: parsed.experimentTimeLimit === true,
+      experimentTimeLimitHours:
+        typeof parsed.experimentTimeLimitHours === "string"
+          ? parsed.experimentTimeLimitHours
+          : DEFAULT_CREATE_DRAFT.experimentTimeLimitHours,
       liveLabel: typeof parsed.liveLabel === "string" ? parsed.liveLabel : DEFAULT_CREATE_DRAFT.liveLabel,
       liveVaultAddress: typeof parsed.liveVaultAddress === "string" ? parsed.liveVaultAddress : "",
       liveWalletAddress: typeof parsed.liveWalletAddress === "string" ? parsed.liveWalletAddress : "",
@@ -79,9 +125,13 @@ export function CreateAccountDialog({
   onSubmit: () => void;
 }) {
   const balance = Number(draft.startingBalance);
+  const experimentProblem = draftExperimentProblem(draft);
   const canCreate =
     !isSubmitting &&
-    (draft.accountType === "paper" ? Number.isFinite(balance) && balance > 0 : draft.liveLabel.trim().length > 0);
+    (draft.accountType === "paper"
+      ? Number.isFinite(balance) && balance > 0 && experimentProblem === null
+      : draft.liveLabel.trim().length > 0);
+  const isExperiment = draft.accountType === "paper" && draft.copyRules === "experiment";
 
   return (
     <Dialog
@@ -101,7 +151,7 @@ export function CreateAccountDialog({
             disabled={!canCreate}
           >
             {isSubmitting ? <Spinner /> : <Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-            Create {draft.accountType} account
+            Create {isExperiment ? "experiment" : draft.accountType} account
           </button>
         </>
       }
@@ -135,25 +185,82 @@ export function CreateAccountDialog({
         </fieldset>
 
         {draft.accountType === "paper" ? (
-          <label className="grid gap-1">
-            <span className="text-sm font-medium">Starting balance</span>
-            <div className="relative">
-              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-fg-3">$</span>
-              <input
-                data-autofocus
-                className="field w-full pl-6 tabular-nums"
-                inputMode="decimal"
-                min="0.01"
-                onChange={(event) => onChange({ startingBalance: event.target.value })}
-                step="0.01"
-                type="number"
-                value={draft.startingBalance}
-              />
-            </div>
-            <span className="text-xs text-fg-3">
-              The account copies with {formatUsd(Number.isFinite(balance) ? balance : 0)} of simulated capital.
-            </span>
-          </label>
+          <div className="grid gap-4">
+            <label className="grid gap-1">
+              <span className="text-sm font-medium">Starting balance</span>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-fg-3">$</span>
+                <input
+                  data-autofocus
+                  className="field w-full pl-6 tabular-nums"
+                  inputMode="decimal"
+                  min="0.01"
+                  onChange={(event) => onChange({ startingBalance: event.target.value })}
+                  step="0.01"
+                  type="number"
+                  value={draft.startingBalance}
+                />
+              </div>
+              <span className="text-xs text-fg-3">
+                The account copies with {formatUsd(Number.isFinite(balance) ? balance : 0)} of simulated capital.
+              </span>
+            </label>
+            <fieldset className="grid gap-2">
+              <legend className="mb-1 text-sm font-medium">Copy rules</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <TypeOption
+                  active={draft.copyRules === "live"}
+                  description="The same copy rules as live trading, so its results can stand in for live."
+                  label="Live rules"
+                  onSelect={() => onChange({ copyRules: "live" })}
+                />
+                <TypeOption
+                  active={draft.copyRules === "experiment"}
+                  description="Changes chosen rules on purpose. Its results never predict live trading."
+                  label="Experiment"
+                  onSelect={() => onChange({ copyRules: "experiment" })}
+                />
+              </div>
+              {isExperiment ? (
+                <div className="grid gap-3 rounded-md border border-line px-3 py-2.5">
+                  <RuleOption
+                    checked={draft.experimentJoinPreexisting}
+                    description="When a source adds to a position it held before it was followed, copy the add's own share. The live rules skip these adds."
+                    label="Join earlier positions on the next add"
+                    onChange={(checked) => onChange({ experimentJoinPreexisting: checked })}
+                  />
+                  <RuleOption
+                    checked={draft.experimentTimeLimit}
+                    description="Close a copy at market once its source has been reduce only, kept only to close its copies, for this long."
+                    label="Time limit for reduce-only sources"
+                    onChange={(checked) => onChange({ experimentTimeLimit: checked })}
+                  >
+                    {draft.experimentTimeLimit ? (
+                      <label className="mt-1.5 flex items-center gap-2 text-xs text-fg-2">
+                        <input
+                          aria-label="Time limit in hours"
+                          className="field h-7 w-24 tabular-nums"
+                          inputMode="decimal"
+                          max={MAX_HOLD_HOURS}
+                          min={MIN_HOLD_HOURS}
+                          onChange={(event) => onChange({ experimentTimeLimitHours: event.target.value })}
+                          step="0.25"
+                          type="number"
+                          value={draft.experimentTimeLimitHours}
+                        />
+                        hours
+                      </label>
+                    ) : null}
+                  </RuleOption>
+                  <p className="text-xs text-fg-3">
+                    The rules are fixed for the life of the account. Its fills run under a copy policy of their own
+                    and never mix with the accounts on the live rules.
+                  </p>
+                  {experimentProblem ? <p className="text-xs text-warning">{experimentProblem}</p> : null}
+                </div>
+              ) : null}
+            </fieldset>
+          </div>
         ) : (
           <div className="grid gap-3">
             <label className="grid gap-1">
@@ -199,6 +306,38 @@ export function CreateAccountDialog({
         {error ? <p className="text-sm text-negative">{error}</p> : null}
       </form>
     </Dialog>
+  );
+}
+
+function RuleOption({
+  checked,
+  children,
+  description,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  children?: ReactNode;
+  description: string;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="grid gap-0.5">
+      <label className="flex items-start gap-2 text-sm font-medium">
+        <input
+          checked={checked}
+          className="mt-0.5"
+          onChange={(event) => onChange(event.target.checked)}
+          type="checkbox"
+        />
+        <span>
+          {label}
+          <span className="block text-xs font-normal text-fg-3">{description}</span>
+        </span>
+      </label>
+      {children ? <div className="pl-6">{children}</div> : null}
+    </div>
   );
 }
 

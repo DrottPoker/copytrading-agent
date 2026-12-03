@@ -19,10 +19,12 @@ PLANNED_ACTIONS = ENTRY_PLANNED_ACTIONS | EXIT_PLANNED_ACTIONS
 ENTRY_FILL_ACTIONS = frozenset({"open", "add", "flip_open"})
 EXIT_FILL_ACTIONS = frozenset({"reduce", "close", "flip_close"})
 
-# Paper closes that answer no source fill: by hand, and by recovery once the
-# source was seen flat, which means the source's own exit was not copied.
+# Paper closes that answer no source fill: by hand, by recovery once the
+# source was seen flat, which means the source's own exit was not copied, and
+# by an experiment's time limit for sources that turned reduce only.
 MANUAL_CLOSE_FILL_ID_PREFIX = "manual-close:"
 RECOVERY_CLOSE_FILL_ID_PREFIX = "reconcile-close:"
+TIME_LIMIT_CLOSE_FILL_ID_PREFIX = "time-limit:"
 
 # The engine wanted the trade but could not take it: the fill came late or
 # without the data to size it, the price was unusable or had run away, or the

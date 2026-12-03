@@ -38,6 +38,28 @@ describe("AnalyticsScopeControls", () => {
     expect(pushMock).toHaveBeenCalledWith("/analytics?account=paper_test&period=30d");
   });
 
+  it("marks an experiment account in the account list", () => {
+    render(
+      <AnalyticsScopeControls
+        accountKey="paper_main"
+        accounts={[
+          ...accounts,
+          {
+            balanceResetAt: null,
+            experiment: { joinPreexistingOnAdd: true, retainedSourceMaxHoldHours: null },
+            key: "experiment_1000",
+            label: "Experiment 1,000 USD",
+            policyStartedAt: null,
+          },
+        ]}
+        period="reset"
+      />,
+    );
+
+    expect(screen.getByRole("option", { name: "Experiment 1,000 USD (experiment)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Main" })).toBeInTheDocument();
+  });
+
   it("changes the period for the same account", () => {
     render(<AnalyticsScopeControls accountKey="paper_main" accounts={accounts} period="reset" />);
 

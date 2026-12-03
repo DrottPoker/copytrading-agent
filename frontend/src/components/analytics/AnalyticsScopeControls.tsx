@@ -39,7 +39,7 @@ export function AnalyticsScopeControls({
       >
         {accounts.map((account) => (
           <option key={account.key} value={account.key}>
-            {account.label}
+            {account.experiment ? `${account.label} (experiment)` : account.label}
           </option>
         ))}
       </select>

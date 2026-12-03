@@ -79,6 +79,9 @@ class EntryDecision:
     margin_usd: Decimal = ZERO
     allocation_usd: Decimal = ZERO
     source_exposure_pct: Decimal = ZERO
+    # Set when the entry opens a copy of a position the source held before it
+    # was copied, which only a paper experiment does.
+    joined: bool = False
 
     @property
     def approved(self) -> bool:
@@ -134,12 +137,22 @@ def entry_precheck(
     position: CopyPosition | None,
     allocation_active: bool,
     source_price: Decimal,
+    join_preexisting: bool = False,
 ) -> str | None:
-    """Entry rules that need no prices or exposure."""
+    """Entry rules that need no prices or exposure.
+
+    ``join_preexisting`` is a paper experiment rule live never sets: an add to a
+    position the source held before it was copied opens a copy instead of
+    being skipped.
+    """
 
     if source_price <= ZERO:
         return INVALID_SOURCE_PRICE
-    if position is None and is_preexisting_source_add(part.start_position, side=part.side):
+    if (
+        position is None
+        and not join_preexisting
+        and is_preexisting_source_add(part.start_position, side=part.side)
+    ):
         return PREEXISTING_SOURCE_POSITION
     if position is not None and position.side != part.side:
         return OPPOSITE_POSITION
@@ -172,12 +185,19 @@ def decide_entry(
     min_order_notional_usd: Decimal,
     slippage_bps: Decimal | None = None,
     latency_ms: int | None = None,
+    join_preexisting: bool = False,
+    follow_fill_only: bool = False,
 ) -> EntryDecision:
     """Decide whether to copy an entry part and size it against a target position.
 
     ``account_equity_usd`` is the account's equity at mark and ``exposure`` its
     positions at mark plus unfilled entry orders, the way the exchange values a
     live account.
+
+    Two paper experiment rules, which live never sets, size by the fill alone:
+    ``join_preexisting`` opens a copy of a position the source held before it
+    was copied with the add's own share, and ``follow_fill_only`` sizes every
+    later add of such a copy the same way.
     """
 
     reason = entry_precheck(
@@ -185,6 +205,7 @@ def decide_entry(
         position=position,
         allocation_active=allocation_active,
         source_price=decimal_or_zero(fill.get("price")),
+        join_preexisting=join_preexisting,
     )
     if reason is not None:
         return EntryDecision(reason=reason)
@@ -208,8 +229,14 @@ def decide_entry(
     price = execution_context.execution_price
     equity_usd = max(account_equity_usd, ZERO)
     allocation_usd = equity_usd * allocation_pct
+    joined = (
+        position is None
+        and join_preexisting
+        and is_preexisting_source_add(part.start_position, side=part.side)
+    )
     sizing = plan_entry_sizing(
         opening=position is None,
+        fill_only=joined or (position is not None and follow_fill_only),
         allocation_usd=allocation_usd,
         account_equity_usd=equity_usd,
         source_equity_usd=source_equity_usd,
@@ -243,6 +270,7 @@ def decide_entry(
         margin_usd=margin_from_notional(notional_usd, source_leverage),
         allocation_usd=allocation_usd,
         source_exposure_pct=source_exposure_pct,
+        joined=joined,
     )
 
 

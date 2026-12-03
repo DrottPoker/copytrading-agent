@@ -6,6 +6,36 @@ used to live in the README.
 
 ## 2026-12-03
 
+### Paper experiments next to the live rules
+
+Every paper account ran the same rules as live, so a rule change could only be
+measured by changing it for every account. Two candidates came out of three
+weeks of paper trading: about a fifth of the source entries were skipped
+because the source already held the position before it was followed, and
+copies of a source that was no longer copied stayed open until that source
+closed them.
+
+- **Experiment accounts.** A new paper account can be an experiment that
+  changes chosen rules on purpose, fixed for its lifetime. It runs next to the
+  accounts on the live rules against the same sources. Its key and label start
+  with `experiment_` and Experiment, every account list badges it, and the
+  account page and Analytics open with a warning that its results are no
+  forecast for live. Existing accounts stay on the live rules (migration
+  `e6a8c0d2f4b5`).
+- **Join on the next add.** When a source adds to a position it held before it
+  was followed, the experiment opens a copy with the add's own share instead
+  of skipping it, and later adds copy their own share only. The part the
+  source held before is never copied.
+- **A time limit for reduce-only sources.** Once a source is kept only to
+  close its copies, the experiment closes each copy at market after the set
+  number of hours, from 15 minutes to 30 days. Analytics counts these closes
+  apart from copied exits, and closed trades carry a Time limit flag.
+- **Kept apart from live.** An experiment's rules are part of its copy policy
+  fingerprint, so its fills never mix with the accounts on the live rules.
+  Live never applies them, so the copy engine version stays `2026-12-03.2`
+  and the parity registry lists no new difference: live is still in sync with
+  the accounts on the live rules.
+
 ### A score cap for edges too thin to copy
 
 Every copied trade pays a taker fee and slippage on the way in and out, so a

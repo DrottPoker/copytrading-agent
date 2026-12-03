@@ -168,6 +168,61 @@ def test_an_add_is_named_add_and_sized_against_the_target() -> None:
     assert decision.action == "add"
 
 
+def test_the_join_experiment_opens_a_preexisting_position_with_the_add_alone() -> None:
+    # The source held 300 coins before this 100 coin add.
+    part = entry_part(start_position="300", size="100")
+
+    decision = entry(part=part, join_preexisting=True)
+
+    # Only the add's share: 200 USD / 10,000 * 100 coins * 100 USD, not the
+    # 800 USD target of all 400 coins.
+    assert decision.approved
+    assert decision.joined
+    assert decision.action == "open"
+    assert decision.sizing is not None
+    assert decision.sizing.target_notional_usd == Decimal("800")
+    assert decision.notional_usd == Decimal("200")
+    # The live rules skip the same add.
+    assert entry(part=part).reason == copy_decision.PREEXISTING_SOURCE_POSITION
+
+
+def test_the_join_experiment_leaves_an_opening_of_a_new_position_as_it_is() -> None:
+    decision = entry(part=entry_part(size="100"), join_preexisting=True)
+
+    assert decision.approved
+    assert not decision.joined
+    assert decision.notional_usd == entry(part=entry_part(size="100")).notional_usd
+
+
+def test_the_join_experiment_never_opens_a_copy_of_a_reduce_only_source() -> None:
+    assert (
+        entry_precheck(
+            part=entry_part(start_position="300"),
+            position=None,
+            allocation_active=False,
+            source_price=Decimal("100"),
+            join_preexisting=True,
+        )
+        == copy_decision.ALLOCATION_INACTIVE
+    )
+
+
+def test_a_joined_copy_follows_later_adds_with_their_own_share_only() -> None:
+    position = CopyPosition(side="long", size=Decimal("2"))
+    part = entry_part(start_position="400", size="100")
+
+    joined = entry(position=position, part=part, follow_fill_only=True)
+    tracked = entry(position=position, part=part)
+
+    # The add's own 200 USD share; a target add would also chase 10 USD of the
+    # 800 USD gap to the 1,000 USD target.
+    assert joined.approved
+    assert joined.action == "add"
+    assert not joined.joined
+    assert joined.notional_usd == Decimal("200")
+    assert tracked.notional_usd == Decimal("210")
+
+
 def test_precheck_needs_no_prices() -> None:
     assert (
         entry_precheck(

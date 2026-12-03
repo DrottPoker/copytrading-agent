@@ -1,3 +1,14 @@
+/**
+ * Copy rules a paper experiment account changes on purpose, fixed when it is created. Live never
+ * applies them, so an experiment's results never predict live trading.
+ */
+export type PaperExperimentRules = {
+  /** An add to a position the source held before it was copied opens a copy sized by the add alone. */
+  joinPreexistingOnAdd: boolean;
+  /** Copies close at market once their source has been reduce only this many hours; null leaves it to the source. */
+  retainedSourceMaxHoldHours: string | null;
+};
+
 export type PaperTradingAccount = {
   key: string;
   label: string;
@@ -20,6 +31,8 @@ export type PaperTradingAccount = {
   appVersion?: string | null;
   policyFingerprint?: string | null;
   policyStartedAt?: string | null;
+  /** Null for an account on the live rules. */
+  experiment?: PaperExperimentRules | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -73,6 +86,10 @@ export type PaperPosition = {
   closeFillCount: number;
   openedAt: string;
   entryExecutionDelayMs: number;
+  /** An experiment joined the source's earlier position on an add; its adds copy their own size only. */
+  joinedPreexisting?: boolean;
+  /** When an experiment's time limit first saw the source reduce only; null while it is copied. */
+  sourceRetainedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -112,6 +129,8 @@ export type PaperCopyFill = {
   originalNotionalUsd: string | null;
   adjustedNotionalUsd: string | null;
   minOrderNotionalUsd: string | null;
+  /** The experiment rule that made this fill differ from the live rules. */
+  experimentRule?: string | null;
   filledAt: string;
   createdAt: string;
 };
@@ -200,6 +219,8 @@ export type PaperClosedTrade = {
   closeFillCount: number;
   isSourceLiquidation: boolean;
   isPaperLiquidation?: boolean;
+  /** An experiment's time limit closed it, not its source. */
+  isTimeLimitClose?: boolean;
   openedAt: string | null;
   closedAt: string;
   durationMs: number | null;

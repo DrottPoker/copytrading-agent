@@ -592,7 +592,7 @@ write the same `request_id` to the frontend container log. The dashboard shows
 that identifier with failed mutations. Use it to correlate a browser error
 with the upstream backend response without logging credentials or request bodies.
 
-The Alembic head for this update is `d5f7a9c1e3b4`. The chain includes the
+The Alembic head for this update is `e6a8c0d2f4b5`. The chain includes the
 funding-payment ledger, external account cash-flow ledger, cash-flow-adjusted
 performance snapshots, append-only live order attempts, and unified durable
 `live_copy_work` queue. It also adds transactional wallet fill revisions,
@@ -609,8 +609,11 @@ tags on paper accounts and fills (`e9c1a3b5d7f2`), the paper source-flat marker
 which earlier rows get from their action and the source fill direction they
 stored, the long and short exposure and BTC price of each paper equity
 snapshot (`c4e6a8b0d2f3`), which stay empty in earlier snapshots, so the
-dashboard's exposure history starts at the update, and the cost coverage of
-each wallet score (`d5f7a9c1e3b4`), which the next scoring run fills. The
+dashboard's exposure history starts at the update, the cost coverage of
+each wallet score (`d5f7a9c1e3b4`), which the next scoring run fills, and
+the paper experiment columns (`e6a8c0d2f4b5`): the experiment rules of a
+paper account, empty for every existing account, which stays on the live
+rules, and the late-join and time limit markers of paper positions. The
 equity scoring migration marks every materialized source trade set for one
 rebuild, so the first scoring run after it takes longer than usual. The paper
 and cache migrations only add columns and small tables; existing paper
@@ -622,7 +625,7 @@ does not replay the full historical fill table. The scoring migrations rebuild
 revision metadata and create indexes over the existing fill table, so they can
 take time on a multi-million-row deployment.
 
-The `current` command must show `d5f7a9c1e3b4` before the backend or workers
+The `current` command must show `e6a8c0d2f4b5` before the backend or workers
 are restarted.
 
 Fill imports before October 11, 2026 read a busy wallet's history oldest

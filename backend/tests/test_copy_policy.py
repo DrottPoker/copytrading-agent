@@ -14,6 +14,7 @@ from app.services.copy_policy import (
     copy_policy_settings,
     copy_policy_stamp,
 )
+from app.services.paper_experiments import PaperExperimentRules
 
 
 def settings(**overrides: object) -> Settings:
@@ -55,6 +56,25 @@ def test_equal_decimals_fingerprint_alike() -> None:
 
     assert copy_policy_settings(padded)["trading_copy_max_total_exposure_multiple"] == "3"
     assert copy_policy_fingerprint(whole) == copy_policy_fingerprint(padded)
+
+
+def test_an_experiment_runs_a_policy_of_its_own_and_leaves_the_shared_one_alone() -> None:
+    config = settings()
+    shared = copy_policy_fingerprint(config)
+    join = PaperExperimentRules(join_preexisting_on_add=True)
+    hold = PaperExperimentRules(retained_source_max_hold_hours=Decimal("24"))
+
+    assert copy_policy_fingerprint(config, None) == shared
+    assert not any(name.startswith("experiment.") for name in copy_policy_settings(config))
+    assert copy_policy_settings(config, join)["experiment.join_preexisting_on_add"] is True
+    assert copy_policy_fingerprint(config, join) != shared
+    assert copy_policy_fingerprint(config, hold) != shared
+    assert copy_policy_fingerprint(config, join) != copy_policy_fingerprint(config, hold)
+    # Equal limits fingerprint alike.
+    assert copy_policy_fingerprint(
+        config, PaperExperimentRules(retained_source_max_hold_hours=Decimal("24.0"))
+    ) == copy_policy_fingerprint(config, hold)
+    assert copy_policy_stamp(config, join).fingerprint == copy_policy_fingerprint(config, join)
 
 
 def test_a_new_engine_version_is_a_new_policy(monkeypatch: pytest.MonkeyPatch) -> None:
