@@ -1352,6 +1352,25 @@ What it does:
   average win and loss, payoff ratio, best and worst trade, and the current
   streak. Snapshots are kept for 35 days, so the curve of an older account
   starts 35 days back.
+- The PnL view of a paper account explains its curve. The curve is green
+  above zero and red below it. A stepped line shows the net PnL of closed
+  trades next to it, and the header splits the inspected moment into closed
+  trades plus open positions, where open positions is equity PnL minus
+  closed trades: the unrealized PnL of the positions open then, with the
+  fees and funding they paid and the closed part of a partially closed
+  position. The API lists the newest 200 closed trades, so for an account
+  with more the stepped line starts at the oldest listed one, lifted by the
+  net PnL of the trades before it. A dashed line follows the equity peak
+  and the area between it and the curve is shaded while equity is below it.
+  A dashed vertical line marks each move to another copy policy since the
+  reset: an earlier policy at its first fill, the current one at its
+  recorded start. A legend under the chart names the lines.
+- The time based charts (PnL, drawdown, exposure) label the time axis with
+  dates, or with the time of day over a range shorter than about a day,
+  each with a faint grid line. A box at the pointer repeats the inspected
+  values: the time, equity PnL, closed trades, open positions and the
+  distance from the peak, or the drawdown in dollars and percent. The header
+  shows the same values, so the arrow keys read them without a pointer.
 - The Exposure view of a paper account draws the net exposure, long minus
   short as a share of equity, over the same time ranges, with BTC's price
   change since the first sample of the range in a panel below on the same

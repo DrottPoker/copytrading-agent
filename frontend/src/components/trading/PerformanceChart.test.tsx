@@ -1,7 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { buildEquitySeries, type PerformancePoint } from "@/lib/trading/performance";
+import { buildClosedPnlSeries, buildEquitySeries, type PerformancePoint } from "@/lib/trading/performance";
 import { paperPerformance } from "@/test/tradingFixtures";
 
 import { PerformanceChart } from "./PerformanceChart";
@@ -18,6 +18,15 @@ function points(values: number[]): PerformancePoint[] {
       tradeValue,
       value: cumulative,
     };
+  });
+}
+
+/** Closed trades at the given times, each with its net PnL. */
+function closes(entries: Array<[string, number]>): PerformancePoint[] {
+  let cumulative = 0;
+  return entries.map(([closedAt, tradeValue], index) => {
+    cumulative += tradeValue;
+    return { closedAt, coin: "BTC", id: `close-${index}`, timestamp: Date.parse(closedAt), tradeValue, value: cumulative };
   });
 }
 
@@ -55,6 +64,80 @@ describe("PerformanceChart", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "7D" }));
     expect(screen.getByRole("img", { name: /Chart of 5 equity samples/ })).toBeInTheDocument();
+  });
+
+  it("splits equity PnL into closed trades and open positions and draws the legend", () => {
+    const equity = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
+    const trades = closes([
+      ["2026-01-01T00:07:00Z", 10],
+      ["2026-01-01T00:12:00Z", 15],
+    ]);
+    render(
+      <PerformanceChart
+        closedPnl={buildClosedPnlSeries(trades, { closedNetUsd: 25, tradeCount: 2 })}
+        equity={equity}
+        markers={[{ id: "a1b2", label: "Copy policy a1b2, engine 2026-12-03", timestamp: Date.parse("2026-01-01T00:08:00Z") }]}
+        trades={trades}
+      />,
+    );
+
+    // Live mark: equity PnL 40, of which 25 is closed and 15 still open.
+    expect(screen.getByText("+$40.00")).toBeInTheDocument();
+    expect(screen.getByText("+$25.00")).toBeInTheDocument();
+    expect(screen.getByText("+$15.00")).toBeInTheDocument();
+
+    const legend = within(screen.getByRole("list"));
+    expect(legend.getByText("Equity PnL")).toBeInTheDocument();
+    expect(legend.getByText("Closed trades")).toBeInTheDocument();
+    expect(legend.getByText("Equity peak, shaded while below it")).toBeInTheDocument();
+    expect(legend.getByText("Copy policy change")).toBeInTheDocument();
+
+    // The time axis: the date at midnight, the time of day after it.
+    expect(screen.getByText("Jan 1")).toBeInTheDocument();
+    expect(screen.getByText("00:15")).toBeInTheDocument();
+
+    // Back to 00:10, the first sample under the new policy: 0 equity PnL, 10 closed, 10 lost on open positions.
+    const chart = screen.getByRole("img", { name: /Chart of 5 equity samples/ });
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(screen.getByText(/Copy policy a1b2, engine 2026-12-03 from here/)).toBeInTheDocument();
+    expect(screen.getByText("+$10.00")).toBeInTheDocument();
+    expect(screen.getByText("−$10.00")).toBeInTheDocument();
+  });
+
+  it("leaves the split out where the closed trade level is not known", () => {
+    const equity = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
+    const trades = closes([["2026-01-01T00:12:00Z", 15]]);
+    render(
+      <PerformanceChart
+        closedPnl={buildClosedPnlSeries(trades, { closedNetUsd: 25, tradeCount: 2 })}
+        equity={equity}
+        trades={trades}
+      />,
+    );
+
+    expect(screen.getByText("open positions")).toBeInTheDocument();
+    expect(screen.getByText("+$25.00")).toBeInTheDocument();
+
+    // 00:10 is before the oldest listed close, so the level there is unknown.
+    const chart = screen.getByRole("img", { name: /Chart of 5 equity samples/ });
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(screen.queryByText("open positions")).not.toBeInTheDocument();
+  });
+
+  it("shows a box with the values at the pointer and removes it when the pointer leaves", () => {
+    const equity = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
+    render(
+      <PerformanceChart closedPnl={buildClosedPnlSeries([], { closedNetUsd: 0, tradeCount: 0 })} equity={equity} trades={[]} />,
+    );
+    const chart = screen.getByRole("img", { name: /Chart of 5 equity samples/ });
+
+    expect(screen.queryByText("Open positions")).not.toBeInTheDocument();
+    fireEvent.pointerMove(chart, { clientX: 0 });
+    expect(screen.getByText("Open positions")).toBeInTheDocument();
+    fireEvent.pointerLeave(chart);
+    expect(screen.queryByText("Open positions")).not.toBeInTheDocument();
   });
 
   it("shows net exposure beside BTC's change and inspects both with the keyboard", () => {

@@ -23,6 +23,63 @@ export function percentTickDecimals(ticks: number[]) {
   return 2;
 }
 
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const TIME_TICK_STEPS = [
+  15 * MINUTE_MS,
+  30 * MINUTE_MS,
+  HOUR_MS,
+  2 * HOUR_MS,
+  3 * HOUR_MS,
+  6 * HOUR_MS,
+  12 * HOUR_MS,
+  DAY_MS,
+  2 * DAY_MS,
+  3 * DAY_MS,
+  5 * DAY_MS,
+  7 * DAY_MS,
+  14 * DAY_MS,
+  30 * DAY_MS,
+];
+
+export type TimeTick = { daily: boolean; timestamp: number };
+
+/**
+ * Round times between `start` and `end`, at most `maxCount` of them, counted
+ * from local midnight so a tick falls on the hour or the day. `daily` ticks are
+ * a day or more apart and are labelled with the date instead of the time.
+ */
+export function timeTicks(start: number, end: number, maxCount: number): TimeTick[] {
+  const span = end - start;
+  if (span <= 0 || maxCount < 1) {
+    return [];
+  }
+  const month = TIME_TICK_STEPS[TIME_TICK_STEPS.length - 1];
+  // A step fits when the range holds fewer than `maxCount` of it; past the list, whole months.
+  const step =
+    TIME_TICK_STEPS.find((value) => span / value < maxCount) ?? (Math.floor(span / (maxCount * month)) + 1) * month;
+  const daily = step >= DAY_MS;
+  const midnight = new Date(start);
+  midnight.setHours(0, 0, 0, 0);
+  const ticks: TimeTick[] = [];
+  if (daily) {
+    // Whole local days, so a daylight saving change does not shift the ticks off midnight.
+    const days = step / DAY_MS;
+    for (const day = new Date(midnight); day.getTime() <= end; day.setDate(day.getDate() + days)) {
+      if (day.getTime() >= start) {
+        ticks.push({ daily, timestamp: day.getTime() });
+      }
+    }
+    return ticks;
+  }
+  const first = midnight.getTime() + Math.ceil((start - midnight.getTime()) / step) * step;
+  for (let timestamp = first; timestamp <= end; timestamp += step) {
+    ticks.push({ daily, timestamp });
+  }
+  return ticks;
+}
+
 /** Index of the sample whose x position is nearest to `x`. */
 export function nearestIndex(count: number, xFor: (index: number) => number, x: number) {
   let nearest = 0;

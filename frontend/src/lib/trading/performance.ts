@@ -102,6 +102,50 @@ export function buildPerformanceTimeline(trades: ClosedTradeRow[]): PerformanceP
     });
 }
 
+/**
+ * Net PnL of the closed trades over time: a level that steps at every close.
+ * `knownFrom` is null when every trade since the reset is listed, so the level
+ * starts at zero; otherwise the level is known from the oldest listed close on.
+ */
+export type ClosedPnlSeries = {
+  knownFrom: number | null;
+  /** Oldest first; `value` is the level from that close on. */
+  steps: Array<{ timestamp: number; value: number }>;
+};
+
+/**
+ * The closed trade level behind the equity curve. The server lists only the
+ * newest trades, while `closedNetUsd` and `tradeCount` cover all of them, so the
+ * listed steps are lifted by the net PnL of the trades that are not listed.
+ */
+export function buildClosedPnlSeries(
+  trades: PerformancePoint[],
+  { closedNetUsd, tradeCount }: { closedNetUsd: number; tradeCount: number },
+): ClosedPnlSeries {
+  const listedNetUsd = trades.length > 0 ? trades[trades.length - 1].value : 0;
+  const complete = tradeCount <= trades.length;
+  const baseUsd = complete ? 0 : closedNetUsd - listedNetUsd;
+  return {
+    knownFrom: complete ? null : (trades[0]?.timestamp ?? Infinity),
+    steps: trades.map((trade) => ({ timestamp: trade.timestamp, value: baseUsd + trade.value })),
+  };
+}
+
+/** The closed trade level at a time, or null before the level is known. */
+export function closedPnlAt(series: ClosedPnlSeries, timestamp: number): number | null {
+  if (series.knownFrom !== null && timestamp < series.knownFrom) {
+    return null;
+  }
+  let value = 0;
+  for (const step of series.steps) {
+    if (step.timestamp > timestamp) {
+      break;
+    }
+    value = step.value;
+  }
+  return value;
+}
+
 export function summarizeTrades(values: number[]): TradeSummary {
   const wins = values.filter((value) => value > 0);
   const losses = values.filter((value) => value < 0);

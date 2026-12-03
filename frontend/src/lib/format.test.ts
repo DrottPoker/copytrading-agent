@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   formatCompact,
   formatDateTime,
+  formatDay,
   formatClock,
   formatDuration,
+  formatHourMinute,
   formatMultiple,
   formatPercent,
   formatPercentNumber,
@@ -104,6 +106,16 @@ describe("time formatting", () => {
     expect(formatClock(3_723_000)).toBe("1:02:03");
     expect(formatClock(-5_000)).toBe("0:00");
     expect(formatClock(null)).toBe("-");
+  });
+});
+
+describe("chart axis labels", () => {
+  it("formats the day and the time of day apart", () => {
+    expect(formatDay("2026-10-10T23:51:05Z")).toBe("Oct 10");
+    expect(formatHourMinute("2026-10-10T23:51:05Z")).toBe("23:51");
+    expect(formatHourMinute("2026-10-10T00:05:00Z")).toBe("00:05");
+    expect(formatDay(null)).toBe("-");
+    expect(formatHourMinute(null)).toBe("-");
   });
 });
 

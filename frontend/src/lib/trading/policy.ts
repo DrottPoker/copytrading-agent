@@ -1,4 +1,4 @@
-import { decimal, formatDateTime, formatInteger, pluralize } from "@/lib/format";
+import { dateMs, decimal, formatDateTime, formatInteger, pluralize } from "@/lib/format";
 import type { PaperAccountPerformanceResponse, PaperPolicySegment } from "@/types/paper";
 
 import type { AccountNotice, PolicySegmentRow } from "./types";
@@ -43,6 +43,46 @@ export function describePolicyChanges(segment: PaperPolicySegment): string {
     return "None";
   }
   return segment.changedSettings.map((name) => CHANGE_LABELS[name] ?? name).join(", ");
+}
+
+/** A moment the equity chart marks on its time axis. */
+export type ChartMarker = { id: string; label: string; timestamp: number };
+
+/**
+ * When the account moved to another copy policy since its reset. An earlier
+ * policy is placed at its first fill, the only time kept for it; the current
+ * one at its recorded start, which also marks a policy that has no fill yet.
+ */
+export function policyChangeMarkers(performance: PaperAccountPerformanceResponse): ChartMarker[] {
+  const startedAt = dateMs(performance.statsStartedAt);
+  const markers: ChartMarker[] = [];
+  let currentListed = false;
+  performance.policySegments.forEach((segment, index) => {
+    if (segment.policyFingerprint === null) {
+      return;
+    }
+    currentListed = currentListed || segment.isCurrent;
+    if (index === 0) {
+      // The policy the account was reset under is no change.
+      return;
+    }
+    const at = segment.isCurrent && performance.policyStartedAt ? performance.policyStartedAt : segment.firstFilledAt;
+    markers.push({
+      id: segment.policyFingerprint,
+      label: `Copy policy ${segment.policyFingerprint}${segment.engineVersion ? `, engine ${segment.engineVersion}` : ""}`,
+      timestamp: dateMs(at),
+    });
+  });
+  if (!currentListed && performance.policyStartedAt && performance.policySegments.length > 0) {
+    markers.push({
+      id: performance.policyFingerprint,
+      label: `Copy policy ${performance.policyFingerprint}, no fills yet`,
+      timestamp: dateMs(performance.policyStartedAt),
+    });
+  }
+  return markers
+    .filter((marker) => marker.timestamp > startedAt)
+    .sort((left, right) => left.timestamp - right.timestamp);
 }
 
 /** Warns when the statistics since the reset mix fills of more than one copy policy. */

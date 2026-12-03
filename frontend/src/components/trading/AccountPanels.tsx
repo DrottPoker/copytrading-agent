@@ -19,10 +19,12 @@ import { formatCapitalMode } from "@/lib/trading/labels";
 import {
   formatNetExposure,
   marketNetExposure,
+  type ClosedPnlSeries,
   type EquityPoint,
   type PerformanceAnalytics,
   type PerformancePoint,
 } from "@/lib/trading/performance";
+import type { ChartMarker } from "@/lib/trading/policy";
 import type { AccountOption, AccountView } from "@/lib/trading/types";
 import type { PaperTradingPolicy } from "@/types/paper";
 import type { LiveRiskLimits } from "@/types/trading";
@@ -31,14 +33,18 @@ import { PerformanceChart } from "./PerformanceChart";
 
 export function PerformancePanel({
   analytics,
+  closedPnl = null,
   equity,
   error,
+  markers = [],
   meta,
   points,
 }: {
   analytics: PerformanceAnalytics;
+  closedPnl?: ClosedPnlSeries | null;
   equity: EquityPoint[] | null;
   error?: string | null;
+  markers?: ChartMarker[];
   meta: ReactNode;
   points: PerformancePoint[];
 }) {
@@ -130,7 +136,7 @@ export function PerformancePanel({
           {error}
         </p>
       ) : null}
-      <PerformanceChart equity={equity} trades={points} />
+      <PerformanceChart closedPnl={closedPnl} equity={equity} markers={markers} trades={points} />
       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line pt-3 sm:grid-cols-3 lg:grid-cols-6">
         {stats.map((stat) => (
           <div key={stat.label} className="min-w-0">
