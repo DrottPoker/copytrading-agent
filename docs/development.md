@@ -143,12 +143,16 @@ over time and must predict live:
 - Put a rule that paper and live share in
   `backend/app/services/copy_decision.py` and call it from both engines.
 - Bump `COPY_ENGINE_VERSION` in `backend/app/services/copy_policy.py` to the
-  date of the change whenever code changes what paper or live copies, or how
-  paper simulates it. A second change on the same day appends `.2`, a third
-  `.3`, so versions still sort by time. Paper fills carry the version in their policy
-  fingerprint, so results before and after the change stay apart. A changed
-  setting needs no bump: settings named `trading_copy_*` or `paper_copy_*`, and
-  those in `EXTRA_POLICY_SETTINGS`, are part of the fingerprint already.
+  date of the change whenever code changes what paper or live copies, how
+  paper simulates it, or how a wallet is scored: the score picks the sources
+  and sizes their allocations. A second change on the same day appends `.2`, a
+  third `.3`, so versions still sort by time. Paper fills carry the version in
+  their policy fingerprint, so results before and after the change stay apart.
+  A changed setting needs no bump: settings named `trading_copy_*`,
+  `paper_copy_*` or `scoring_*`, and those in `EXTRA_POLICY_SETTINGS`, are
+  part of the fingerprint already. A new setting with one of these prefixes
+  that changes no decision, such as how often a job runs, goes into
+  `NON_POLICY_SETTINGS`.
 - Compare the change with live. List every rule paper applies that live does
   not, or the other way round, in `PARITY_GAPS` in
   `backend/app/services/copy_parity.py`, and remove an entry in the change

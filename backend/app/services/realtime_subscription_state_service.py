@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -11,6 +12,8 @@ from app.db.models import Setting
 REALTIME_SUBSCRIPTION_STATE_KEY = "realtime_subscription_state"
 # Sources the exit watcher polls because they hold copies but no realtime slot.
 EXIT_WATCH_STATE_KEY = "copy_exit_watch_state"
+# The exit watch state counts as stale after this many of its poll intervals.
+EXIT_WATCH_STALE_POLL_INTERVALS = 3
 ACTIVE_SUBSCRIPTION_STATUSES = frozenset({"connecting", "connected"})
 SUBSCRIPTION_STATUSES = ACTIVE_SUBSCRIPTION_STATUSES | frozenset({"idle", "disconnected"})
 
@@ -68,12 +71,16 @@ async def mark_exit_watch_state(
     *,
     watched_wallets: list[str] | tuple[str, ...],
     worker_instance_id: str,
+    poll_interval_seconds: float,
     observed_at: datetime | None = None,
 ) -> None:
+    """Store the watched sources and how often the watcher polls them right now."""
+
     now = observed_at or datetime.now(UTC)
     value = {
         "watchedWallets": normalize_wallets(watched_wallets),
         "workerInstanceId": worker_instance_id,
+        "pollIntervalSeconds": poll_interval_seconds,
         "updatedAt": now.isoformat(),
     }
     stmt = insert(Setting).values(key=EXIT_WATCH_STATE_KEY, value=value)
@@ -129,16 +136,28 @@ def parse_exit_watched_wallets(
     stale_after_seconds: int,
     now: datetime | None = None,
 ) -> frozenset[str]:
-    """The sources the exit watcher polls, or none when its state went stale."""
+    """The sources the exit watcher polls, or none when its state went stale.
+
+    The watcher slows down when it follows many sources, so its state is stale
+    only after several of its own poll intervals passed without an update.
+    """
 
     observed_at = now or datetime.now(UTC)
     updated_at = parse_datetime(value.get("updatedAt"))
-    if (
-        updated_at is None
-        or max((observed_at - updated_at).total_seconds(), 0) > stale_after_seconds
-    ):
+    stale_after = max(
+        float(stale_after_seconds),
+        EXIT_WATCH_STALE_POLL_INTERVALS * exit_watch_poll_interval_seconds(value),
+    )
+    if updated_at is None or max((observed_at - updated_at).total_seconds(), 0) > stale_after:
         return frozenset()
     return frozenset(normalize_wallets(value.get("watchedWallets")))
+
+
+def exit_watch_poll_interval_seconds(value: dict[str, Any]) -> float:
+    interval = value.get("pollIntervalSeconds")
+    if isinstance(interval, bool) or not isinstance(interval, int | float):
+        return 0.0
+    return float(interval) if math.isfinite(interval) and interval > 0 else 0.0
 
 
 def parse_realtime_subscription_state(

@@ -19,6 +19,7 @@
     "market_price_cache_dexes": [],
     "source_state_cache_max_age_seconds": 15,
     "source_state_refresh_seconds": 5,
-    "exit_watch_seconds": 5
+    "exit_watch_seconds": 5,
+    "exit_watch_max_budget_share": 0.25
   }
 }

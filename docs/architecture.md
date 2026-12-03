@@ -161,10 +161,15 @@ Trading worker responsibilities:
   when a source is first watched, the watcher imports the source's fills since
   its last complete poll through `userFillsByTime` and requests paper and live
   copy recovery for that source. A failed import keeps the change for the next
-  pass. The watched wallets are stored in `copy_exit_watch_state` and shown as
-  `exit_watch` monitor status. A close and a reopen to at least the old size
-  between two passes looks unchanged; the pool fill import brings that close
-  minutes later.
+  pass. The watcher may use at most `trading_copy_exit_watch_max_budget_share`
+  (default 0.25) of the info request budget its process draws from: when a
+  pass has more polls than that share covers at the configured interval, the
+  next pass waits longer (`exit_watch_interval_seconds`), and the worker logs
+  the interval when it changes. The watched wallets and the current interval
+  are stored in `copy_exit_watch_state` and shown as `exit_watch` monitor
+  status; a slowed watch counts as fresh for three of its own intervals. A
+  close and a reopen to at least the old size between two passes looks
+  unchanged; the pool fill import brings that close minutes later.
 - Check the desired realtime subscription list every
   `realtime_subscription_refresh_seconds`; keep the current WebSocket open when
   the list is unchanged. A changed list is applied on the open connection:
@@ -996,11 +1001,19 @@ coverage is the gross realized PnL, before the wallet's own fees, divided by
 that cost; the copy pays its own fees, so the wallet's fees would otherwise
 count twice. Below `copyability.cost_coverage_cap.min_ratio` (1.5x) the final
 score is capped proportionally from `copyability.cost_coverage_cap.max_score`
-(45) down to 0. The cap is not a weighted copyability input, so it leaves the
+(45) down to 0. The cap drops a score below the copy floor in one step, so a
+wallet that is already an active copy source
+(`watched_wallets.copy_eligibility_started_at`, the marker the rank margin of
+the copy set uses) is capped only below
+`copyability.cost_coverage_cap.retain_ratio` (1.2x), and has to reach the
+minimum ratio again once it has been dropped. Scoring reads the marker as
+`WalletScoreMetrics.copy_source`; a retain ratio above the minimum has no
+effect. The cap is not a weighted copyability input, so it leaves the
 copyability component unchanged, and the detail modal lists it as an input
 with the `cap` effect. Changing it changes which wallets rank into the copy set, for
-paper and live alike, so it is not a parity gap, and the wallet ranking is not
-part of the copy policy fingerprint (see `copy_policy.py`).
+paper and live alike, so it is not a parity gap. The scoring settings are part
+of the copy policy fingerprint (see `copy_policy.py`), so a changed threshold
+starts a new policy.
 
 Sample size is handled by a minimum of 20 closed trades (sample cap and
 low-sample penalty below it) and by shrinkage: profitability, consistency, and
@@ -1045,7 +1058,8 @@ window before the cutoff, using equity inputs from the latest snapshot within a
 week. Historical live equity is unknown, so recomputed copy sizes use
 `copyability.reference_equity_usd`, and historical fee terms are unknown, so
 the cost coverage cap prices recomputed trades with today's market fee terms,
-read once per run. The outcome is each wallet's realized net
+read once per run, and applies the minimum ratio to every wallet, since the
+copy set of a past day is unknown. The outcome is each wallet's realized net
 PnL over the horizon divided by its equity at the cutoff. The report compares
 the mean outcome of the top-ranked wallets with all evaluable wallets, gives the
 percentile of the top selection among seeded random selections of the same

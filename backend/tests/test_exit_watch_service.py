@@ -5,9 +5,11 @@ from typing import Any
 
 import pytest
 
+from app.core.config import Settings
 from app.services.exit_watch_service import (
     ExitWatchState,
     WatchedPosition,
+    exit_watch_interval_seconds,
     source_exit_detected,
     watch_source_exits,
 )
@@ -99,6 +101,7 @@ async def test_the_watch_polls_each_dex_once_and_reports_exits() -> None:
         ("0xsteady", "xyz"),
     ]
     assert watch_pass.watched_sources == ("0xnew", "0xreduced", "0xsteady")
+    assert watch_pass.poll_requests == 4
     assert watch_pass.triggered == {
         "0xnew": {"ETH": None},
         "0xreduced": {"BTC": WatchedPosition(side="long", size=Decimal("4"))},
@@ -127,3 +130,66 @@ async def test_a_failed_poll_keeps_the_last_observation_and_sources_that_leave_a
     assert watch_pass.failed_sources == ("0xflaky",)
     assert watch_pass.triggered == {}
     assert state.observations == {"0xflaky": {"BTC": LONG_10}}
+
+
+def budget_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "hyperliquid_info_shared_budget_enabled": True,
+        "hyperliquid_info_shared_weight_per_minute": 1100,
+        "trading_copy_exit_watch_seconds": 5,
+        "trading_copy_exit_watch_max_budget_share": 0.25,
+    }
+    return Settings(_env_file=None, **(values | overrides))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("poll_requests", [0, 1, 11])
+def test_the_watch_keeps_its_interval_while_the_polls_fit_their_budget_share(
+    poll_requests: int,
+) -> None:
+    # A quarter of 1100 weight a minute covers 11 polls of weight 2 every 5 seconds.
+    assert exit_watch_interval_seconds(
+        poll_requests=poll_requests, settings=budget_settings()
+    ) == pytest.approx(5)
+
+
+def test_more_watched_sources_than_the_share_covers_stretch_the_interval() -> None:
+    settings = budget_settings()
+
+    # 40 polls a pass cost 80 weight; at 275 weight a minute a pass fits every 17.5 seconds.
+    assert exit_watch_interval_seconds(poll_requests=40, settings=settings) == pytest.approx(
+        80 * 60 / 275
+    )
+    # The polls then use exactly their share, however many sources are watched.
+    for poll_requests in (12, 40, 400):
+        interval = exit_watch_interval_seconds(poll_requests=poll_requests, settings=settings)
+        assert poll_requests * 2 * 60 / interval == pytest.approx(275)
+
+
+def test_the_interval_follows_the_budget_the_process_draws_from() -> None:
+    shared = budget_settings(hyperliquid_info_shared_weight_per_minute=550)
+    local = budget_settings(
+        hyperliquid_info_shared_budget_enabled=False,
+        hyperliquid_info_weight_per_minute=550,
+    )
+    unlimited = budget_settings(
+        hyperliquid_info_shared_budget_enabled=False,
+        hyperliquid_info_weight_per_minute=0,
+    )
+
+    assert exit_watch_interval_seconds(poll_requests=40, settings=shared) == pytest.approx(
+        80 * 60 / 137.5
+    )
+    assert exit_watch_interval_seconds(poll_requests=40, settings=local) == pytest.approx(
+        80 * 60 / 137.5
+    )
+    # Without a local budget the exchange's IP limit of 1200 a minute still bounds the polls.
+    assert exit_watch_interval_seconds(poll_requests=40, settings=unlimited) == pytest.approx(
+        80 * 60 / 300
+    )
+
+
+def test_a_larger_share_lets_the_watch_poll_more_often() -> None:
+    assert exit_watch_interval_seconds(
+        poll_requests=40,
+        settings=budget_settings(trading_copy_exit_watch_max_budget_share=1),
+    ) == pytest.approx(5)

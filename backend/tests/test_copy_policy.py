@@ -21,10 +21,15 @@ def settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **overrides)  # type: ignore[arg-type]
 
 
-def test_the_policy_covers_copy_rules_simulation_and_shared_loss_limits() -> None:
+def test_the_policy_covers_copy_rules_scoring_simulation_and_shared_loss_limits() -> None:
     for name in (
         "trading_copy_max_entry_age_seconds",
         "trading_copy_exit_watch_seconds",
+        "trading_copy_exit_watch_max_budget_share",
+        "scoring_window_days",
+        "scoring_weight_pnl",
+        "scoring_equity_enabled",
+        "scoring_copyability_cost_coverage_min_ratio",
         "paper_copy_fee_rate",
         "paper_copy_order_book_fills",
         "max_realtime_wallets",
@@ -35,8 +40,19 @@ def test_the_policy_covers_copy_rules_simulation_and_shared_loss_limits() -> Non
 
     assert "paper_copy_accounts" not in COPY_POLICY_SETTING_NAMES
     assert "paper_copy_enabled" not in COPY_POLICY_SETTING_NAMES
-    # The ranking moves with every source fill, so its settings are no part of it.
-    assert not any(name.startswith("scoring_") for name in COPY_POLICY_SETTING_NAMES)
+    # How often and how fast scoring runs changes no score.
+    for name in (
+        "scoring_enabled",
+        "scoring_run_on_worker_start",
+        "scoring_interval_seconds",
+        "scoring_equity_refresh_hours",
+        "scoring_equity_max_wallets_per_run",
+        "scoring_equity_concurrency",
+        "scoring_current_drawdown_concurrency",
+        "scoring_current_drawdown_run_timeout_seconds",
+        "scoring_current_drawdown_user_abstraction_refresh_hours",
+    ):
+        assert name not in COPY_POLICY_SETTING_NAMES
 
 
 def test_the_fingerprint_changes_with_a_rule_but_not_with_a_switch_or_a_deploy() -> None:
@@ -47,7 +63,9 @@ def test_the_fingerprint_changes_with_a_rule_but_not_with_a_switch_or_a_deploy()
     assert copy_policy_fingerprint(settings(paper_copy_fee_rate=Decimal("0.0005"))) != base
     assert copy_policy_fingerprint(settings(paper_copy_enabled=False)) == base
     assert copy_policy_fingerprint(settings(app_version="2026-12-03 abc1234")) == base
-    assert copy_policy_fingerprint(settings(scoring_min_trades=7)) == base
+    # The score picks the sources, so a scoring rule is a copy rule.
+    assert copy_policy_fingerprint(settings(scoring_min_trades=7)) != base
+    assert copy_policy_fingerprint(settings(scoring_interval_seconds=1234)) == base
 
 
 def test_equal_decimals_fingerprint_alike() -> None:
@@ -108,10 +126,11 @@ def test_policy_changes_name_the_engine_then_the_settings() -> None:
         first_app_version="v2",
     )
 
+    # A setting the previous policy did not record has no earlier value to name.
     assert copy_policy_changes(previous, current) == [
         "engine_version",
-        "added",
         "changed",
         "removed",
+        "new_settings",
     ]
     assert copy_policy_changes(current, current) == []

@@ -139,6 +139,7 @@
     },
     "cost_coverage_cap": {
       "min_ratio": 1.5,
+      "retain_ratio": 1.2,
       "max_score": 45,
       "slippage_bps": 5
     },

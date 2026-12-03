@@ -11,6 +11,11 @@ for paper and live alike.
 A close and a reopen to at least the old size between two polls looks like an
 unchanged position. The pool fill import still brings that close, a few
 minutes later instead of seconds.
+
+Every poll costs info request weight, and the number of watched sources has no
+limit of its own. `exit_watch_interval_seconds` therefore stretches the time
+between two passes once the polls would take more than their share of the
+budget, so the watch never crowds out the fill imports and scoring.
 """
 
 import asyncio
@@ -22,7 +27,9 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.integrations.hyperliquid_client import HyperliquidClient
+from app.core.config import Settings
+from app.integrations.hyperliquid_client import LIGHT_INFO_REQUEST_WEIGHT, HyperliquidClient
+from app.integrations.hyperliquid_info_budget import info_budget_weight_per_minute
 from app.services.copy_signal_service import (
     SourceCurrentPosition,
     dex_from_coin,
@@ -34,6 +41,9 @@ from app.services.paper_trading_service import open_copy_market_select
 logger = logging.getLogger(__name__)
 
 SIZE_EPSILON = Decimal("0.00000001")
+# One position poll is one clearinghouseState request.
+POLL_REQUEST_WEIGHT = LIGHT_INFO_REQUEST_WEIGHT
+SECONDS_PER_MINUTE = 60
 
 
 @dataclass(frozen=True)
@@ -71,6 +81,8 @@ class ExitWatchPass:
     # record once that is done. Until then the next pass sees the change again.
     triggered: dict[str, SourcePositions]
     failed_sources: tuple[str, ...]
+    # Position polls the pass sent: one per watched source and perp dex.
+    poll_requests: int = 0
 
 
 async def load_exit_watch_markets(
@@ -177,4 +189,23 @@ async def watch_source_exits(
         watched_sources=tuple(sorted(watched)),
         triggered=triggered,
         failed_sources=tuple(sorted(failed)),
+        poll_requests=len(requests),
     )
+
+
+def exit_watch_interval_seconds(*, poll_requests: int, settings: Settings) -> float:
+    """Seconds until the next pass: the configured interval, or longer to stay in budget.
+
+    The polls of one pass may use `trading_copy_exit_watch_max_budget_share` of
+    the info request budget. With more watched sources than that share covers at
+    the configured interval, the passes come further apart instead.
+    """
+
+    configured = float(settings.trading_copy_exit_watch_seconds)
+    allowed_weight_per_minute = (
+        info_budget_weight_per_minute(settings) * settings.trading_copy_exit_watch_max_budget_share
+    )
+    if poll_requests <= 0 or allowed_weight_per_minute <= 0:
+        return configured
+    pass_weight = poll_requests * POLL_REQUEST_WEIGHT
+    return max(configured, pass_weight * SECONDS_PER_MINUTE / allowed_weight_per_minute)

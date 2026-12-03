@@ -450,6 +450,19 @@ def info_usage_snapshot(settings: Settings) -> dict[str, Any]:
     return INFO_BUDGET.usage_snapshot(weight_per_minute=settings.hyperliquid_info_weight_per_minute)
 
 
+def info_budget_weight_per_minute(settings: Settings) -> int:
+    """The configured weight per minute this process's info requests draw from.
+
+    That is the bucket every process shares, or this process's own budget when
+    the shared one is turned off. A local budget of 0 is unlimited, so the IP
+    limit of the exchange stands in for it.
+    """
+
+    if settings.hyperliquid_info_shared_budget_enabled:
+        return settings.hyperliquid_info_shared_weight_per_minute
+    return settings.hyperliquid_info_weight_per_minute or HYPERLIQUID_IP_WEIGHT_LIMIT_PER_MINUTE
+
+
 def shared_info_budget_key(settings: Settings) -> str:
     return f"hyperliquid:info_budget:{settings.hyperliquid_network}"
 

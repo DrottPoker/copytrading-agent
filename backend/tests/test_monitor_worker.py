@@ -1763,7 +1763,7 @@ async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_request
     )
     excluded: list[set[str]] = []
     caught_up: list[str] = []
-    persisted: list[tuple[str, ...]] = []
+    persisted: list[tuple[tuple[str, ...], float]] = []
 
     async def fake_markets(_session: object, *, excluded_sources: set[str]) -> dict:
         excluded.append(set(excluded_sources))
@@ -1774,9 +1774,13 @@ async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_request
         return FillCatchUpResult(status="imported", inserted=0)
 
     async def fake_mark_state(
-        _session: object, *, watched_wallets: tuple[str, ...], **_kwargs: object
+        _session: object,
+        *,
+        watched_wallets: tuple[str, ...],
+        poll_interval_seconds: float,
+        **_kwargs: object,
     ) -> None:
-        persisted.append(watched_wallets)
+        persisted.append((watched_wallets, poll_interval_seconds))
 
     class FakeClient:
         async def clearinghouse_state(self, *, user: str, dex: str | None = None) -> dict:
@@ -1793,7 +1797,7 @@ async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_request
         await monitor_worker.run_copy_exit_watch_once(
             sessionmaker=dummy_sessionmaker,
             redis=object(),
-            settings=SimpleNamespace(),
+            settings=Settings(_env_file=None),
             client=FakeClient(),  # type: ignore[arg-type]
             state=state,
             allocation_cache=allocation_cache,
@@ -1809,8 +1813,64 @@ async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_request
     assert caught_up == ["0xretained"]
     assert paper_requests.take() == ["0xretained"]
     assert live_requests.take() == ["0xretained"]
-    assert persisted == [("0xretained",), ("0xretained",)]
+    # One poll a pass fits the budget share, so the configured interval stands.
+    assert persisted == [(("0xretained",), 5.0), (("0xretained",), 5.0)]
     assert state.observations == {"0xretained": {"BTC": None}}
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_loop_slows_down_when_it_watches_more_than_its_budget_share(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stop_event = asyncio.Event()
+    passes = iter([40, 40, 1])
+    sleeps: list[float] = []
+
+    async def fake_once(**_kwargs: object) -> Any:
+        return SimpleNamespace(poll_requests=next(passes))
+
+    async def fake_sleep(_stop_event: asyncio.Event, seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            stop_event.set()
+
+    class FakeInfoClient:
+        def __init__(self, _settings: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeInfoClient:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(monitor_worker, "run_copy_exit_watch_once", fake_once)
+    monkeypatch.setattr(monitor_worker, "sleep_until_stop", fake_sleep)
+    monkeypatch.setattr(monitor_worker, "HyperliquidClient", FakeInfoClient)
+    settings = Settings(
+        _env_file=None,
+        hyperliquid_info_shared_budget_enabled=True,
+        hyperliquid_info_shared_weight_per_minute=1100,
+        trading_copy_exit_watch_seconds=5,
+        trading_copy_exit_watch_max_budget_share=0.25,
+    )
+
+    with caplog.at_level(logging.INFO, logger=monitor_worker.logger.name):
+        await monitor_worker.run_copy_exit_watch_loop(
+            sessionmaker=dummy_sessionmaker,
+            redis=object(),
+            stop_event=stop_event,
+            settings=settings,
+            copy_resources=SimpleNamespace(allocation_cache=None),  # type: ignore[arg-type]
+            runtime=monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",)),
+            recovery_requests=(),
+        )
+
+    # 40 polls of weight 2 against a quarter of 1100 a minute fit every 17.5 seconds.
+    assert sleeps == [pytest.approx(17.45, abs=0.01), pytest.approx(17.45, abs=0.01), 5.0]
+    # The interval is logged when it changes, not on every pass.
+    assert caplog.text.count("exit watch interval") == 2
 
 
 @pytest.mark.asyncio

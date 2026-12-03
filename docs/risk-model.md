@@ -190,7 +190,9 @@ An entry is skipped when:
 None of these filters apply to exits. A retained source keeps a realtime slot
 only when the copy candidates leave one free; otherwise the exit watcher reads
 its positions about every five seconds and pulls in its exit fills, so the
-copies still follow it out.
+copies still follow it out. With more watched sources than a quarter of the
+info request budget covers, the watcher reads them less often instead of
+taking the budget from the rest of the worker.
 
 ## Account Loss Limits
 
@@ -315,7 +317,7 @@ before and after the change stay apart. A bumped engine version that nobody
 compared with live shows up as a difference of its own.
 
 Each paper fill records the copy policy, a fingerprint of the engine version
-and the copy settings, and the app version that decided it. Paper results are
+and the copy and scoring settings, and the app version that decided it. Paper results are
 only a clean measurement of one policy; the account page warns when the
 results since a reset mix policies and lists them per policy.
 

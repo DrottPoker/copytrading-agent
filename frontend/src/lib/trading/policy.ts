@@ -3,7 +3,11 @@ import type { PaperAccountPerformanceResponse, PaperPolicySegment } from "@/type
 
 import type { AccountNotice, PolicySegmentRow } from "./types";
 
-const ENGINE_VERSION_CHANGE = "engine_version";
+// Markers the API sends among the setting names.
+const CHANGE_LABELS: Record<string, string> = {
+  engine_version: "engine version",
+  new_settings: "settings not recorded then",
+};
 
 export function policySegmentRows(segments: PaperPolicySegment[]): PolicySegmentRow[] {
   return segments.map((segment) => ({
@@ -38,9 +42,7 @@ export function describePolicyChanges(segment: PaperPolicySegment): string {
   if (segment.changedSettings.length === 0) {
     return "None";
   }
-  return segment.changedSettings
-    .map((name) => (name === ENGINE_VERSION_CHANGE ? "engine version" : name))
-    .join(", ");
+  return segment.changedSettings.map((name) => CHANGE_LABELS[name] ?? name).join(", ");
 }
 
 /** Warns when the statistics since the reset mix fills of more than one copy policy. */

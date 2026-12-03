@@ -58,6 +58,9 @@ describe("copy policy results", () => {
     // 20 realized minus 1 in fees.
     expect(rows[2].netRealizedUsd).toBe(19);
     expect(describePolicyChanges(policySegment({ changedSettings: [], isCurrent: false }))).toBe("None");
+    expect(
+      describePolicyChanges(policySegment({ changedSettings: ["engine_version", "new_settings"], isCurrent: false })),
+    ).toBe("engine version, settings not recorded then");
   });
 
   it("puts the notice and the policy rows on the paper account view", () => {

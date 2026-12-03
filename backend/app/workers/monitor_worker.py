@@ -42,6 +42,7 @@ from app.services.discovery_service import run_discovery_import
 from app.services.exit_watch_service import (
     ExitWatchPass,
     ExitWatchState,
+    exit_watch_interval_seconds,
     load_exit_watch_markets,
     watch_source_exits,
 )
@@ -2735,10 +2736,11 @@ async def run_copy_exit_watch_loop(
 
     state = ExitWatchState()
     requests = tuple(recovery_requests)
+    interval_seconds = float(settings.trading_copy_exit_watch_seconds)
     # Background priority: polling never delays an execution request.
     async with HyperliquidClient(settings) as client:
         while not stop_event.is_set():
-            await run_copy_exit_watch_once(
+            watch_pass = await run_copy_exit_watch_once(
                 sessionmaker=sessionmaker,
                 redis=redis,
                 settings=settings,
@@ -2748,7 +2750,22 @@ async def run_copy_exit_watch_loop(
                 runtime=runtime,
                 recovery_requests=requests,
             )
-            await sleep_until_stop(stop_event, settings.trading_copy_exit_watch_seconds)
+            poll_requests = watch_pass.poll_requests if watch_pass is not None else 0
+            next_interval_seconds = exit_watch_interval_seconds(
+                poll_requests=poll_requests,
+                settings=settings,
+            )
+            if next_interval_seconds != interval_seconds:
+                # Logged when it changes: more watched sources than the budget
+                # share covers mean slower exits for retained sources.
+                logger.info(
+                    "exit watch interval seconds=%.1f configured=%s polls_per_pass=%s",
+                    next_interval_seconds,
+                    settings.trading_copy_exit_watch_seconds,
+                    poll_requests,
+                )
+                interval_seconds = next_interval_seconds
+            await sleep_until_stop(stop_event, interval_seconds)
 
 
 async def run_copy_exit_watch_once(
@@ -2795,6 +2812,10 @@ async def run_copy_exit_watch_once(
                 session,
                 watched_wallets=watch_pass.watched_sources,
                 worker_instance_id=runtime.instance_id,
+                poll_interval_seconds=exit_watch_interval_seconds(
+                    poll_requests=watch_pass.poll_requests,
+                    settings=settings,
+                ),
             )
             await session.commit()
     except Exception:

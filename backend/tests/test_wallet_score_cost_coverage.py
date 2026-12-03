@@ -230,15 +230,47 @@ def test_coverage_compares_gross_pnl_with_the_copy_cost() -> None:
 def test_cost_coverage_cap_scales_below_the_minimum_ratio() -> None:
     config = settings()
 
-    assert cost_coverage_score_cap(Decimal("1.5"), settings=config) is None
-    assert cost_coverage_score_cap(Decimal("0.75"), settings=config) == Decimal("22.50")
-    assert cost_coverage_score_cap(Decimal("0"), settings=config) == Decimal("0.00")
-    assert cost_coverage_score_cap(Decimal("-2"), settings=config) == Decimal("0.00")
-    assert cost_coverage_score_cap(None, settings=config) is None
+    def cap(coverage: Decimal | None, config: Settings = config) -> Decimal | None:
+        return cost_coverage_score_cap(coverage, copy_source=False, settings=config)
+
+    assert cap(Decimal("1.5")) is None
+    assert cap(Decimal("1.49")) == Decimal("44.70")
+    assert cap(Decimal("0.75")) == Decimal("22.50")
+    assert cap(Decimal("0")) == Decimal("0.00")
+    assert cap(Decimal("-2")) == Decimal("0.00")
+    assert cap(None) is None
     assert (
-        cost_coverage_score_cap(
+        cap(
             Decimal("0.5"),
-            settings=settings(scoring_copyability_cost_coverage_min_ratio=Decimal("0")),
+            settings(scoring_copyability_cost_coverage_min_ratio=Decimal("0")),
+        )
+        is None
+    )
+
+
+def test_a_copied_wallet_is_capped_only_below_the_retain_ratio() -> None:
+    config = settings()
+
+    def cap(coverage: Decimal, config: Settings = config) -> Decimal | None:
+        return cost_coverage_score_cap(coverage, copy_source=True, settings=config)
+
+    # Between the two ratios a copied wallet keeps its score and a new one is capped.
+    assert cap(Decimal("1.3")) is None
+    assert cost_coverage_score_cap(Decimal("1.3"), copy_source=False, settings=config) == Decimal(
+        "39.00"
+    )
+    assert cap(Decimal("1.2")) is None
+    # Below the retain ratio the cap is the same as for any other wallet.
+    assert cap(Decimal("1.19")) == Decimal("35.70")
+    assert cap(Decimal("0")) == Decimal("0.00")
+    # A retain ratio above the minimum has no effect.
+    strict = settings(scoring_copyability_cost_coverage_retain_ratio=Decimal("2"))
+    assert cap(Decimal("1.6"), strict) is None
+    assert cap(Decimal("1.4"), strict) == Decimal("42.00")
+    assert (
+        cap(
+            Decimal("0.5"),
+            settings(scoring_copyability_cost_coverage_min_ratio=Decimal("0")),
         )
         is None
     )
@@ -267,6 +299,43 @@ def test_a_thin_edge_caps_the_final_score_below_the_copy_floor() -> None:
     assert thin.cost_coverage_score_cap == Decimal("36.00")
     assert thin.score == Decimal("36.00")
     assert thin.copyability_score == uncapped.copyability_score
+
+
+def test_a_copied_wallet_with_a_thin_edge_stays_above_the_copy_floor() -> None:
+    config = settings()
+    thin = thin_edge_metrics(config)
+    copied = replace(thin, copy_source=True)
+    # 226 USD gross covers the 190 USD cost 1.19 times, below the retain ratio.
+    thinner = replace(copied, total_pnl_usd=Decimal("226"))
+
+    new_score = calculate_wallet_score(thin, settings=config, now=NOW)
+    copied_score = calculate_wallet_score(copied, settings=config, now=NOW)
+    thinner_score = calculate_wallet_score(thinner, settings=config, now=NOW)
+
+    assert new_score.score == Decimal("36.00")
+    assert copied_score.cost_coverage_ratio == Decimal("1.2000")
+    assert copied_score.cost_coverage_score_cap is None
+    assert copied_score.score > config.trading_copy_min_source_score
+    assert thinner_score.cost_coverage_ratio == Decimal("1.1895")
+    assert thinner_score.cost_coverage_score_cap == Decimal("35.68")
+    assert thinner_score.score == Decimal("35.68")
+
+
+def test_score_detail_names_the_ratio_a_copied_wallet_has_to_hold() -> None:
+    config = settings()
+    copied = replace(thin_edge_metrics(config), copy_source=True)
+
+    def detail(metrics: WalletScoreMetrics) -> str:
+        return next(
+            item.detail
+            for item in copyability_score_items(metrics, settings=config)
+            if item.key == "cost_coverage"
+        )
+
+    assert "already copied and keeps its score down to 1.2x" in detail(copied)
+    thinner = detail(replace(copied, total_pnl_usd=Decimal("226")))
+    assert "below the 1.2x a wallet that is already copied has to hold" in thinner
+    assert "capped at 35.68" in thinner
 
 
 def test_score_detail_and_snapshot_show_the_cost_coverage() -> None:

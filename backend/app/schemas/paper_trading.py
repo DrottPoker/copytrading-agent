@@ -322,8 +322,9 @@ class PaperPolicySegmentRead(CamelModel):
     first_filled_at: datetime
     last_filled_at: datetime
     is_current: bool
-    # Settings that differ from the current policy, and "engine_version" when
-    # the code differs; None when the policy was not recorded.
+    # Settings that differ from the current policy, "engine_version" when the
+    # code differs, and "new_settings" for settings this policy did not record
+    # yet; None when the policy was not recorded.
     changed_settings: list[str] | None = None
 
 

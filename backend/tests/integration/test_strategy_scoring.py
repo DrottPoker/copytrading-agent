@@ -33,6 +33,7 @@ from app.services.wallet_equity_service import (
     refresh_wallet_equity_metrics,
 )
 from app.services.wallet_score_service import (
+    load_wallet_score_metrics,
     recalculate_wallet_scores,
     resolve_copy_reference_equity,
     upsert_score_snapshots,
@@ -571,6 +572,38 @@ async def test_scoring_run_persists_scores_snapshots_and_new_columns(
     assert snapshots[0].score_payload["tradeCount"] == 25
     assert snapshots[0].score_payload["equityStatus"] == "missing"
     assert snapshots[0].score_payload["costCoverageRatio"] == "5.2370"
+
+
+@pytest.mark.asyncio
+async def test_scoring_metrics_mark_the_active_copy_sources(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        scoring_equity_enabled=False,
+        scoring_current_drawdown_enabled=False,
+    )
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                polled_wallet(WALLET, copy_eligibility_started_at=datetime.now(UTC)),
+                polled_wallet(OTHER_WALLET),
+            ]
+        )
+        await session.commit()
+
+        metrics = await load_wallet_score_metrics(
+            session,
+            settings=settings,
+            now=datetime.now(UTC),
+            include_disabled=False,
+        )
+
+    # The cost coverage cap is lower for a wallet that is already copied.
+    assert {metric.wallet_address: metric.copy_source for metric in metrics} == {
+        WALLET: True,
+        OTHER_WALLET: False,
+    }
 
 
 def ranked_wallet(rank: int) -> str:

@@ -990,6 +990,10 @@ What it does:
   behind the copied markets. When one shrinks, closes, or flips, the worker imports the
   source's fills over REST and runs paper and live copy recovery for it, so the
   copies follow the exit within seconds instead of at the next pool import.
+  The watcher uses at most a quarter of the info request budget
+  (`trading_copy_exit_watch_max_budget_share`): with the default budget that
+  covers 11 source and dex pairs every 5 seconds, and with more pairs every
+  pass waits longer, for example about 17 seconds for 40 pairs.
   These sources show the monitor status Exit watch, and the Copy Sources
   header counts them.
 - Top candidates without a slot are marked as waiting and cannot open new copy
@@ -1007,14 +1011,19 @@ What it does:
 - Tags every paper fill and paper account with the app version and the copy
   policy that decided it. The policy is a 12 character fingerprint of
   `COPY_ENGINE_VERSION` and the settings that change a copy decision
-  (`copy_policy.COPY_POLICY_SETTING_NAMES`); scoring settings are not part of
-  it. The trading worker records each policy it runs in `copy_policies` with
+  (`copy_policy.COPY_POLICY_SETTING_NAMES`). The scoring rules are part of
+  it, since the score picks the sources and sizes their allocations; how
+  often and how fast scoring runs is not. A changed scoring rule starts a new
+  policy at once, while the scores follow at the next scoring run. The trading
+  worker records each policy it runs in `copy_policies` with
   its settings and the first app version that ran it, and moves an account's
   `policy_started_at` only when the fingerprint changes, so a new deploy with
   the same rules keeps the policy.
 - Splits the performance since the balance reset by policy: the performance
   endpoint returns `policySegments` with fills, copied fills, net realized PnL,
-  the app versions, and the settings that differ from the current policy, and
+  the app versions, and the settings that differ from the current policy
+  (`engine_version` for a code change, `new_settings` once for all settings
+  the earlier policy did not record yet), and
   sets `policyMixed` when earlier policies contributed. The account page then
   warns that the results mix copy policies, and Account details shows the
   current policy, when it started, the app version, and the results by policy.
@@ -1514,6 +1523,9 @@ Config:
 - `trading_copy_max_entry_age_seconds`, defaults to 20 seconds
 - `trading_copy_exit_watch_seconds` (`exit_watch_seconds` in
   `trading.json`), defaults to 5 seconds; 0 turns the exit watcher off
+- `trading_copy_exit_watch_max_budget_share` (`exit_watch_max_budget_share` in
+  `trading.json`), defaults to 0.25: the largest share of the info request
+  budget the exit watcher may use before its passes slow down
 - `trading_copy_max_price_drift_bps`, defaults to 30 bps
 - `trading_copy_use_live_mid_price`
 - `trading_copy_market_price_cache_enabled`
@@ -2295,7 +2307,10 @@ Phase A behavior:
   the score is capped proportionally from
   `copyability.cost_coverage_cap.max_score` (45) down to 0, so the wallet stays
   below the copy floor of 50. A wallet that loses money before costs is
-  capped at 0. The ratio uses gross PnL because a copy pays its own fees: a
+  capped at 0. A wallet that is already copied is capped only below
+  `copyability.cost_coverage_cap.retain_ratio` (1.2x) and must reach 1.5x
+  again once it has been dropped, so a coverage that hovers around 1.5x does
+  not drop and re-add the source with every scoring run. The ratio uses gross PnL because a copy pays its own fees: a
   taker wallet that earns 0.20% gross and pays 0.09% keeps 0.11%, but its copy
   earns the full 0.20% before its own cost. PnL and cost both scale with the
   traded notional, so the ratio holds at any copy size. It describes the
@@ -2409,7 +2424,8 @@ Score backtest:
   trades, and daily snapshots extend the testable period over time.
 - A recompute applies the cost coverage cap with today's market fee terms,
   read once per run, since a market's fee scale changes at most once per 30
-  days.
+  days. It caps every wallet below the minimum ratio, without the lower
+  ratio for copied wallets.
 
 Important limitation:
 

@@ -6,6 +6,43 @@ used to live in the README.
 
 ## 2026-12-03
 
+### A steadier copy set and a bounded exit watch
+
+A review of the changes of the last two days found three weak spots: the exit
+watcher could take any share of the info request budget, the cost coverage cap
+could drop and re-add a source between two scoring runs, and a changed scoring
+rule did not start a new copy policy.
+
+- **A budget share for the exit watcher.** The watcher polled every retained
+  source without a slot every 5 seconds, whatever their number. Each poll
+  costs weight 2, so 40 source and dex pairs took 960 of the 1100 a minute
+  that all processes share, and scoring, discovery and catch-up waited. The
+  watcher now uses at most a quarter of the budget its process draws from
+  (`trading_copy_exit_watch_max_budget_share`, `exit_watch_max_budget_share`
+  in `trading.json`): up to 11 pairs keep the 5 seconds, 40 pairs are read
+  about every 17 seconds. The worker logs the interval when it changes, and
+  the Exit watch status stays fresh for three of the current intervals.
+- **A lower cost coverage ratio for copied wallets.** The cap drops a score
+  from above the copy floor to at most 45 in one step at 1.5x, so a source
+  whose coverage moved between 1.49x and 1.51x left and re-entered the copy
+  set, each time turning its copies reduce only. A wallet that is already
+  copied is now capped only below 1.2x
+  (`copyability.cost_coverage_cap.retain_ratio`) and has to reach 1.5x again
+  once it has been dropped. The score backtest keeps the 1.5x for every
+  wallet.
+- **Scoring rules in the copy policy.** The score picks the sources and sizes
+  their allocations, but a changed scoring rule left the policy fingerprint
+  alone, so paper results from both sets of rules were shown as one policy.
+  The `scoring_*` settings are now part of the fingerprint, except those that
+  only set how often and how fast scoring runs, and a code change to the
+  scoring rules bumps the copy engine version like any other copy change.
+  The results by policy name the settings an earlier policy did not record
+  yet once, as settings not recorded then, instead of one name each.
+- **A new policy on this update.** The copy engine version is `2026-12-03.3`
+  and the fingerprint holds more settings, so every paper account starts a
+  new policy with this deploy. Paper and live share all three changes, so the
+  parity registry lists no new difference.
+
 ### Paper experiments next to the live rules
 
 Every paper account ran the same rules as live, so a rule change could only be
