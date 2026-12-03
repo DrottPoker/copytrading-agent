@@ -15,6 +15,7 @@ from app.services.score_backtest_service import (
     cutoff_ms,
     evaluate_cutoff,
     recompute_score_metrics,
+    recompute_scores,
     spearman_correlation,
     summarize_backtest,
     wallet_observation,
@@ -135,6 +136,20 @@ def test_recompute_only_sees_trades_closed_before_the_cutoff() -> None:
     assert metrics is not None
     assert metrics.trade_count == 1
     assert metrics.net_pnl_usd == Decimal("50")
+
+
+def test_recompute_caps_wallets_whose_edge_does_not_cover_the_copy_cost() -> None:
+    config = Settings(_env_file=None)
+    start = cutoff_ms(CUTOFF)
+    thin = [
+        trade(f"thin-{index}", closed_at_ms=start - (index + 1) * DAY_MS, net_pnl="1")
+        for index in range(30)
+    ]
+
+    scores = recompute_scores({"0xwallet": thin}, {}, cutoff=CUTOFF, settings=config, fee_terms={})
+
+    # 30 USD gross on 60,030 USD traded covers the 0.095% copy cost 0.53 times.
+    assert scores["0xwallet"] <= Decimal("15.78")
 
 
 def test_forward_return_uses_equity_from_the_snapshot_at_the_cutoff() -> None:

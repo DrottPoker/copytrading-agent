@@ -2254,11 +2254,28 @@ Phase A behavior:
   those trades up to the minimum would make the copy far riskier than the
   wallet, which is how a large wallet scaling into a losing position can put a
   small account into a deep drawdown.
+- When the wallet's realized edge does not clearly cover what copying its
+  trades costs, the final score is capped as well. Cost coverage is the gross
+  realized PnL, before the wallet's own fees, divided by the cost of copying
+  the same trades: every dollar entered and closed pays the taker fee paper
+  and live pay on that market (`paper_copy_fee_rate`, scaled by each HIP-3
+  market's fee terms) plus `copyability.cost_coverage_cap.slippage_bps`
+  (5 bps) of slippage. Below `copyability.cost_coverage_cap.min_ratio` (1.5x)
+  the score is capped proportionally from
+  `copyability.cost_coverage_cap.max_score` (45) down to 0, so the wallet stays
+  below the copy floor of 50. A wallet that loses money before costs is
+  capped at 0. The ratio uses gross PnL because a copy pays its own fees: a
+  taker wallet that earns 0.20% gross and pays 0.09% keeps 0.11%, but its copy
+  earns the full 0.20% before its own cost. PnL and cost both scale with the
+  traded notional, so the ratio holds at any copy size. It describes the
+  wallet's trading, not the copy's results. It counts realized trades only,
+  the closed trades and the closed part of open ones. The wallet page shows it
+  as Edge over copy cost.
 - `wallet_scores.max_drawdown_pct` is the equity-curve drawdown, including
   unrealized losses. `realized_drawdown_pct` keeps the closed-trade drawdown
   relative to gross profit, which risk uses only when equity history is
-  missing. `equity_return_pct`, `copy_size_ratio`, and `underwater_add_ratio`
-  are stored as well.
+  missing. `equity_return_pct`, `copy_size_ratio`, `underwater_add_ratio`, and
+  `cost_coverage_ratio` are stored as well.
 - Risk penalizes adds into losing positions: the share of closed-trade entry
   notional added while the position was at a loss. Up to 20% costs nothing,
   because scaling into an entry is normal, and the penalty reaches 35 points
@@ -2306,8 +2323,9 @@ Phase A behavior:
   are configurable.
 - `GET /scores/{address}/detail` returns component-level explanations for the
   wallet detail scoring modal. The response includes gross score, penalty,
-  final score before caps, any live risk score cap, sample cap, and small-copy
-  cap, sample credibility, equity inputs, component weights, weighted scores,
+  final score before caps, any live risk score cap, sample cap, small-copy
+  cap, and cost coverage cap, the cost coverage, sample credibility, equity
+  inputs, component weights, weighted scores,
   and the input-level subscores used inside profitability, consistency, risk,
   copyability, recency, and penalty calculations. Profitability, risk, and
   copyability scores are computed from the same items the modal shows.
@@ -2319,8 +2337,8 @@ Phase A behavior:
   streak cannot look like an established edge. This replaces the earlier
   confidence penalty.
 - Writes one `wallet_score_snapshots` row per wallet and day with the score,
-  component scores, trade count, equity inputs, account value, and copy-size
-  ratio, the point-in-time record for score backtests.
+  component scores, trade count, equity inputs, account value, copy-size
+  ratio, and cost coverage, the point-in-time record for score backtests.
 - Groups liquidation fills into account-level liquidation events for diagnostics.
 - Scores forced exits through the normal components instead of a separate
   final-score penalty. Risk includes forced-exit severity, based on
@@ -2358,6 +2376,9 @@ Score backtest:
   `--json PATH`.
 - Recomputed history is limited by fill retention; archived wallets keep their
   trades, and daily snapshots extend the testable period over time.
+- A recompute applies the cost coverage cap with today's market fee terms,
+  read once per run, since a market's fee scale changes at most once per 30
+  days.
 
 Important limitation:
 

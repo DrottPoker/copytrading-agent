@@ -23,6 +23,7 @@ class WalletScoreRead(CamelModel):
     equity_return_pct: Decimal | None = None
     copy_size_ratio: Decimal | None = None
     underwater_add_ratio: Decimal | None = None
+    cost_coverage_ratio: Decimal | None = None
     current_drawdown_pct: Decimal | None
     open_position_stress_pct: Decimal | None
     current_drawdown_status: str
@@ -107,6 +108,8 @@ class WalletScoreDetailResponse(CamelModel):
     copy_size_ratio: Decimal | None = None
     underwater_add_ratio: Decimal | None = None
     small_copy_score_cap: Decimal | None = None
+    cost_coverage_ratio: Decimal | None = None
+    cost_coverage_score_cap: Decimal | None = None
     sample_credibility: Decimal = Decimal("1")
     current_drawdown_pct: Decimal | None
     open_position_stress_pct: Decimal | None

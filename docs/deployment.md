@@ -592,7 +592,7 @@ write the same `request_id` to the frontend container log. The dashboard shows
 that identifier with failed mutations. Use it to correlate a browser error
 with the upstream backend response without logging credentials or request bodies.
 
-The Alembic head for this update is `c4e6a8b0d2f3`. The chain includes the
+The Alembic head for this update is `d5f7a9c1e3b4`. The chain includes the
 funding-payment ledger, external account cash-flow ledger, cash-flow-adjusted
 performance snapshots, append-only live order attempts, and unified durable
 `live_copy_work` queue. It also adds transactional wallet fill revisions,
@@ -607,21 +607,22 @@ add the cached account mode to `watched_wallets` and the
 tags on paper accounts and fills (`e9c1a3b5d7f2`), the paper source-flat marker
 (`f1b3d5a7c9e2`), the planned action of each paper fill (`b2d4f6a8c0e1`),
 which earlier rows get from their action and the source fill direction they
-stored, and the long and short exposure and BTC price of each paper equity
+stored, the long and short exposure and BTC price of each paper equity
 snapshot (`c4e6a8b0d2f3`), which stay empty in earlier snapshots, so the
-dashboard's exposure history starts at the update. The equity scoring migration marks every
-materialized source trade set for one rebuild, so the first scoring run after
-it takes longer than usual. The paper and cache migrations only add columns and
-small tables; existing paper positions get cross margin mode and zero funding,
-and each paper account's peak equity is filled from its stored equity
-snapshots.
+dashboard's exposure history starts at the update, and the cost coverage of
+each wallet score (`d5f7a9c1e3b4`), which the next scoring run fills. The
+equity scoring migration marks every materialized source trade set for one
+rebuild, so the first scoring run after it takes longer than usual. The paper
+and cache migrations only add columns and small tables; existing paper
+positions get cross margin mode and zero funding, and each paper account's
+peak equity is filled from its stored equity snapshots.
 
 The live-copy queue migration bridges only unfinished realtime inbox work. It
 does not replay the full historical fill table. The scoring migrations rebuild
 revision metadata and create indexes over the existing fill table, so they can
 take time on a multi-million-row deployment.
 
-The `current` command must show `c4e6a8b0d2f3` before the backend or workers
+The `current` command must show `d5f7a9c1e3b4` before the backend or workers
 are restarted.
 
 Fill imports before October 11, 2026 read a busy wallet's history oldest

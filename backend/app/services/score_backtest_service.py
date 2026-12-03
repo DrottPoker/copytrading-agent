@@ -12,7 +12,7 @@ delay, and minimum-order effects.
 """
 
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.models import SourceTrade, WalletScoreSnapshot
+from app.services.market_fees import MarketFeeTerms, load_market_fee_terms
 from app.services.source_trade_reconstruction_service import (
     ReconstructedSourceTrade,
     ReconstructedWalletTrades,
@@ -32,6 +33,7 @@ from app.services.wallet_score_service import (
     WalletScoreMetrics,
     base_metrics_from_row,
     calculate_wallet_score,
+    metric_with_copy_cost,
     metric_with_copy_scale,
     metrics_with_reconstructed_trades,
 )
@@ -342,6 +344,12 @@ async def run_score_backtest(
     config: BacktestConfig,
 ) -> BacktestReport:
     trades_by_wallet = await load_backtest_trades(session)
+    # Today's fee terms stand in for past ones; a market's fee scale changes at
+    # most once per 30 days.
+    fee_terms = await load_market_fee_terms(
+        {item.coin for items in trades_by_wallet.values() for item in items},
+        settings=settings,
+    )
     snapshots_by_date = await load_score_snapshots(session)
     current_equity = {
         address: metrics.average_account_value_usd
@@ -378,6 +386,7 @@ async def run_score_backtest(
                 snapshots_by_date,
                 cutoff=cutoff,
                 settings=settings,
+                fee_terms=fee_terms,
             )
         observations = [
             wallet_observation(
@@ -412,6 +421,7 @@ def recompute_scores(
     *,
     cutoff: date,
     settings: Settings,
+    fee_terms: Mapping[str, MarketFeeTerms],
 ) -> dict[str, Decimal]:
     now = datetime.combine(cutoff, time.min, tzinfo=UTC)
     scores: dict[str, Decimal] = {}
@@ -419,6 +429,7 @@ def recompute_scores(
         metrics = recompute_score_metrics(address, trades, cutoff=cutoff, settings=settings)
         if metrics is None:
             continue
+        metrics = metric_with_copy_cost(metrics, fee_terms=fee_terms, settings=settings)
         snapshot = latest_snapshot_before(
             snapshots_by_date,
             wallet_address=address,

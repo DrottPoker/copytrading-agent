@@ -137,6 +137,11 @@
       "min_ratio": 0.5,
       "max_score": 45
     },
+    "cost_coverage_cap": {
+      "min_ratio": 1.5,
+      "max_score": 45,
+      "slippage_bps": 5
+    },
     "execution_simplicity": {
       "full_score_fills_per_trade_at_or_below": 4,
       "zero_score_fills_per_trade_at_or_above": 50

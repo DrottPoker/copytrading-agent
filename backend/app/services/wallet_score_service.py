@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
@@ -24,6 +25,12 @@ from app.schemas.wallet import normalize_wallet_address
 from app.services.hyperliquid_account_mode import normalize_user_abstraction
 from app.services.job_lock_service import job_lock
 from app.services.live_order_submission import live_copy_allocation_equity
+from app.services.market_fees import (
+    MarketFeeSchedule,
+    MarketFeeTerms,
+    load_market_fee_terms,
+    paper_fee_usd,
+)
 from app.services.operation_status_service import (
     OperationCanceledError,
     mark_operation_canceled,
@@ -60,6 +67,7 @@ from app.services.wallet_equity_service import (
 ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
+BPS = Decimal("10000")
 SCORE_QUANT = Decimal("0.01")
 RATIO_QUANT = Decimal("0.0001")
 CURRENT_DRAWDOWN_WALLET_TIMEOUT_SECONDS = 45
@@ -139,6 +147,14 @@ class WalletScoreMetrics:
     # Our per-source allocation divided by the wallet's equity.
     copy_scale: Decimal | None = None
     copy_allocation_usd: Decimal | None = None
+    # Realized entry plus close notional per coin: the trading behind realized PnL.
+    traded_notional_by_coin: tuple[tuple[str, Decimal], ...] = ()
+    # Taker fees and slippage of copying that trading; None until fee terms are loaded.
+    copy_cost_usd: Decimal | None = None
+
+    @property
+    def traded_notional_usd(self) -> Decimal:
+        return sum((notional for _, notional in self.traded_notional_by_coin), ZERO)
 
     @property
     def liquidation_count(self) -> int:
@@ -172,6 +188,8 @@ class WalletScoreBreakdown:
     underwater_add_ratio: Decimal | None = None
     small_copy_score_cap: Decimal | None = None
     sample_credibility: Decimal = ONE
+    cost_coverage_ratio: Decimal | None = None
+    cost_coverage_score_cap: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -358,6 +376,7 @@ async def _recalculate_wallet_scores(
                 "equity_return_pct": breakdown.equity_return_pct,
                 "copy_size_ratio": breakdown.copy_size_ratio,
                 "underwater_add_ratio": breakdown.underwater_add_ratio,
+                "cost_coverage_ratio": breakdown.cost_coverage_ratio,
                 "current_drawdown_pct": breakdown.current_drawdown_pct,
                 "open_position_stress_pct": breakdown.open_position_stress_pct,
                 "current_drawdown_status": breakdown.current_drawdown_status,
@@ -445,6 +464,7 @@ def score_snapshot_record(
             ),
             "copySizeRatio": text_value(breakdown.copy_size_ratio),
             "underwaterAddRatio": text_value(breakdown.underwater_add_ratio),
+            "costCoverageRatio": text_value(breakdown.cost_coverage_ratio),
         },
     }
 
@@ -562,6 +582,8 @@ async def get_wallet_score_detail(
         copy_size_ratio=breakdown.copy_size_ratio,
         underwater_add_ratio=breakdown.underwater_add_ratio,
         small_copy_score_cap=breakdown.small_copy_score_cap,
+        cost_coverage_ratio=breakdown.cost_coverage_ratio,
+        cost_coverage_score_cap=breakdown.cost_coverage_score_cap,
         sample_credibility=breakdown.sample_credibility,
         current_drawdown_pct=breakdown.current_drawdown_pct,
         open_position_stress_pct=breakdown.open_position_stress_pct,
@@ -801,14 +823,17 @@ async def load_wallet_score_metrics(
         include_disabled=include_disabled,
         wallet_address=wallet_address,
     )
-    reconstructed_metrics = [
-        metrics_with_reconstructed_trades(
-            metrics,
-            reconstructed_trades.get(metrics.wallet_address),
-            settings=settings,
-        )
-        for metrics in base_metrics
-    ]
+    reconstructed_metrics = await metrics_with_copy_cost(
+        [
+            metrics_with_reconstructed_trades(
+                metrics,
+                reconstructed_trades.get(metrics.wallet_address),
+                settings=settings,
+            )
+            for metrics in base_metrics
+        ],
+        settings=settings,
+    )
     await report_wallet_scoring_progress(
         session,
         enabled=report_progress,
@@ -993,6 +1018,49 @@ def metric_with_copy_scale(
         else None
     )
     return replace(metric, copy_scale=copy_scale, copy_allocation_usd=allocation_usd)
+
+
+async def metrics_with_copy_cost(
+    metrics: list[WalletScoreMetrics],
+    *,
+    settings: Settings,
+    fee_schedule: MarketFeeSchedule | None = None,
+) -> list[WalletScoreMetrics]:
+    """Attach what copying each wallet's realized trades costs, at each market's fee."""
+
+    fee_terms = await load_market_fee_terms(
+        {coin for metric in metrics for coin, _ in metric.traded_notional_by_coin},
+        settings=settings,
+        schedule=fee_schedule,
+    )
+    return [
+        metric_with_copy_cost(metric, fee_terms=fee_terms, settings=settings) for metric in metrics
+    ]
+
+
+def metric_with_copy_cost(
+    metric: WalletScoreMetrics,
+    *,
+    fee_terms: Mapping[str, MarketFeeTerms],
+    settings: Settings,
+) -> WalletScoreMetrics:
+    """Copy cost of the wallet's realized trading: the taker fee paper and live pay on
+    each market, plus the configured slippage, on every dollar entered and closed.
+
+    The cost scales with the traded notional exactly as the wallet's PnL does, so
+    the comparison holds at any copy size.
+    """
+
+    slippage_rate = settings.scoring_copyability_cost_coverage_slippage_bps / BPS
+    copy_cost_usd = sum(
+        (
+            paper_fee_usd(notional, coin=coin, fee_terms=fee_terms, settings=settings)
+            + notional * slippage_rate
+            for coin, notional in metric.traded_notional_by_coin
+        ),
+        ZERO,
+    )
+    return replace(metric, copy_cost_usd=copy_cost_usd)
 
 
 async def metrics_with_current_drawdowns(
@@ -1414,6 +1482,8 @@ def calculate_wallet_score(
         settings=settings,
     )
     copy_score_cap = small_copy_score_cap(copy_size.ratio, settings=settings)
+    coverage = cost_coverage_ratio(metrics)
+    coverage_score_cap = cost_coverage_score_cap(coverage, settings=settings)
 
     weight_sum = score_weight_sum(settings)
     gross_score = (
@@ -1428,6 +1498,8 @@ def calculate_wallet_score(
         final_score = min_decimal(final_score, live_risk_score_cap)
     if copy_score_cap is not None:
         final_score = min_decimal(final_score, copy_score_cap)
+    if coverage_score_cap is not None:
+        final_score = min_decimal(final_score, coverage_score_cap)
     if metrics.trade_count < settings.scoring_min_trades:
         sample_cap = score_sample_cap(
             metrics.trade_count,
@@ -1477,6 +1549,8 @@ def calculate_wallet_score(
         underwater_add_ratio=metrics.underwater_add_ratio,
         small_copy_score_cap=copy_score_cap,
         sample_credibility=credibility,
+        cost_coverage_ratio=coverage,
+        cost_coverage_score_cap=coverage_score_cap,
     )
 
 
@@ -1507,6 +1581,34 @@ def small_copy_score_cap(copy_size_ratio: Decimal | None, *, settings: Settings)
     return score_value(
         copy_size_ratio / min_ratio * settings.scoring_copyability_small_copy_max_score
     )
+
+
+def cost_coverage_ratio(metrics: WalletScoreMetrics) -> Decimal | None:
+    """Gross realized PnL divided by the cost of copying the same trades.
+
+    The PnL is taken before the wallet's own fees: the copy pays its own fees,
+    which the cost holds, so the wallet's fees would otherwise count twice. A
+    taker wallet earning 0.20% gross and paying 0.09% copies at 0.20% before
+    our cost, not at the 0.11% it keeps.
+    """
+
+    if metrics.copy_cost_usd is None or metrics.copy_cost_usd <= ZERO:
+        return None
+    return (metrics.total_pnl_usd / metrics.copy_cost_usd).quantize(RATIO_QUANT)
+
+
+def cost_coverage_score_cap(coverage: Decimal | None, *, settings: Settings) -> Decimal | None:
+    """Cap wallets whose realized edge does not clearly cover the cost of copying it.
+
+    Every copied fill pays a taker fee and slippage, so a wallet that earns little
+    more per traded dollar than that leaves its copies nothing. A coverage of zero
+    or less, a loss before any cost, caps the score at zero.
+    """
+
+    min_ratio = settings.scoring_copyability_cost_coverage_min_ratio
+    if coverage is None or min_ratio <= ZERO or coverage >= min_ratio:
+        return None
+    return score_value(coverage / min_ratio * settings.scoring_copyability_cost_coverage_max_score)
 
 
 def calculate_score_explanation(
@@ -1569,8 +1671,9 @@ def calculate_score_explanation(
             weight_sum=weight_sum,
             detail=(
                 "Copyability scores whether the wallet's trades are practical to follow "
-                "at our copy size. When most trades fall below our minimum order, the "
-                "final score is capped."
+                "at our copy size. The final score is capped when most trades fall below "
+                "our minimum order, or when the wallet's realized edge does not clearly "
+                "cover what copying its trades costs."
             ),
             items=copyability_score_items(metrics, settings=settings),
         ),
@@ -2205,6 +2308,13 @@ def copyability_score_items(
                 "or more scores zero for this input."
             ),
         ),
+        cap_detail_item(
+            key="cost_coverage",
+            label="Edge over copy cost",
+            value=cost_coverage_ratio(metrics),
+            value_kind="multiple",
+            detail=cost_coverage_detail(metrics, settings=settings),
+        ),
         reference_detail_item(
             key="median_trade_notional",
             label="Median trade notional",
@@ -2213,6 +2323,34 @@ def copyability_score_items(
             detail="Reference only. The wallet's own median closed-trade entry notional.",
         ),
     ]
+
+
+def cost_coverage_detail(metrics: WalletScoreMetrics, *, settings: Settings) -> str:
+    coverage = cost_coverage_ratio(metrics)
+    copy_cost_usd = metrics.copy_cost_usd
+    traded_notional_usd = metrics.traded_notional_usd
+    if coverage is None or copy_cost_usd is None or traded_notional_usd <= ZERO:
+        return (
+            "Gross realized PnL divided by the cost of copying the same trades. No copy "
+            "cost could be modeled for this wallet, so this cap does not apply."
+        )
+    min_ratio = settings.scoring_copyability_cost_coverage_min_ratio
+    measured = (
+        "Gross realized PnL, before the wallet's own fees, is "
+        f"{metrics.total_pnl_usd / traded_notional_usd:.3%} of every dollar entered "
+        f"and closed. Copying the same trades costs {copy_cost_usd / traded_notional_usd:.3%} "
+        "of it: each market's taker fee plus "
+        f"{settings.scoring_copyability_cost_coverage_slippage_bps} bps slippage per fill. "
+    )
+    cap = cost_coverage_score_cap(coverage, settings=settings)
+    if cap is not None:
+        return f"{measured}That is below {min_ratio}x, so the final score is capped at {cap}."
+    if min_ratio <= ZERO:
+        return f"{measured}The cap is turned off."
+    return (
+        f"{measured}Below {min_ratio}x the final score is capped, from "
+        f"{settings.scoring_copyability_cost_coverage_max_score} down to 0."
+    )
 
 
 def copy_size_metrics(metrics: WalletScoreMetrics, *, settings: Settings) -> CopySizeMetrics:
@@ -2360,6 +2498,29 @@ def reference_detail_item(
         weight=None,
         contribution=None,
         effect="reference",
+        detail=detail,
+    )
+
+
+def cap_detail_item(
+    *,
+    key: str,
+    label: str,
+    value: Decimal | None,
+    value_kind: str,
+    detail: str,
+) -> WalletScoreDetailItem:
+    """An input that caps the final score instead of adding to its component."""
+
+    return WalletScoreDetailItem(
+        key=key,
+        label=label,
+        value=value,
+        value_kind=value_kind,
+        score=None,
+        weight=None,
+        contribution=None,
+        effect="cap",
         detail=detail,
     )
 
@@ -3234,7 +3395,23 @@ def metrics_with_reconstructed_trades(
             if trades.closed_entry_notional_usd > ZERO
             else None
         ),
+        traded_notional_by_coin=traded_notional_by_coin(trades),
     )
+
+
+def traded_notional_by_coin(trades: ReconstructedWalletTrades) -> tuple[tuple[str, Decimal], ...]:
+    """Realized entry plus close notional per coin, the trading behind realized PnL.
+
+    It holds the same trades as ``realized_pnl_usd``: closed trades and the closed
+    part of open ones.
+    """
+
+    totals: dict[str, Decimal] = {}
+    for item in trades.items:
+        notional = realized_entry_notional_for_trade(item) + item.close_notional_usd
+        if notional > ZERO:
+            totals[item.coin] = totals.get(item.coin, ZERO) + notional
+    return tuple(sorted(totals.items()))
 
 
 def score_value(value: Decimal) -> Decimal:

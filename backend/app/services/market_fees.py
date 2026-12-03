@@ -150,3 +150,22 @@ class MarketFeeSchedule:
 
 # One schedule per process, shared by every paper path that charges a fee.
 MARKET_FEE_SCHEDULE = MarketFeeSchedule()
+
+
+async def load_market_fee_terms(
+    coins: Iterable[str],
+    *,
+    settings: Settings,
+    schedule: MarketFeeSchedule | None = None,
+) -> dict[str, MarketFeeTerms]:
+    """Fee terms of the HIP-3 markets among ``coins``, read with a client of its own.
+
+    Validator-operated perps need no read: a coin missing from the result pays
+    the base rate, as in ``paper_fee_usd``.
+    """
+
+    hip3_coins = {coin for coin in coins if dex_from_coin(coin)}
+    if not hip3_coins:
+        return {}
+    async with HyperliquidClient(settings) as client:
+        return await (schedule or MARKET_FEE_SCHEDULE).terms_for(client, hip3_coins)
