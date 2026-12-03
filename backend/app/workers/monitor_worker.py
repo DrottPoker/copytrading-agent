@@ -40,8 +40,11 @@ from app.services.copy_signal_service import (
 from app.services.copy_types import CopyAllocationCache, CopyBatchResult
 from app.services.discovery_service import run_discovery_import
 from app.services.exit_watch_service import (
+    ExitFillCatchUp,
+    ExitTrigger,
     ExitWatchPass,
     ExitWatchState,
+    exit_fills_missing,
     exit_watch_interval_seconds,
     load_exit_watch_markets,
     watch_source_exits,
@@ -156,7 +159,7 @@ class CopyExecutionResources:
 class CopyRecoveryRequests:
     """Sources a copy recovery loop replays right away instead of at its next pass.
 
-    The exit watcher requests a source after it stored the fills of an exit, so
+    The exit watcher requests a source after it fetched the fills of an exit, so
     the copies follow within seconds. A request that meets another recovery
     holding the job lock is kept and tried again shortly.
     """
@@ -2780,32 +2783,40 @@ async def run_copy_exit_watch_once(
     recovery_requests: tuple[CopyRecoveryRequests, ...],
 ) -> ExitWatchPass | None:
     allocations = allocation_cache.fresh()
-    if allocations is None:
-        # The realtime loop refreshes the slots; without them no source is known to lack one.
+    if allocations is None and not allocation_cache.overdue():
+        # The worker just started: the realtime loop stores the first slots within seconds.
         return None
+    await note_exit_watch_slots(state, known=allocations is not None, redis=redis)
+    # The realtime loop refreshes the slots. When they are overdue that loop is
+    # stalled and no source is known to be followed in real time, so the watch
+    # covers every source with open copies instead of none.
     slot_sources = {
         source_wallet
-        for source_wallet, allocation in allocations.items()
+        for source_wallet, allocation in (allocations or {}).items()
         if allocation.has_realtime_slot
     }
     async with sessionmaker() as session:
         markets = await load_exit_watch_markets(session, excluded_sources=slot_sources)
     watch_pass = await watch_source_exits(client=client, state=state, markets_by_source=markets)
-    handled: list[str] = []
-    for source_wallet, positions in watch_pass.triggered.items():
-        if await catch_up_exit_fills(
+    recover: list[str] = []
+    for source_wallet, trigger in watch_pass.triggered.items():
+        outcome = await catch_up_exit_fills(
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
             client=client,
             source_wallet=source_wallet,
-        ):
-            state.record(source_wallet, positions)
-            handled.append(source_wallet)
-    if handled:
-        logger.info("exit watch requested copy recovery sources=%s", ",".join(handled))
+            trigger=trigger,
+        )
+        state.settle(source_wallet, trigger, outcome)
+        if outcome != "failed":
+            # Also while fills are missing: recovery closes the copies of a
+            # source that went flat from the source state, without its fills.
+            recover.append(source_wallet)
+    if recover:
+        logger.info("exit watch requested copy recovery sources=%s", ",".join(recover))
         for requests in recovery_requests:
-            requests.request(handled)
+            requests.request(recover)
     try:
         async with sessionmaker() as session:
             await mark_exit_watch_state(
@@ -2823,6 +2834,29 @@ async def run_copy_exit_watch_once(
     return watch_pass
 
 
+async def note_exit_watch_slots(state: ExitWatchState, *, known: bool, redis: Any) -> None:
+    """Log and publish when the watch loses or regains the realtime slots."""
+
+    if state.slots_unknown == (not known):
+        return
+    state.slots_unknown = not known
+    if known:
+        logger.info("exit watch follows the sources without a realtime slot again")
+        return
+    logger.warning(
+        "exit watch follows every source with open copies: the realtime slots are overdue"
+    )
+    await publish_event(
+        redis,
+        event_type="system",
+        channel="events:system",
+        message=(
+            "Realtime slots are overdue; the exit watch follows every source with open copies."
+        ),
+        payload={},
+    )
+
+
 async def catch_up_exit_fills(
     *,
     sessionmaker: Any,
@@ -2830,8 +2864,9 @@ async def catch_up_exit_fills(
     settings: Any,
     client: HyperliquidClient,
     source_wallet: str,
-) -> bool:
-    """Store the fills of a watched source's exit; False keeps the exit for the next pass."""
+    trigger: ExitTrigger,
+) -> ExitFillCatchUp:
+    """Store the fills of a triggered source and say whether the exit's fills are in."""
 
     try:
         async with sessionmaker() as session:
@@ -2846,11 +2881,17 @@ async def catch_up_exit_fills(
         # Retrying cannot help while the database is full. Recovery still closes
         # copies of sources that went flat from the source state.
         logger.warning("exit watch fill catch-up skipped wallet=%s error=%s", source_wallet, exc)
-        return True
+        return "done"
     except Exception:
         logger.exception("exit watch fill catch-up failed wallet=%s", source_wallet)
-        return False
-    if result.status == "imported" and result.inserted > 0:
+        return "failed"
+    if result.status != "imported":
+        # No fill history to continue from; the pool fill import builds it.
+        logger.warning(
+            "exit watch cannot fetch fills wallet=%s status=%s", source_wallet, result.status
+        )
+        return "done"
+    if result.inserted > 0:
         await publish_event(
             redis,
             event_type="copy_exit_watch",
@@ -2865,7 +2906,11 @@ async def catch_up_exit_fills(
                 "startTimeMs": result.start_time_ms,
             },
         )
-    return True
+    if not result.history_complete:
+        return "incomplete"
+    if exit_fills_missing(trigger, latest_fill_time_ms=result.latest_fill_time_ms):
+        return "missing"
+    return "done"
 
 
 async def sleep_until_stop(stop_event: asyncio.Event, seconds: float) -> None:

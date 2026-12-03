@@ -22,7 +22,8 @@ class AllocationSnapshotCache[T]:
         self.max_age_seconds = max_age_seconds
         self._clock = clock
         self._value: T | None = None
-        self._stored_at = 0.0
+        # Until the first snapshot the age counts from the start of the cache.
+        self._stored_at = clock()
         self._signature: Hashable | None = None
         self.version = 0
 
@@ -37,6 +38,14 @@ class AllocationSnapshotCache[T]:
         if self._value is None or self._clock() - self._stored_at > self.max_age_seconds:
             return None
         return self._value
+
+    def overdue(self) -> bool:
+        """Whether a snapshot is past due: the last one, or the wait for the first, is too old.
+
+        False right after the start, while the first snapshot is still on its way.
+        """
+
+        return self._clock() - self._stored_at > self.max_age_seconds
 
 
 @dataclass(frozen=True)

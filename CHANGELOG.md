@@ -6,6 +6,34 @@ used to live in the README.
 
 ## 2026-12-03
 
+### An exit watch without blind spots
+
+Two more findings of the same review, both ways for a copy to stay open after
+its source had reduced or closed.
+
+- **No silent pause.** The watcher reads which sources hold a realtime slot
+  from the allocation snapshot of the realtime loop, and did nothing, without
+  a word, while that snapshot was older than two subscription refreshes. A
+  stalled realtime loop therefore stopped the exit watch as well. With an
+  overdue snapshot the watcher now follows every source with open copies
+  until a fresh one arrives, logs a warning, and publishes a system event.
+  Right after a start it still waits for the first snapshot, for at most the
+  same time.
+- **An exit is handled when its fill is in.** A position changes before the
+  fills API shows the fill behind it, and the fetch that follows can store
+  older fills without it. The watcher recorded the exit as handled all the
+  same, so the fill came with the pool import minutes later. A reduced
+  position now counts as handled only once a fetch returned a fill from
+  after the last unchanged observation. Until then the watcher fetches again
+  on the next passes and still requests recovery, which closes the copies of
+  a source that went flat without its fills. After three fetches without the
+  fill it logs a warning and leaves it to the pool import. A fetch that
+  stopped at its page limit continues on the next pass, and a source without
+  a fill history to continue from is logged.
+- **Copy engine version `2026-12-03.4`.** Exits of watched sources can reach
+  the copies earlier than before, in paper and live alike, so paper accounts
+  start a new policy and the parity registry lists no new difference.
+
 ### A steadier copy set and a bounded exit watch
 
 A review of the changes of the last two days found three weak spots: the exit

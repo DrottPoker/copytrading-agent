@@ -990,6 +990,11 @@ What it does:
   behind the copied markets. When one shrinks, closes, or flips, the worker imports the
   source's fills over REST and runs paper and live copy recovery for it, so the
   copies follow the exit within seconds instead of at the next pool import.
+  If the fill behind a reduced position is not out yet, the watcher fetches
+  again on the next passes, up to three times, before it logs a warning and
+  leaves the fill to the pool import. If the realtime slots are overdue,
+  because the realtime loop is stalled, the watcher follows every source with
+  open copies instead of pausing, and says so in the log and the event feed.
   The watcher uses at most a quarter of the info request budget
   (`trading_copy_exit_watch_max_budget_share`): with the default budget that
   covers 11 source and dex pairs every 5 seconds, and with more pairs every

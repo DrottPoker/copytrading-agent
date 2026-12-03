@@ -2,6 +2,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -16,6 +17,7 @@ from app.services.copy_execution_cache import (
     SourceAccountStateCache,
 )
 from app.services.copy_types import CopyBatchResult
+from app.services.exit_watch_service import SourceObservation, WatchedPosition
 from app.services.fill_catch_up_service import FillCatchUpResult
 from app.services.live_copy_state_service import (
     LIVE_COPY_ORIGIN_REALTIME,
@@ -1815,7 +1817,227 @@ async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_request
     assert live_requests.take() == ["0xretained"]
     # One poll a pass fits the budget share, so the configured interval stands.
     assert persisted == [(("0xretained",), 5.0), (("0xretained",), 5.0)]
-    assert state.observations == {"0xretained": {"BTC": None}}
+    assert {
+        source: observation.positions for source, observation in state.observations.items()
+    } == {"0xretained": {"BTC": None}}
+
+
+class ExitWatchHarness:
+    """One retained source that held 10 BTC at the last look and holds 4 now."""
+
+    SEEN_AT_MS = 1_780_000_000_000
+    SOURCE = "0xretained"
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, results: list[Any]) -> None:
+        self.results = iter(results)
+        self.caught_up = 0
+        self.excluded: list[set[str]] = []
+        self.events: list[str] = []
+        self.now = 0.0
+        self.allocation_cache: AllocationSnapshotCache[Any] = AllocationSnapshotCache(
+            max_age_seconds=30, clock=lambda: self.now
+        )
+        self.state = monitor_worker.ExitWatchState(
+            observations={
+                self.SOURCE: SourceObservation(
+                    positions={"BTC": WatchedPosition(side="long", size=Decimal("10"))},
+                    observed_at_ms=self.SEEN_AT_MS,
+                )
+            }
+        )
+        self.requests = monitor_worker.CopyRecoveryRequests()
+        monkeypatch.setattr(monitor_worker, "load_exit_watch_markets", self.markets)
+        monkeypatch.setattr(monitor_worker, "catch_up_fills_since_last_poll", self.catch_up)
+        monkeypatch.setattr(monitor_worker, "mark_exit_watch_state", self.mark_state)
+        monkeypatch.setattr(monitor_worker, "publish_event", self.publish)
+
+    def store_slots(self) -> None:
+        self.allocation_cache.store(
+            {
+                "0xslot": SimpleNamespace(has_realtime_slot=True),
+                self.SOURCE: SimpleNamespace(has_realtime_slot=False),
+            },
+            signature=frozenset(),
+        )
+
+    async def markets(self, _session: object, *, excluded_sources: set[str]) -> dict:
+        self.excluded.append(set(excluded_sources))
+        return {self.SOURCE: {"BTC"}}
+
+    async def catch_up(self, _session: object, **_kwargs: object) -> FillCatchUpResult:
+        self.caught_up += 1
+        result = next(self.results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def mark_state(self, _session: object, **_kwargs: object) -> None:
+        return None
+
+    async def publish(self, _redis: object, *, message: str, **_kwargs: object) -> None:
+        self.events.append(message)
+
+    async def clearinghouse_state(self, *, user: str, dex: str | None = None) -> dict:
+        return {
+            "assetPositions": [{"position": {"coin": "BTC", "szi": "4"}}],
+            "time": self.SEEN_AT_MS + 5_000,
+        }
+
+    async def run_once(self) -> Any:
+        return await monitor_worker.run_copy_exit_watch_once(
+            sessionmaker=dummy_sessionmaker,
+            redis=object(),
+            settings=Settings(_env_file=None),
+            client=self,  # type: ignore[arg-type]
+            state=self.state,
+            allocation_cache=self.allocation_cache,
+            runtime=monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",)),
+            recovery_requests=(self.requests,),
+        )
+
+    def recorded_size(self) -> Decimal:
+        position = self.state.observations[self.SOURCE].positions["BTC"]
+        assert position is not None
+        return position.size
+
+
+def imported(*, inserted: int, latest_ms: int | None, complete: bool = True) -> FillCatchUpResult:
+    return FillCatchUpResult(
+        status="imported",
+        inserted=inserted,
+        history_complete=complete,
+        latest_fill_time_ms=latest_ms,
+    )
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_keeps_an_exit_until_its_fills_arrive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = ExitWatchHarness.SEEN_AT_MS
+    harness = ExitWatchHarness(
+        monkeypatch,
+        [
+            # The fetch stores older fills; the fill of the exit is not out yet.
+            imported(inserted=2, latest_ms=seen - 60_000),
+            RuntimeError("timeout"),
+            imported(inserted=0, latest_ms=seen + 2_000, complete=False),
+            imported(inserted=1, latest_ms=seen + 2_000),
+        ],
+    )
+    harness.store_slots()
+
+    await harness.run_once()
+    # Recovery still runs: it closes the copies of a source that went flat.
+    assert harness.requests.take() == [harness.SOURCE]
+    assert harness.recorded_size() == Decimal("10")
+
+    await harness.run_once()
+    assert harness.requests.take() == []
+    assert harness.recorded_size() == Decimal("10")
+
+    # A fetch cut off at its page limit continues on the next pass.
+    await harness.run_once()
+    assert harness.requests.take() == [harness.SOURCE]
+    assert harness.recorded_size() == Decimal("10")
+
+    await harness.run_once()
+    assert harness.requests.take() == [harness.SOURCE]
+    assert harness.recorded_size() == Decimal("4")
+    assert harness.caught_up == 4
+    assert [event.split(" for ")[0] for event in harness.events] == [
+        "Exit watch fetched 2 fills",
+        "Exit watch fetched 1 fills",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_gives_up_on_fills_that_never_arrive(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    harness = ExitWatchHarness(
+        monkeypatch,
+        [imported(inserted=0, latest_ms=None) for _ in range(3)],
+    )
+    harness.store_slots()
+
+    with caplog.at_level(logging.WARNING):
+        await harness.run_once()
+        await harness.run_once()
+        assert harness.recorded_size() == Decimal("10")
+        await harness.run_once()
+        # The exit is recorded, so a fourth pass has nothing to fetch.
+        await harness.run_once()
+
+    assert harness.recorded_size() == Decimal("4")
+    assert harness.caught_up == 3
+    assert caplog.text.count("exit watch found no fill for the exit") == 1
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_says_when_a_source_has_no_fill_history_to_continue(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    harness = ExitWatchHarness(monkeypatch, [FillCatchUpResult(status="never_polled")])
+    harness.store_slots()
+
+    with caplog.at_level(logging.WARNING):
+        await harness.run_once()
+
+    assert harness.recorded_size() == Decimal("4")
+    assert harness.requests.take() == [harness.SOURCE]
+    assert "exit watch cannot fetch fills wallet=0xretained status=never_polled" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_follows_every_source_while_the_slots_are_overdue(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seen = ExitWatchHarness.SEEN_AT_MS
+    harness = ExitWatchHarness(
+        monkeypatch,
+        [imported(inserted=1, latest_ms=seen + 2_000)],
+    )
+
+    with caplog.at_level(logging.INFO, logger=monitor_worker.logger.name):
+        # Right after the start the first slots are still on their way.
+        assert await harness.run_once() is None
+        harness.store_slots()
+        await harness.run_once()
+        # The realtime loop stalls: no source is known to hold a slot any more.
+        harness.now = 31
+        await harness.run_once()
+        await harness.run_once()
+        harness.store_slots()
+        await harness.run_once()
+
+    assert harness.excluded == [{"0xslot"}, set(), set(), {"0xslot"}]
+    assert caplog.text.count("exit watch follows every source with open copies") == 1
+    assert caplog.text.count("exit watch follows the sources without a realtime slot again") == 1
+    assert (
+        harness.events.count(
+            "Realtime slots are overdue; the exit watch follows every source with open copies."
+        )
+        == 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_exit_watch_does_not_wait_forever_for_slots_that_never_come(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = ExitWatchHarness.SEEN_AT_MS
+    harness = ExitWatchHarness(monkeypatch, [imported(inserted=1, latest_ms=seen + 2_000)])
+
+    harness.now = 31
+    watch_pass = await harness.run_once()
+
+    assert watch_pass is not None
+    assert harness.excluded == [set()]
+    assert harness.recorded_size() == Decimal("4")
 
 
 @pytest.mark.asyncio
