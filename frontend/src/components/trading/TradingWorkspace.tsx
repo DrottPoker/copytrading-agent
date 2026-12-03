@@ -28,6 +28,7 @@ import {
   pluralize,
 } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
+import { readRememberedAccount, rememberSelectedAccount } from "@/lib/selected-account";
 import {
   accountSummaryFor,
   buildAccountOptions,
@@ -71,7 +72,6 @@ const REFRESH_MS = 4000;
 const PERFORMANCE_REFRESH_MS = 30000;
 const SUMMARY_LIMIT = 250;
 const CLOSED_TRADE_LIMIT = 200;
-const SELECTED_ACCOUNT_KEY = "copyagent.accounts.selectedAccountKey";
 
 type AccountAction = "start" | "stop" | "disable" | "close-all-and-stop" | "delete" | "reset" | "reconcile";
 
@@ -117,14 +117,15 @@ export function TradingWorkspace({
   // Restore the last selected account and an unfinished create form after the first render.
   useEffect(() => {
     setLastRefreshAt(new Date());
-    if (!initialAccountKey) {
-      try {
-        const stored = window.localStorage.getItem(SELECTED_ACCOUNT_KEY);
-        if (stored) {
-          setSelectedKey(stored);
-        }
-      } catch {
-        // Local storage is optional.
+    if (initialAccountKey) {
+      // An account opened by link becomes the selected one, also for analytics.
+      rememberSelectedAccount(initialAccountKey);
+    } else {
+      const stored = readRememberedAccount();
+      if (stored) {
+        setSelectedKey(stored);
+        // Selections from before the cookie existed become the analytics default too.
+        rememberSelectedAccount(stored);
       }
     }
     const storedDraft = readCreateDraft();
@@ -141,11 +142,7 @@ export function TradingWorkspace({
   const selectAccount = useCallback((key: string) => {
     setSelectedKey(key);
     setActionError(null);
-    try {
-      window.localStorage.setItem(SELECTED_ACCOUNT_KEY, key);
-    } catch {
-      // Local storage is optional.
-    }
+    rememberSelectedAccount(key);
     const url = new URL(window.location.href);
     url.searchParams.set("account", key);
     url.searchParams.delete("create");

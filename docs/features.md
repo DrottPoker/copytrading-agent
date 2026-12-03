@@ -146,7 +146,8 @@ Pages:
   wallet details.
 - `/discovery`: discovery runs, the per-source funnel, rejection reasons, and
   candidates.
-- `/analytics`: pool, scoring, source, coin, and paper copy analytics.
+- `/analytics`: paper copying of one account in one period, and pool,
+  scoring, source, and coin analytics.
 - `/system`: Health, Database, and Maintenance tabs. `/ops` and `/database`
   redirect here.
 
@@ -205,7 +206,10 @@ Config:
 
 ### Analytics
 
-Endpoint: `GET /analytics`
+Endpoints:
+
+- `GET /analytics?account=<key>&period=<period>`
+- `GET /analytics/discovery-sources`
 
 Dashboard page:
 
@@ -213,22 +217,56 @@ Dashboard page:
 
 What it does:
 
-- Aggregates wallet pool coverage, scoring coverage, average score, active paper
-  sources, open paper positions, paper realized PnL, paper fees, paper open
-  margin, and paper skip rate.
-- Shows score distribution buckets and current drawdown status buckets.
-- Shows average score components for final score, profitability, consistency,
-  risk, copyability, recency, and penalty.
+- Describes one paper account in one period. The page opens on the account last
+  selected on the Trading page and the period since its last reset, and a link
+  can name both with `account` and `period`. The periods are since the last
+  reset (`reset`), since the current copy policy started (`policy`), the last 7
+  or 30 days (`7d`, `30d`), and all history (`all`). Every period but all
+  history starts at the last reset at the earliest, so results from before a
+  reset never mix with results after it.
+- Sorts every source fill paper saw into an entry or an exit, and each into
+  copied, missed, blocked by rules, or nothing to copy. Missed means the rules
+  let the fill through but paper did not take it: too late, without data, or
+  unfilled. Blocked means a copy rule decided against it, such as a risk stop,
+  an exposure cap, a retained source, or a position the source held before it
+  was followed. Nothing to copy means the fill asked for nothing, such as a
+  close of a position paper never held. Recovery and manual closes are counted
+  apart.
+- Shows the missed-entry rate as the headline: missed entries out of the
+  entries the rules let through. Blocked entries and fills with nothing to copy
+  do not count against it. A skip reason this version does not know counts as
+  missed and is marked unclassified.
+- Shows the capture rate, also per source: of the source trades opened in the
+  period while their source was followed, the share paper opened too. A trade
+  whose opening fill paper never saw is not counted.
+- Shows how much the result rests on single sources: closed net PnL with and
+  without the best source, the median result per source, the profitable
+  sources, the long and short results, and the profit factor and worst trade,
+  both for closed trades and with open positions counted at the current mark
+  before the closing fee.
+- Lists paper copying by source and the skip reasons grouped by outcome, each
+  marked as a skipped entry or exit.
+- Aggregates wallet pool coverage, scoring coverage, and average score, and
+  shows score distribution buckets, current drawdown data buckets, and average
+  score components for profitability, consistency, risk, copyability, and
+  recency.
 - Lists opportunity wallets using enabled, positive-score, drawdown-ok wallets
   with enough reconstructed trade history.
 - Lists risk watchlist wallets using current drawdown, margin stress, historical
-  drawdown, and unavailable live drawdown state.
+  drawdown, and unavailable live drawdown state. The drawdown level shows how
+  scoring treats the current drawdown: low, penalized from
+  `scoring_current_drawdown_penalty_start_ratio`, or score capped from
+  `scoring_current_drawdown_score_cap_start_ratio`.
 - Shows 30D source-wallet performance from reconstructed closed source trades,
   including net PnL, ROI, win rate, and average hold time.
 - Shows 30D coin performance so copied markets can be compared by trade count,
   net PnL, ROI, and win rate.
-- Shows paper source performance, paper skip reason concentration, and data
-  freshness. The discovery funnel by source is shown on the Discovery page.
+- Shows wallet data freshness: the latest stored fill, the latest wallet poll,
+  the enabled wallets not polled within three poll rounds, the enabled wallets
+  without a fill in 24 hours, and the wallets without current drawdown data. A
+  quiet wallet is not a failed poll.
+- The discovery funnel by source is on the Discovery and Overview pages, which
+  read it from `GET /analytics/discovery-sources`.
 - Refreshes automatically every 30 seconds while the browser tab is visible.
 
 ### Wallet Pool Management

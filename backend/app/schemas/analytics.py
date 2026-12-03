@@ -1,7 +1,14 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from app.schemas.base import CamelModel
+
+# Paper analytics periods: since the account's last reset, since it moved onto
+# its current copy policy, the last 7 or 30 days of the reset, or all history.
+AnalyticsPeriod = Literal["reset", "policy", "7d", "30d", "all"]
+# How deep a wallet's current drawdown is by the scoring thresholds, or why it is unknown.
+DrawdownLevel = Literal["low", "penalized", "capped", "unavailable", "zero_equity", "disabled"]
 
 
 class AnalyticsOverview(CamelModel):
@@ -10,13 +17,6 @@ class AnalyticsOverview(CamelModel):
     scored_wallet_count: int
     scoring_coverage_pct: Decimal | None
     average_score: Decimal | None
-    active_source_count: int
-    open_paper_source_count: int
-    open_paper_position_count: int
-    paper_realized_pnl_usd: Decimal
-    paper_fee_usd: Decimal
-    paper_open_margin_usd: Decimal
-    paper_skip_rate_pct: Decimal | None
 
 
 class AnalyticsScoreAverages(CamelModel):
@@ -48,6 +48,7 @@ class AnalyticsWalletRow(CamelModel):
     current_drawdown_pct: Decimal | None = None
     margin_stress_pct: Decimal | None = None
     current_drawdown_status: str
+    current_drawdown_level: DrawdownLevel
     last_seen_fill_at: datetime | None = None
 
 
@@ -77,24 +78,117 @@ class AnalyticsCoinPerformanceRow(CamelModel):
     average_duration_hours: Decimal | None = None
 
 
+class AnalyticsScopeAccount(CamelModel):
+    key: str
+    label: str
+    balance_reset_at: datetime | None = None
+    policy_started_at: datetime | None = None
+
+
+class AnalyticsScope(CamelModel):
+    """The paper account and period the paper sections describe."""
+
+    account_key: str | None = None
+    period: AnalyticsPeriod
+    since: datetime | None = None
+    accounts: list[AnalyticsScopeAccount]
+
+
+class AnalyticsCopyOutcomeCounts(CamelModel):
+    copied: int
+    missed: int
+    blocked: int
+    nothing_to_copy: int
+
+
+class AnalyticsCopying(CamelModel):
+    """What became of the source fills the account saw in the period."""
+
+    entries: AnalyticsCopyOutcomeCounts
+    exits: AnalyticsCopyOutcomeCounts
+    # Closes recovery made after a source was seen flat: source exits not copied in time.
+    recovery_close_count: int
+    manual_close_count: int
+    # Skips without an entry or exit plan, such as an unsupported source fill.
+    unknown_skip_count: int
+    # Skips with a reason this version does not know; they count as missed.
+    unclassified_skip_count: int
+    # Missed entries out of the entries the rules let through.
+    missed_entry_rate_pct: Decimal | None = None
+    followed_trade_count: int
+    captured_trade_count: int
+    capture_rate_pct: Decimal | None = None
+
+
+class AnalyticsPaperResults(CamelModel):
+    """Closed trade results in the period and how much they lean on single sources.
+
+    Open positions count at their current mark, whatever the period.
+    """
+
+    closed_trade_count: int
+    closed_net_pnl_usd: Decimal
+    gross_profit_usd: Decimal
+    gross_loss_usd: Decimal
+    worst_trade_usd: Decimal | None = None
+    long_trade_count: int
+    long_net_pnl_usd: Decimal
+    short_trade_count: int
+    short_net_pnl_usd: Decimal
+    source_count: int
+    profitable_source_count: int
+    best_source_wallet: str | None = None
+    best_source_label: str | None = None
+    best_source_net_pnl_usd: Decimal | None = None
+    net_without_best_source_usd: Decimal | None = None
+    median_source_net_pnl_usd: Decimal | None = None
+    open_position_count: int
+    # Open positions without a mark price; the values with open positions need them all.
+    unpriced_open_position_count: int
+    open_net_pnl_usd: Decimal | None = None
+    gross_profit_with_open_usd: Decimal | None = None
+    gross_loss_with_open_usd: Decimal | None = None
+    worst_trade_with_open_usd: Decimal | None = None
+
+
 class AnalyticsPaperSourceRow(CamelModel):
     source_wallet: str
     source_label: str | None = None
-    copied_fill_count: int
-    skipped_fill_count: int
-    skip_rate_pct: Decimal | None = None
-    realized_pnl_usd: Decimal
-    fee_usd: Decimal
+    copied_entry_count: int
+    missed_entry_count: int
+    blocked_entry_count: int
+    followed_trade_count: int
+    captured_trade_count: int
+    capture_rate_pct: Decimal | None = None
+    closed_trade_count: int
+    closed_net_pnl_usd: Decimal
     open_position_count: int
     open_margin_usd: Decimal
+    open_net_pnl_usd: Decimal | None = None
     last_fill_at: datetime | None = None
 
 
 class AnalyticsSkipReasonRow(CamelModel):
     reason: str
+    intent: Literal["entry", "exit", "unknown"]
+    outcome: Literal["missed", "blocked", "nothing_to_copy"]
+    known: bool
     count: int
     pct: Decimal | None = None
     last_seen_at: datetime | None = None
+
+
+class AnalyticsPaper(CamelModel):
+    """One paper account over the scope's period."""
+
+    followed_source_count: int
+    open_source_count: int
+    open_position_count: int
+    open_margin_usd: Decimal
+    copying: AnalyticsCopying
+    results: AnalyticsPaperResults
+    sources: list[AnalyticsPaperSourceRow]
+    skip_reasons: list[AnalyticsSkipReasonRow]
 
 
 class AnalyticsDiscoverySourceRow(CamelModel):
@@ -113,8 +207,13 @@ class AnalyticsDiscoverySourceRow(CamelModel):
 class AnalyticsFreshness(CamelModel):
     latest_wallet_fill_at: datetime | None = None
     latest_scoring_at: datetime | None = None
-    latest_position_snapshot_at: datetime | None = None
-    stale_enabled_wallet_count: int
+    # The newest point to which an enabled wallet's stored fill history is complete.
+    latest_wallet_poll_at: datetime | None = None
+    # Enabled wallets whose fill history has not been completed within the threshold.
+    unpolled_enabled_wallet_count: int
+    poll_stale_after_seconds: int
+    # Enabled wallets without a fill in 24 hours; a quiet wallet is not a failed poll.
+    quiet_enabled_wallet_count: int
     current_drawdown_unavailable_count: int
     generated_at: datetime
 
@@ -128,7 +227,7 @@ class AnalyticsResponse(CamelModel):
     risk_watchlist: list[AnalyticsWalletRow]
     source_performance: list[AnalyticsSourcePerformanceRow]
     coin_performance: list[AnalyticsCoinPerformanceRow]
-    paper_sources: list[AnalyticsPaperSourceRow]
-    skip_reasons: list[AnalyticsSkipReasonRow]
-    discovery_sources: list[AnalyticsDiscoverySourceRow]
+    scope: AnalyticsScope
+    # Null when there is no paper account.
+    paper: AnalyticsPaper | None = None
     freshness: AnalyticsFreshness

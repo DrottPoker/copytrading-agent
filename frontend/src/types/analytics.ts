@@ -1,16 +1,19 @@
+/** Since the last reset, since the current copy policy, the last 7 or 30 days, or all history. */
+export type AnalyticsPeriod = "reset" | "policy" | "7d" | "30d" | "all";
+
+/** How deep a wallet's current drawdown is by the scoring thresholds, or why it is unknown. */
+export type DrawdownLevel = "low" | "penalized" | "capped" | "unavailable" | "zero_equity" | "disabled";
+
+export type CopyIntent = "entry" | "exit" | "unknown";
+
+export type SkipOutcome = "missed" | "blocked" | "nothing_to_copy";
+
 export type AnalyticsOverview = {
   poolWalletCount: number;
   enabledWalletCount: number;
   scoredWalletCount: number;
   scoringCoveragePct: string | null;
   averageScore: string | null;
-  activeSourceCount: number;
-  openPaperSourceCount: number;
-  openPaperPositionCount: number;
-  paperRealizedPnlUsd: string;
-  paperFeeUsd: string;
-  paperOpenMarginUsd: string;
-  paperSkipRatePct: string | null;
 };
 
 export type AnalyticsScoreAverages = {
@@ -42,6 +45,7 @@ export type AnalyticsWalletRow = {
   currentDrawdownPct: string | null;
   marginStressPct: string | null;
   currentDrawdownStatus: string;
+  currentDrawdownLevel: DrawdownLevel;
   lastSeenFillAt: string | null;
 };
 
@@ -71,24 +75,103 @@ export type AnalyticsCoinPerformanceRow = {
   averageDurationHours: string | null;
 };
 
+export type AnalyticsScopeAccount = {
+  key: string;
+  label: string;
+  balanceResetAt: string | null;
+  policyStartedAt: string | null;
+};
+
+/** The paper account and period the paper sections describe. */
+export type AnalyticsScope = {
+  accountKey: string | null;
+  period: AnalyticsPeriod;
+  since: string | null;
+  accounts: AnalyticsScopeAccount[];
+};
+
+export type AnalyticsCopyOutcomeCounts = {
+  copied: number;
+  missed: number;
+  blocked: number;
+  nothingToCopy: number;
+};
+
+export type AnalyticsCopying = {
+  entries: AnalyticsCopyOutcomeCounts;
+  exits: AnalyticsCopyOutcomeCounts;
+  recoveryCloseCount: number;
+  manualCloseCount: number;
+  unknownSkipCount: number;
+  unclassifiedSkipCount: number;
+  missedEntryRatePct: string | null;
+  followedTradeCount: number;
+  capturedTradeCount: number;
+  captureRatePct: string | null;
+};
+
+/** Closed results in the period; open positions count at their current mark. */
+export type AnalyticsPaperResults = {
+  closedTradeCount: number;
+  closedNetPnlUsd: string;
+  grossProfitUsd: string;
+  grossLossUsd: string;
+  worstTradeUsd: string | null;
+  longTradeCount: number;
+  longNetPnlUsd: string;
+  shortTradeCount: number;
+  shortNetPnlUsd: string;
+  sourceCount: number;
+  profitableSourceCount: number;
+  bestSourceWallet: string | null;
+  bestSourceLabel: string | null;
+  bestSourceNetPnlUsd: string | null;
+  netWithoutBestSourceUsd: string | null;
+  medianSourceNetPnlUsd: string | null;
+  openPositionCount: number;
+  unpricedOpenPositionCount: number;
+  openNetPnlUsd: string | null;
+  grossProfitWithOpenUsd: string | null;
+  grossLossWithOpenUsd: string | null;
+  worstTradeWithOpenUsd: string | null;
+};
+
 export type AnalyticsPaperSourceRow = {
   sourceWallet: string;
   sourceLabel: string | null;
-  copiedFillCount: number;
-  skippedFillCount: number;
-  skipRatePct: string | null;
-  realizedPnlUsd: string;
-  feeUsd: string;
+  copiedEntryCount: number;
+  missedEntryCount: number;
+  blockedEntryCount: number;
+  followedTradeCount: number;
+  capturedTradeCount: number;
+  captureRatePct: string | null;
+  closedTradeCount: number;
+  closedNetPnlUsd: string;
   openPositionCount: number;
   openMarginUsd: string;
+  openNetPnlUsd: string | null;
   lastFillAt: string | null;
 };
 
 export type AnalyticsSkipReasonRow = {
   reason: string;
+  intent: CopyIntent;
+  outcome: SkipOutcome;
+  known: boolean;
   count: number;
   pct: string | null;
   lastSeenAt: string | null;
+};
+
+export type AnalyticsPaper = {
+  followedSourceCount: number;
+  openSourceCount: number;
+  openPositionCount: number;
+  openMarginUsd: string;
+  copying: AnalyticsCopying;
+  results: AnalyticsPaperResults;
+  sources: AnalyticsPaperSourceRow[];
+  skipReasons: AnalyticsSkipReasonRow[];
 };
 
 export type AnalyticsDiscoverySourceRow = {
@@ -107,8 +190,10 @@ export type AnalyticsDiscoverySourceRow = {
 export type AnalyticsFreshness = {
   latestWalletFillAt: string | null;
   latestScoringAt: string | null;
-  latestPositionSnapshotAt: string | null;
-  staleEnabledWalletCount: number;
+  latestWalletPollAt: string | null;
+  unpolledEnabledWalletCount: number;
+  pollStaleAfterSeconds: number;
+  quietEnabledWalletCount: number;
   currentDrawdownUnavailableCount: number;
   generatedAt: string;
 };
@@ -122,8 +207,7 @@ export type AnalyticsResponse = {
   riskWatchlist: AnalyticsWalletRow[];
   sourcePerformance: AnalyticsSourcePerformanceRow[];
   coinPerformance: AnalyticsCoinPerformanceRow[];
-  paperSources: AnalyticsPaperSourceRow[];
-  skipReasons: AnalyticsSkipReasonRow[];
-  discoverySources: AnalyticsDiscoverySourceRow[];
+  scope: AnalyticsScope;
+  paper: AnalyticsPaper | null;
   freshness: AnalyticsFreshness;
 };

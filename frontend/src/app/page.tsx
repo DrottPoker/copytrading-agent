@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/primitives";
 import { toneText } from "@/components/ui/tone";
 import {
-  getAnalytics,
+  getDiscoverySourceFunnel,
   getLiveEvents,
   getOperationStatuses,
   getOpsHealth,
@@ -37,10 +37,10 @@ import type { Wallet } from "@/types/wallet";
 export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
-  const [ops, wallets, analytics, summary, tradingAccounts, events, operations] = await Promise.all([
+  const [ops, wallets, discoverySources, summary, tradingAccounts, events, operations] = await Promise.all([
     getOpsHealth(),
     getWallets(),
-    getAnalytics(),
+    getDiscoverySourceFunnel(),
     getPaperTradingSummary({ recentFillLimit: 1 }),
     getTradingAccounts(),
     getLiveEvents(14),
@@ -55,7 +55,7 @@ export default async function OverviewPage() {
   const topWallets = [...scored]
     .sort((left, right) => decimal(right.score?.score) - decimal(left.score?.score))
     .slice(0, 8);
-  const discovery = (analytics?.discoverySources ?? []).reduce(
+  const discovery = (discoverySources ?? []).reduce(
     (totals, row) => ({
       candidates: totals.candidates + row.total,
       passed: totals.passed + row.accepted + row.promoted,

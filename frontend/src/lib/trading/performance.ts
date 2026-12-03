@@ -123,6 +123,14 @@ export function tradeSummaryFromStats(stats: PaperTradeStats): TradeSummary {
   };
 }
 
+/** Gross profit over gross loss: Infinity without losses, null without trades. */
+export function profitFactor(grossProfitUsd: number, grossLossUsd: number): number | null {
+  if (grossLossUsd > 0) {
+    return grossProfitUsd / grossLossUsd;
+  }
+  return grossProfitUsd > 0 ? Infinity : null;
+}
+
 function tradeRatios(summary: TradeSummary) {
   const averageWinUsd = summary.winCount > 0 ? summary.grossProfitUsd / summary.winCount : 0;
   const averageLossUsd = summary.lossCount > 0 ? -summary.grossLossUsd / summary.lossCount : 0;
@@ -131,12 +139,7 @@ function tradeRatios(summary: TradeSummary) {
     averageWinUsd,
     expectancyUsd: summary.tradeCount > 0 ? summary.netPnlUsd / summary.tradeCount : 0,
     payoffRatio: averageLossUsd < 0 ? averageWinUsd / Math.abs(averageLossUsd) : null,
-    profitFactor:
-      summary.grossLossUsd > 0
-        ? summary.grossProfitUsd / summary.grossLossUsd
-        : summary.grossProfitUsd > 0
-          ? Infinity
-          : null,
+    profitFactor: profitFactor(summary.grossProfitUsd, summary.grossLossUsd),
     winRate: summary.tradeCount > 0 ? summary.winCount / summary.tradeCount : null,
   };
 }

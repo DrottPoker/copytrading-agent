@@ -668,10 +668,16 @@ async def test_a_retained_paper_source_is_reduce_only(
         )
         await session.flush()
         held = await session.scalar(select(PaperPosition))
+        skipped = await session.scalar(
+            select(PaperCopyFill).where(PaperCopyFill.source_fill_id == "retained-add")
+        )
 
     assert result.skip_reasons == {"retained_source_add_blocked": 1}
     assert held is not None
     assert held.size == Decimal("1")
+    # The skip keeps what the engine planned, so analytics count it as an entry.
+    assert skipped is not None
+    assert skipped.planned_action == "open"
 
 
 @pytest.mark.asyncio
@@ -716,6 +722,7 @@ async def test_paper_exits_close_fully_on_a_final_source_close_and_combine_small
     assert remaining == 0
     assert aggregated is not None
     assert aggregated.skipped_reason == "close_aggregated"
+    assert aggregated.planned_action == "close"
 
 
 @pytest.mark.asyncio

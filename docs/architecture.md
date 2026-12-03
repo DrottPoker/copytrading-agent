@@ -411,7 +411,8 @@ Current pages:
 - `/wallets/[address]`: score explanation, current account state, performance
   periods, and trade history of one wallet.
 - `/discovery`: discovery runs, the per-source funnel, and candidates.
-- `/analytics`: pool, scoring, source, coin, and paper copy analytics.
+- `/analytics`: paper copying of one account in one period, and pool,
+  scoring, source, and coin analytics.
 - `/system`: Health, Database, and Maintenance tabs. `/ops` and `/database`
   redirect here.
 
@@ -440,12 +441,25 @@ Server-rendered dashboard data fetches use `serverApiTimeoutMs` from
 cannot block page navigation for minutes. Fetches slower than 2000 ms are
 logged by the frontend container for diagnosis.
 
-The Analytics page reads `GET /analytics`. The endpoint intentionally returns
-pre-aggregated rows so the dashboard can render pool coverage, score buckets,
-opportunity and risk wallet lists, 30D source and coin performance, paper skip
-analysis, and freshness checks without issuing many browser-side API
-requests. The Discovery and Overview pages read the same response for exact
-per-source funnel counts.
+The Analytics page reads `GET /analytics` with an `account` and a `period`. The
+endpoint returns pre-aggregated rows so the dashboard can render pool coverage,
+score buckets, opportunity and risk wallet lists, 30D source and coin
+performance, freshness checks, and the paper sections for that one account and
+period without issuing many browser-side API requests. Without a known account
+it describes the oldest paper account, the first one the Trading page lists.
+The dashboard sends the account last selected on the Trading page, which it
+keeps in local storage and in the `copyagent_selected_account` cookie so the
+server-rendered page can read it.
+
+`backend/app/services/copy_outcomes.py` sorts every skip reason paper stores
+into missed, blocked, or nothing to copy, and a test fails when paper can store
+a reason it does not know. Paper fills keep the action the copy engine planned
+for them in `paper_copy_fills.planned_action`, also on skipped rows, so a skip
+counts as a skipped entry or exit. `paper_analytics_service.py` builds the paper
+sections; its round trips come from the same reconstruction as the Trading
+page, and the capture rate matches each source trade to the paper rows of its
+opening fill. The Discovery and Overview pages read
+`GET /analytics/discovery-sources` for exact per-source funnel counts.
 
 ## Data Stores
 
