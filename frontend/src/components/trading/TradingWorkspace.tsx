@@ -39,6 +39,7 @@ import {
 import { buildLiveCopyDecisionActivities, liveCloseAllWarning } from "@/lib/trading/live";
 import { parityAcknowledgement } from "@/lib/trading/parity";
 import {
+  buildClosedPnlSeries,
   buildEquitySeries,
   buildPerformanceTimeline,
   calculatePaperPerformance,
@@ -46,6 +47,7 @@ import {
   formatNetExposure,
   marketNetExposure,
 } from "@/lib/trading/performance";
+import { policyChangeMarkers } from "@/lib/trading/policy";
 import {
   buildLiveSourceHistory,
   buildPaperSourceHistory,
@@ -460,6 +462,15 @@ export function TradingWorkspace({
         : calculatePerformance(timeline),
     [performance, timeline, view],
   );
+  // The closed trade level and the policy changes the equity chart draws; paper accounts only.
+  const closedPnl = useMemo(
+    () =>
+      performance
+        ? buildClosedPnlSeries(timeline, { closedNetUsd: analytics.netPnlUsd, tradeCount: analytics.tradeCount })
+        : null,
+    [analytics.netPnlUsd, analytics.tradeCount, performance, timeline],
+  );
+  const policyMarkers = useMemo(() => (performance ? policyChangeMarkers(performance) : []), [performance]);
   const decisions = useMemo(
     () =>
       selected?.accountType === "live"
@@ -670,7 +681,9 @@ export function TradingWorkspace({
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)]">
             <PerformancePanel
               analytics={analytics}
+              closedPnl={selected.accountType === "paper" ? closedPnl : null}
               equity={selected.accountType === "paper" ? (equitySeries ?? []) : null}
+              markers={selected.accountType === "paper" ? policyMarkers : []}
               error={selected.accountType === "paper" ? performanceError : null}
               meta={
                 selected.accountType === "paper"

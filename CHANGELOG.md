@@ -6,6 +6,30 @@ used to live in the README.
 
 ## 2026-12-03
 
+### A performance chart that explains its curve
+
+The PnL view of a paper account showed one line, so a dip could be an open
+position marked down or a closed loss, and the time axis named only its start
+and end. Dashboard only: no copy, scoring or simulation behavior changed.
+
+- **Closed trades next to equity.** A stepped line draws the net PnL of
+  closed trades beside the marked-to-market curve, and the header splits the
+  inspected moment into closed trades plus open positions. The gap between
+  the two lines is what the open positions are worth then. For an account
+  with more closed trades than the API lists, the line starts at the oldest
+  listed trade and is lifted by the net PnL of the trades before it.
+- **Peak and underwater.** A dashed line follows the equity peak, and the
+  area down to the curve is shaded while equity is below it, so the depth
+  and the length of a drawdown are visible in the PnL view.
+- **Copy policy changes.** A dashed vertical line marks each move to another
+  copy policy since the reset, and the header names the policy when the
+  inspected sample is the first under it.
+- **Readable axis and pointer.** The time axis shows dates, or the time of
+  day over a short range, with a grid line each. A box at the pointer shows
+  the time and the values there. The curve is red below zero, the charts are
+  300 px tall, and a legend names the lines. The exposure view uses the same
+  time axis.
+
 ### An exit watch without blind spots
 
 Two more findings of the same review, both ways for a copy to stay open after

@@ -240,6 +240,24 @@ export function formatDateTime(value: DateInput, options: { seconds?: boolean } 
   }).format(date);
 }
 
+/** Day of the year without the time, for example "Oct 10". */
+export function formatDay(value: DateInput) {
+  const date = toDate(value);
+  if (!date) {
+    return EMPTY;
+  }
+  return new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" }).format(date);
+}
+
+/** Hours and minutes, for example "23:51". */
+export function formatHourMinute(value: DateInput) {
+  const date = toDate(value);
+  if (!date) {
+    return EMPTY;
+  }
+  return new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", hourCycle: "h23", minute: "2-digit" }).format(date);
+}
+
 /** Full timestamp for tooltips, for example "2026-10-10 23:51:05". */
 export function formatTimestamp(value: DateInput) {
   const date = toDate(value);

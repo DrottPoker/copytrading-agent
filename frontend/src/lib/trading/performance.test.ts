@@ -3,14 +3,17 @@ import { describe, expect, it } from "vitest";
 import { paperPerformance } from "@/test/tradingFixtures";
 
 import {
+  buildClosedPnlSeries,
   buildEquitySeries,
   buildExposureSeries,
   calculatePaperPerformance,
+  closedPnlAt,
   formatNetExposure,
   marketNetExposure,
   netExposureView,
   summarizeTrades,
   tradeSummaryFromStats,
+  type PerformancePoint,
 } from "./performance";
 import type { MarketRow } from "./types";
 
@@ -156,5 +159,51 @@ describe("paper performance analytics", () => {
 
     expect(analytics.profitFactor).toBe(Infinity);
     expect(analytics.payoffRatio).toBeNull();
+  });
+});
+
+describe("buildClosedPnlSeries", () => {
+  const HOUR = 60 * 60 * 1000;
+  const START = Date.UTC(2026, 0, 1);
+
+  function timeline(tradeValues: number[]): PerformancePoint[] {
+    let cumulative = 0;
+    return tradeValues.map((tradeValue, index) => {
+      cumulative += tradeValue;
+      const timestamp = START + (index + 1) * HOUR;
+      return {
+        closedAt: new Date(timestamp).toISOString(),
+        coin: "BTC",
+        id: `trade-${index}`,
+        timestamp,
+        tradeValue,
+        value: cumulative,
+      };
+    });
+  }
+
+  it("starts at zero and steps at each close when every trade is listed", () => {
+    const series = buildClosedPnlSeries(timeline([10, -4, 6]), { closedNetUsd: 12, tradeCount: 3 });
+
+    expect(series.knownFrom).toBeNull();
+    expect(closedPnlAt(series, START)).toBe(0);
+    expect(closedPnlAt(series, START + HOUR)).toBe(10);
+    expect(closedPnlAt(series, START + 2.5 * HOUR)).toBe(6);
+    expect(closedPnlAt(series, START + 9 * HOUR)).toBe(12);
+  });
+
+  it("lifts a shortened list by the trades it leaves out and is unknown before them", () => {
+    // Five trades net 30; the three listed net 12, so the two before them net 18.
+    const series = buildClosedPnlSeries(timeline([10, -4, 6]), { closedNetUsd: 30, tradeCount: 5 });
+
+    expect(series.knownFrom).toBe(START + HOUR);
+    expect(closedPnlAt(series, START + HOUR - 1)).toBeNull();
+    expect(closedPnlAt(series, START + HOUR)).toBe(28);
+    expect(closedPnlAt(series, START + 3 * HOUR)).toBe(30);
+  });
+
+  it("is zero for an account without closed trades and unknown when none is listed", () => {
+    expect(closedPnlAt(buildClosedPnlSeries([], { closedNetUsd: 0, tradeCount: 0 }), START)).toBe(0);
+    expect(closedPnlAt(buildClosedPnlSeries([], { closedNetUsd: 8, tradeCount: 2 }), START)).toBeNull();
   });
 });

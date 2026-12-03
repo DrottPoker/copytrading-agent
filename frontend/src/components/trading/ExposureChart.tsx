@@ -7,21 +7,22 @@ import { formatDateTime, formatInteger, formatPercent, formatSignedPercent, form
 import { formatNetExposure, netExposureView, type ExposurePoint } from "@/lib/trading/performance";
 
 import { nearestIndex, niceTicks, percentTickDecimals, useElementWidth } from "./chartLayout";
+import { ChartTimeAxis } from "./ChartTimeAxis";
 
-const HEIGHT = 260;
+const HEIGHT = 300;
 const PADDING = { bottom: 28, left: 66, right: 12 };
 
 type Panel = { bottom: number; label: string; labelY: number; stroke: string; tickCount: number; top: number };
 
 // Small multiples on one time axis, never two scales on one plot: the lean above, the market below.
-const NET_PANEL: Panel = { bottom: 136, label: "Net exposure", labelY: 14, stroke: "var(--info)", tickCount: 5, top: 24 };
+const NET_PANEL: Panel = { bottom: 160, label: "Net exposure", labelY: 14, stroke: "var(--info)", tickCount: 5, top: 24 };
 const BTC_PANEL: Panel = {
   bottom: HEIGHT - PADDING.bottom,
   label: "BTC change",
-  labelY: 160,
+  labelY: 186,
   stroke: "var(--fg-2)",
   tickCount: 3,
-  top: 170,
+  top: 196,
 };
 
 /**
@@ -105,7 +106,7 @@ export function ExposureChart({
       <div ref={containerRef} className="mt-2">
         <svg
           aria-label={`Chart of ${formatInteger(points.length)} exposure samples, net exposure above and BTC's change below. Use the arrow keys to inspect them.`}
-          className="block h-[260px] w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-info/40"
+          className="block h-[300px] w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-info/40"
           onKeyDown={handleKeyDown}
           onPointerLeave={() => setActiveIndex(null)}
           onPointerMove={handlePointerMove}
@@ -113,6 +114,15 @@ export function ExposureChart({
           tabIndex={0}
           viewBox={`0 0 ${width} ${HEIGHT}`}
         >
+          <ChartTimeAxis
+            bottom={BTC_PANEL.bottom}
+            end={points[points.length - 1].timestamp}
+            labelY={HEIGHT - 8}
+            left={PADDING.left}
+            right={PADDING.left + plotWidth}
+            start={firstTime}
+            top={NET_PANEL.top}
+          />
           <PanelAxis format={(tick, decimals) => formatPercent(tick, { decimals })} panel={NET_PANEL} scale={net} width={width} />
           <path
             d={linePath(netValues, xFor, net.yFor)}
@@ -169,12 +179,6 @@ export function ExposureChart({
               strokeWidth="2"
             />
           ) : null}
-          <text fill="var(--chart-axis)" fontSize="12" x={PADDING.left} y={HEIGHT - 8}>
-            {formatDateTime(firstTime)}
-          </text>
-          <text fill="var(--chart-axis)" fontSize="12" textAnchor="end" x={width - PADDING.right} y={HEIGHT - 8}>
-            {formatDateTime(points[points.length - 1].timestamp)}
-          </text>
         </svg>
       </div>
     </div>

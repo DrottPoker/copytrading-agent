@@ -9,7 +9,7 @@ import {
 } from "@/test/tradingFixtures";
 
 import { buildAccountOptions, buildAccountView } from "./accounts";
-import { buildPolicyMixNotice, describePolicyChanges, policySegmentRows } from "./policy";
+import { buildPolicyMixNotice, describePolicyChanges, policyChangeMarkers, policySegmentRows } from "./policy";
 
 const MIXED_SEGMENTS = [
   policySegment({
@@ -61,6 +61,42 @@ describe("copy policy results", () => {
     expect(
       describePolicyChanges(policySegment({ changedSettings: ["engine_version", "new_settings"], isCurrent: false })),
     ).toBe("engine version, settings not recorded then");
+  });
+
+  it("marks each move to another copy policy since the reset", () => {
+    expect(policyChangeMarkers(paperPerformance())).toEqual([]);
+
+    const markers = policyChangeMarkers(
+      paperPerformance({
+        policyStartedAt: "2026-01-03T00:00:00Z",
+        policySegments: [
+          policySegment({ engineVersion: null, isCurrent: false, policyFingerprint: null }),
+          policySegment({
+            engineVersion: "2026-11-20",
+            firstFilledAt: "2026-01-02T00:00:00Z",
+            isCurrent: false,
+            policyFingerprint: "a1b2c3d4e5f6",
+          }),
+          policySegment({ firstFilledAt: "2026-01-04T00:00:00Z" }),
+        ],
+      }),
+    );
+
+    // An earlier policy is placed at its first fill, the current one at its recorded start.
+    expect(markers).toEqual([
+      { id: "a1b2c3d4e5f6", label: "Copy policy a1b2c3d4e5f6, engine 2026-11-20", timestamp: Date.UTC(2026, 0, 2) },
+      { id: "9ce3f4509f8f", label: "Copy policy 9ce3f4509f8f, engine 2026-12-03", timestamp: Date.UTC(2026, 0, 3) },
+    ]);
+  });
+
+  it("marks a current copy policy that has no fill yet and drops changes before the reset", () => {
+    const earlier = policySegment({ isCurrent: false, policyFingerprint: "a1b2c3d4e5f6" });
+
+    expect(
+      policyChangeMarkers(paperPerformance({ policyStartedAt: "2026-01-05T00:00:00Z", policySegments: [earlier] })),
+    ).toEqual([{ id: "9ce3f4509f8f", label: "Copy policy 9ce3f4509f8f, no fills yet", timestamp: Date.UTC(2026, 0, 5) }]);
+    // The fixture's current policy started the day before the reset.
+    expect(policyChangeMarkers(paperPerformance({ policySegments: [earlier] }))).toEqual([]);
   });
 
   it("puts the notice and the policy rows on the paper account view", () => {
