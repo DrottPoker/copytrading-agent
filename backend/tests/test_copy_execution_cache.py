@@ -31,6 +31,24 @@ def test_allocation_snapshot_is_fresh_until_its_max_age() -> None:
     assert cache.fresh() is None
 
 
+def test_allocation_snapshot_is_overdue_once_none_came_for_its_max_age() -> None:
+    clock = ManualClock()
+    cache: AllocationSnapshotCache[dict[str, int]] = AllocationSnapshotCache(
+        max_age_seconds=30,
+        clock=clock,
+    )
+    # Right after the start the first snapshot is still on its way.
+    assert not cache.overdue()
+    clock.now += 30.1
+    assert cache.overdue()
+
+    cache.store({"0xa": 1}, signature=frozenset({"0xa"}))
+    assert not cache.overdue()
+    clock.now += 30.1
+    assert cache.fresh() is None
+    assert cache.overdue()
+
+
 def test_allocation_version_only_changes_with_the_active_source_set() -> None:
     cache: AllocationSnapshotCache[dict[str, int]] = AllocationSnapshotCache(max_age_seconds=30)
 

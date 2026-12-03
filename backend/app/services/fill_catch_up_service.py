@@ -30,6 +30,8 @@ class FillCatchUpResult:
     inserted: int = 0
     history_complete: bool = True
     start_time_ms: int | None = None
+    # Time of the newest fill the read returned, stored before or not.
+    latest_fill_time_ms: int | None = None
 
 
 async def catch_up_fills_after_snapshot(
@@ -84,6 +86,7 @@ async def catch_up_fills_after_snapshot(
         inserted=result.inserted,
         history_complete=result.history_complete,
         start_time_ms=start_time_ms,
+        latest_fill_time_ms=result.latest_fill_time_ms,
     )
 
 

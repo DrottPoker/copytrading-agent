@@ -192,7 +192,9 @@ only when the copy candidates leave one free; otherwise the exit watcher reads
 its positions about every five seconds and pulls in its exit fills, so the
 copies still follow it out. With more watched sources than a quarter of the
 info request budget covers, the watcher reads them less often instead of
-taking the budget from the rest of the worker.
+taking the budget from the rest of the worker. When the realtime loop stalls
+and the slots are unknown, the watcher follows every source with open copies,
+so a stalled loop does not leave exits unwatched.
 
 ## Account Loss Limits
 

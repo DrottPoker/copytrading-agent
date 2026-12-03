@@ -101,6 +101,8 @@ async def test_a_snapshot_after_downtime_fetches_the_fills_it_left_out(
     assert result.inserted == 1
     assert result.history_complete is True
     assert result.start_time_ms == ms(last_poll) - 300_000
+    # The newest fill the read returned, here one the snapshot had stored already.
+    assert result.latest_fill_time_ms == ms(now) - 5 * MINUTE_MS
     assert stored_ids == {"1", "2"}
     assert wallet is not None and wallet.last_polled_at is not None
     assert wallet.last_polled_at >= now

@@ -161,7 +161,20 @@ Trading worker responsibilities:
   when a source is first watched, the watcher imports the source's fills since
   its last complete poll through `userFillsByTime` and requests paper and live
   copy recovery for that source. A failed import keeps the change for the next
-  pass. The watcher may use at most `trading_copy_exit_watch_max_budget_share`
+  pass, and so does one that stopped at its page limit. A reduced position
+  counts as handled only once the import returned a fill from after the last
+  unchanged observation (the `time` of that account state): the position
+  changes before the fills API shows the fill, and an import can store older
+  fills without it. While the fill is missing the watcher still requests
+  recovery, which closes the copies of a source that went flat from the
+  source state, and imports again on the next passes. After three imports
+  without the fill (`MISSING_FILL_ATTEMPTS`) it logs a warning and leaves the
+  fill to the pool fill import. The watcher reads which sources hold a slot
+  from the allocation snapshot of the realtime loop. When that snapshot is
+  overdue, older than two subscription refreshes or never stored for that
+  long, the realtime loop is stalled, so the watcher follows every source
+  with open copies until a fresh snapshot arrives, logs the change, and
+  publishes a system event. The watcher may use at most `trading_copy_exit_watch_max_budget_share`
   (default 0.25) of the info request budget its process draws from: when a
   pass has more polls than that share covers at the configured interval, the
   next pass waits longer (`exit_watch_interval_seconds`), and the worker logs
