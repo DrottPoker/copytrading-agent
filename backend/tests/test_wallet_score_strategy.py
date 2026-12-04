@@ -154,10 +154,10 @@ def test_copy_scale_uses_average_equity_then_current_account_value() -> None:
         settings=config,
     )
 
-    # 1000 USD of capital split over five sources is 200 USD per source.
-    assert scaled.copy_allocation_usd == Decimal("200.0")
-    assert scaled.copy_scale == Decimal("0.1")
-    assert fallback.copy_scale == Decimal("0.05")
+    # 1000 USD of capital at 10% per source is 100 USD per source.
+    assert scaled.copy_allocation_usd == Decimal("100.0")
+    assert scaled.copy_scale == Decimal("0.05")
+    assert fallback.copy_scale == Decimal("0.025")
 
 
 def test_small_samples_are_pulled_toward_the_neutral_score() -> None:

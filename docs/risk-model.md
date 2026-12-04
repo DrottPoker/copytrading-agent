@@ -79,12 +79,14 @@ A full code review in November 2026 found five more gaps, all fixed:
 
 ## Position Sizing
 
-Each of the ten copy sources gets 20% of the account: a 200% budget
+Each of the ten copy sources gets 10% of the account: a 100% budget
 (`trading_copy_max_total_allocation_pct`) split equally over
-`trading_copy_top_wallet_count`. The shares add up to twice the account, so
-the exposure caps below, not the shares, bound the total size. When many
-sources are positioned at once, the total cap is reached first and later
-entries are trimmed or skipped. For a source, the **target position** is:
+`trading_copy_top_wallet_count`. The share scales the source's positions, it
+is not margin: a source at 5x leverage gives a copy with five times its share
+in notional. The exposure caps below
+bound the total size. When many leveraged sources are positioned at once, the
+total cap can still be reached and later entries are then trimmed or skipped.
+For a source, the **target position** is:
 
 ```text
 target notional = allocation / source account value * source position notional
@@ -111,12 +113,12 @@ Each entry buys only the gap between the target and our current position:
 - An add without a known source position (`source_position_unknown`) is
   skipped rather than guessed.
 
-Example with a 1,000 USD account: each source gets 200 USD. A source with
+Example with a 1,000 USD account: each source gets 100 USD. A source with
 2,000,000 USD of equity that builds a 300,000 USD position (15% of its equity)
-in 60 fills of 5,000 USD has a target of 30 USD for us, and our position stays
+in 60 fills of 5,000 USD has a target of 15 USD for us, and our position stays
 within one minimum order of it. The old fill-by-fill rule would have bought 60
 minimum orders, 600 USD. A 10% price move then costs the source 1.5% and us
-about 3 USD instead of 60 USD.
+about 1.50 USD instead of 60 USD.
 
 Exits follow the source's close ratio: if the source closes 40% of its
 position, we close 40% of ours. When the source has no position left, we close
