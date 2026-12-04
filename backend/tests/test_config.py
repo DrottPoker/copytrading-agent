@@ -174,7 +174,7 @@ def test_shared_trading_config_is_loaded_from_dedicated_file(
     config = load_app_config()
 
     assert config["trading_copy_top_wallet_count"] == 10
-    assert Decimal(str(config["trading_copy_max_total_allocation_pct"])) == Decimal("2.0")
+    assert Decimal(str(config["trading_copy_max_total_allocation_pct"])) == Decimal("1.0")
     assert Decimal(str(config["trading_copy_max_source_exposure_multiple"])) == Decimal("3")
     assert Decimal(str(config["trading_copy_max_total_exposure_multiple"])) == Decimal("3")
     assert Decimal(str(config["trading_copy_max_net_exposure_multiple"])) == Decimal("1.5")
@@ -343,11 +343,11 @@ def test_source_state_refresh_must_be_shorter_than_the_cache_age() -> None:
     assert disabled.trading_copy_source_state_cache_max_age_seconds == 0
 
 
-def test_each_of_the_ten_copied_sources_gets_twenty_percent() -> None:
+def test_each_of_the_ten_copied_sources_gets_ten_percent() -> None:
     settings = Settings(_env_file=None)
 
     assert settings.trading_copy_top_wallet_count == 10
-    assert copy_allocation_pct(settings) == Decimal("0.2")
+    assert copy_allocation_pct(settings) == Decimal("0.1")
 
 
 def test_allocation_budget_cannot_exceed_the_total_exposure_cap() -> None:

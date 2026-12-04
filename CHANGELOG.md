@@ -4,6 +4,18 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-04
+
+### The allocation budget is 100% of the account
+
+`trading_copy_max_total_allocation_pct` now defaults to 1.0 instead of 2.0,
+so each of the ten copy sources gets 10% of the account instead of 20%. Every
+copied position is half its former size. The share still scales the source's
+positions rather than reserving margin, so a leveraged source gives a copy
+larger than its share in notional, and the exposure caps stay unchanged. The
+setting is part of the policy fingerprint, so paper results before and after
+the change stay apart without an engine version bump.
+
 ## 2026-12-03
 
 ### A paper account starts flat, like a live one

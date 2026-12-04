@@ -479,8 +479,8 @@ class Settings(BaseSettings):
     trading_copy_source_retain_rank: int = Field(default=12, ge=1, le=100)
     # Wallets scoring below this are never copy sources; 0 disables the floor.
     trading_copy_min_source_score: Decimal = Field(default=Decimal("50"), ge=0, le=100)
-    # Split equally over the copied sources; may exceed 1 because exposure caps bound the risk.
-    trading_copy_max_total_allocation_pct: Decimal = Field(default=Decimal("2.00"), gt=0)
+    # Split equally over the copied sources; scales source positions, exposure caps bound the risk.
+    trading_copy_max_total_allocation_pct: Decimal = Field(default=Decimal("1.00"), gt=0)
     trading_copy_max_source_exposure_multiple: Decimal = Field(default=Decimal("3"), gt=0, le=100)
     trading_copy_max_total_exposure_multiple: Decimal = Field(default=Decimal("3"), gt=0, le=100)
     # Entries stop where the account's net exposure in their direction, long minus

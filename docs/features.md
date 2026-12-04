@@ -1004,8 +1004,8 @@ What it does:
 - Top candidates without a slot are marked as waiting and cannot open new copy
   positions until a realtime slot is available. Since candidates come first,
   this only happens when there are more candidates than slots.
-- Splits the allocation budget (`trading_copy_max_total_allocation_pct`, 200% by
-  default) equally between the copied sources, so ten sources get 20% each. The
+- Splits the allocation budget (`trading_copy_max_total_allocation_pct`, 100% by
+  default) equally between the copied sources, so ten sources get 10% each. The
   budget may exceed 100% because the exposure caps, not the allocations, bound
   the total size; it may not exceed `trading_copy_max_total_exposure_multiple`.
 - Converts new non-snapshot realtime source fills into simulated paper fills.
@@ -1549,7 +1549,7 @@ Config:
   to, defaults to 12 and must be at least the source count
 - `trading_copy_min_source_score`, defaults to 50; 0 disables the floor
 - `trading_copy_max_total_allocation_pct`, the budget split equally between the
-  sources, defaults to 200 percent (20 percent per source)
+  sources, defaults to 100 percent (10 percent per source)
 - `trading_copy_max_source_exposure_multiple`, defaults to 3x the source allocation
 - `trading_copy_max_total_exposure_multiple`, defaults to 3x account equity
 - `trading_copy_max_net_exposure_multiple`, defaults to 1.5x account equity in

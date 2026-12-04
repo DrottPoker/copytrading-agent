@@ -43,9 +43,9 @@ involved.
 4. **Pick the sources.** The ten best ranked wallets become the copy sources,
    as long as they score at least 50. A wallet that is already copied keeps
    its place until it falls below rank 12, so the list does not change every
-   time two scores swap. Each source gets 20% of the account to copy with.
-   Together that is twice the account, so the exposure caps, not the shares,
-   limit the total size.
+   time two scores swap. Each source gets 10% of the account to copy with.
+   The share scales the source's positions, so a leveraged source can give a
+   larger copy, and the exposure caps limit the total size.
 5. **Follow them live.** The system subscribes to those wallets' trades in
    realtime over WebSocket. Hyperliquid allows ten wallets this way, so the
    rest of the pool is refreshed by slower periodic polling. A wallet we still
