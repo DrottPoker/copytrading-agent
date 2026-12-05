@@ -290,6 +290,11 @@ What it does:
   fills, and deletes wallets from each row's action menu.
 - Stores labels and notes. Notes show on hover in the list and in full on the
   wallet page.
+- A label belongs to one wallet. `POST /wallets` and `PATCH /wallets/{address}`
+  answer 409 when another wallet, archived ones included, already has the
+  label. Labels are trimmed, a blank label is stored as no label, and any
+  number of wallets can be without one. The unique index
+  `ux_watched_wallets_label` enforces the rule in the database.
 - Filters the pool by copied, enabled, disabled, cooldown, and unscored
   wallets, searches name, address, and notes, and sorts by rank, score, 30 day
   return, drawdown, win rate, profit factor, trades, realized PnL, or last
@@ -421,6 +426,11 @@ What it does:
   limit allows; see Historical Fill Import below.
 - Candidates that pass backfill quality checks are inserted directly into the
   wallet pool and marked as `promoted`.
+- A promoted wallet is named after its source label, or the source and its
+  rank there. Ranks repeat between runs, so when another wallet already has
+  the name, the new wallet gets the last four characters of its address
+  appended, `Hyperdash profitable #51 (12f2)`, and a longer tail if that name
+  is taken as well.
 - A promoted wallet's backfill counts as its first pool poll: `last_polled_at`
   is set to the end of the fetched fill window and `last_seen_fill_at` to its
   latest stored fill, so pool reimport continues from there instead of

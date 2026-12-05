@@ -41,6 +41,7 @@ from app.services.wallet_cleanup_service import (
     prune_stale_fill_wallets,
     prune_zero_fill_wallets,
 )
+from app.services.wallet_labels import WALLET_LABEL_UNIQUE_INDEX, WalletLabelTakenError
 from app.services.wallet_service import (
     WalletNotFoundError,
     create_wallet,
@@ -53,7 +54,7 @@ from app.services.wallet_stats_service import get_wallet_stats, list_wallet_copy
 
 
 def wallet_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, WalletDataProtectedError):
+    if isinstance(exc, WalletDataProtectedError | WalletLabelTakenError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, ValueError):
         return HTTPException(
@@ -61,6 +62,16 @@ def wallet_error(exc: Exception) -> HTTPException:
             detail=str(exc),
         )
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
+
+
+def wallet_integrity_error(exc: IntegrityError) -> HTTPException:
+    """Name the unique rule a concurrent write broke: the label or the address."""
+
+    if WALLET_LABEL_UNIQUE_INDEX in str(exc.orig):
+        detail = "Another wallet already has this name."
+    else:
+        detail = "Wallet already exists."
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
 router = APIRouter(prefix="/wallets", tags=["wallets"])
@@ -220,12 +231,11 @@ async def create_wallet_route(
 ) -> WalletRead:
     try:
         wallet = await create_wallet(session, payload)
+    except WalletLabelTakenError as exc:
+        raise wallet_error(exc) from exc
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Wallet already exists.",
-        ) from exc
+        raise wallet_integrity_error(exc) from exc
 
     return WalletRead.model_validate(wallet)
 
@@ -352,8 +362,11 @@ async def update_wallet_route(
 ) -> WalletRead:
     try:
         wallet = await update_wallet(session, address, payload)
-    except (ValueError, WalletNotFoundError) as exc:
+    except (ValueError, WalletNotFoundError, WalletLabelTakenError) as exc:
         raise wallet_error(exc) from exc
+    except IntegrityError as exc:
+        await session.rollback()
+        raise wallet_integrity_error(exc) from exc
 
     return WalletRead.model_validate(wallet)
 

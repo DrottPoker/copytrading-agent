@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import WalletScore, WatchedWallet
 from app.schemas.wallet import WalletCreate, WalletUpdate, normalize_wallet_address
 from app.services.wallet_cleanup_service import delete_wallet_related_rows
+from app.services.wallet_labels import ensure_wallet_label_free
 
 
 class WalletNotFoundError(Exception):
@@ -102,6 +103,7 @@ def wallet_pool_rank_cte():
 
 
 async def create_wallet(session: AsyncSession, payload: WalletCreate) -> WatchedWallet:
+    await ensure_wallet_label_free(session, payload.label, address=payload.address)
     wallet = WatchedWallet(
         address=payload.address,
         label=payload.label,
@@ -121,6 +123,8 @@ async def update_wallet(
 ) -> WatchedWallet:
     wallet = await get_wallet(session, address)
     updates = payload.model_dump(exclude_unset=True)
+    if "label" in updates:
+        await ensure_wallet_label_free(session, updates["label"], address=wallet.address)
     for key, value in updates.items():
         setattr(wallet, key, value)
     if updates.get("enabled") is True:

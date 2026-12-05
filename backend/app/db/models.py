@@ -48,6 +48,8 @@ class WatchedWallet(Base, TimestampMixin, UpdatedAtMixin):
         Index("ix_watched_wallets_polling_tier", "polling_tier"),
         Index("ix_watched_wallets_last_seen_fill_at", "last_seen_fill_at"),
         Index("ix_watched_wallets_archived_at", "archived_at"),
+        # Wallets without a label are not compared.
+        Index("ux_watched_wallets_label", "label", unique=True),
     )
 
     id: Mapped[UUID] = mapped_column(
