@@ -6,6 +6,29 @@ used to live in the README.
 
 ## 2026-12-05
 
+### Operations: logs that survive a deployment, less disk, query statistics
+
+- **Logs.** The VPS services log to the systemd journal instead of Docker's
+  `json-file`, so a container's log is still there after a deployment
+  recreates it: `journalctl CONTAINER_NAME=copytrading-agent-trading-worker-1`.
+  `httpx` and `httpcore` log from WARNING up; their one line per request was
+  99% of the trading worker's log.
+- **Disk.** `infra/deploy-vps.sh` prunes the Docker build cache to 2 GB
+  (`BUILD_CACHE_MAX`) and removes replaced images after a successful
+  deployment. The cache had grown to 15 GB.
+- **Indexes.** Two partial indexes on `wallet_fills` are dropped. Their
+  conditions held for more than 99% of the fills, so both duplicated the plain
+  index on wallet and timestamp, at 1.1 GB of the table's 2.6 GB of indexes.
+  The queries they served run as fast on the plain index.
+- **Query statistics.** Postgres on the VPS loads `pg_stat_statements`, and a
+  migration creates the extension. See Query Statistics in
+  `docs/deployment.md`.
+- The deploy script stops the application before it starts Postgres and
+  Redis, so a changed database container is recreated with nothing connected.
+
+The first deployment of this change recreates every container, Postgres and
+Redis included, because their logging and startup options changed.
+
 ### Paper recovery no longer deadlocks with the copy of new fills
 
 The check that closes paper copies their source has left only committed when

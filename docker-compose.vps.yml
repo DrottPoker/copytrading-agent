@@ -1,8 +1,10 @@
+# journald keeps a container's log when a deployment recreates the container;
+# json-file deletes it. The journal's own size limits bound the disk use. Read
+# the history with: journalctl CONTAINER_NAME=copytrading-agent-backend-1
 x-logging: &default_logging
-  driver: json-file
+  driver: journald
   options:
-    max-size: "10m"
-    max-file: "5"
+    tag: "{{.Name}}"
 
 # infra/deploy-vps.sh sets APP_VERSION to the commit date and hash.
 x-backend-build: &backend_build
@@ -194,6 +196,9 @@ services:
       - autovacuum_vacuum_scale_factor=0.05
       - -c
       - autovacuum_analyze_scale_factor=0.02
+      # Query statistics; the extension itself comes from a migration.
+      - -c
+      - shared_preload_libraries=pg_stat_statements
     volumes:
       - postgres_data:/var/lib/postgresql/data
     expose:
