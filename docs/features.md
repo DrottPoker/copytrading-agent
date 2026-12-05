@@ -1530,7 +1530,7 @@ What it does:
   that the exit watcher follows show Exit watch; other sources without an
   assigned slot show No slot. `hasRealtimeSlot` remains allocation intent and
   `isRealtimeMonitored` is confirmed runtime truth. The source state is Trading,
-  Reduce only, Entries paused, Ready, or Waiting for slot.
+  Reduce only, Entries paused, Ready, Waiting for slot, or Not copied.
 - Live copy sources start from the worker's authoritative desired and confirmed
   realtime wallet sets. Those wallets remain visible even when no live account
   currently accepts entries. Allocation and open-position sources supplement
@@ -1540,6 +1540,10 @@ What it does:
   both conditions is `retained` internally and displayed as Reduce only. A
   slotted source without exposure is Entries paused when no account accepts
   entries and Ready when it is entry-ready.
+- A source without a slot and without exposure on the shown account is Waiting
+  for slot only while it is a copy candidate (`waiting_for_realtime_slot`). A
+  source that is listed because another account still holds its positions is
+  Not copied, with the reason it is not a copy source.
 - Source rows display the pool rank from the wallet score, not the realtime
   monitor slot or retained-source order. Retained rows also explain the
   blocking reason, such as no longer in the top ranked wallets, a current

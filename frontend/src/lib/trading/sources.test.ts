@@ -171,25 +171,41 @@ describe("paper source rows", () => {
 
 describe("resolveCurrentSourceStatus", () => {
   it("reports entries paused when the source owns a slot but no account accepts entries", () => {
-    expect(resolveCurrentSourceStatus({ canOpenNewPositions: false, hasRealtimeSlot: true, openPositionCount: 0 })).toBe(
+    expect(resolveCurrentSourceStatus({ canOpenNewPositions: false, hasRealtimeSlot: true, openPositionCount: 0, reason: null })).toBe(
       "entries_paused",
     );
   });
 
-  it("reports waiting for slot only when no realtime slot exists", () => {
-    expect(resolveCurrentSourceStatus({ canOpenNewPositions: false, hasRealtimeSlot: false, openPositionCount: 0 })).toBe(
-      "waiting_for_slot",
-    );
+  it("reports waiting for slot only for a copy candidate without a realtime slot", () => {
+    expect(
+      resolveCurrentSourceStatus({
+        canOpenNewPositions: false,
+        hasRealtimeSlot: false,
+        openPositionCount: 0,
+        reason: "waiting_for_realtime_slot",
+      }),
+    ).toBe("waiting_for_slot");
+  });
+
+  it("reports a source that is only followed for another account's positions as not copied", () => {
+    expect(
+      resolveCurrentSourceStatus({
+        canOpenNewPositions: false,
+        hasRealtimeSlot: false,
+        openPositionCount: 0,
+        reason: "outside_copy_top_wallet_count",
+      }),
+    ).toBe("not_copied");
   });
 
   it("retains open exposure instead of reporting it as ready without a slot", () => {
-    expect(resolveCurrentSourceStatus({ canOpenNewPositions: true, hasRealtimeSlot: false, openPositionCount: 1 })).toBe(
+    expect(resolveCurrentSourceStatus({ canOpenNewPositions: true, hasRealtimeSlot: false, openPositionCount: 1, reason: null })).toBe(
       "retained",
     );
   });
 
   it("reports an entry-ineligible monitored source with exposure as reduce only", () => {
-    expect(resolveCurrentSourceStatus({ canOpenNewPositions: false, hasRealtimeSlot: true, openPositionCount: 1 })).toBe(
+    expect(resolveCurrentSourceStatus({ canOpenNewPositions: false, hasRealtimeSlot: true, openPositionCount: 1, reason: null })).toBe(
       "retained",
     );
   });

@@ -1471,7 +1471,11 @@ The paper summary reports slot state separately from trade state. Allocation row
 use `monitorStatus` as `monitored`, `connecting`, `offline`, or `waiting`.
 Source history rows use `monitorStatus` as `monitored` or `history`.
 `sourceStatus` is `trading`, `retained`, `entries_paused`,
-`waiting_for_trades`, or `waiting_for_slot`. Confirmed WebSocket subscription
+`waiting_for_trades`, or `waiting_for_slot`. The Trading page derives the state
+per account and adds `not_copied`: a source without a slot and without a
+position on the shown account waits for a slot only when its reason is
+`waiting_for_realtime_slot`. Any other such source is listed because another
+account still holds its positions, and is rendered as `Not copied`. Confirmed WebSocket subscription
 state is authoritative for the `monitored` label; accumulated monitoring
 duration is historical performance data only. Live Copy Sources begins with
 the worker's desired and confirmed wallet sets even when live-account entries

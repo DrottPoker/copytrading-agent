@@ -6,6 +6,15 @@ used to live in the README.
 
 ## 2026-12-05
 
+### Sources followed for another account no longer show Waiting for slot
+
+A source that left the copy pool stays listed on every paper account while one
+account still holds its positions. On an account without a position from it,
+the Copy sources table showed Waiting for slot, as if copying would start when
+a realtime slot came free. That is true only for a copy candidate without a
+slot. The other sources now show Not copied with the reason, such as no longer
+in the top ranked wallets, and are not counted as waiting for a slot.
+
 ### Policy markers in the performance chart are easy to hover
 
 The policy of a copy policy change showed only while the pointer was at the

@@ -116,7 +116,8 @@ export type SourceState =
   | "retained"
   | "entries_paused"
   | "waiting_for_trades"
-  | "waiting_for_slot";
+  | "waiting_for_slot"
+  | "not_copied";
 
 export type CopySourceRow = {
   allocationPct: number | null;
