@@ -78,6 +78,7 @@ from app.services.live_copy_work_service import (
     retry_live_copy_work,
 )
 from app.services.live_order_submission import recover_live_order_dispatches
+from app.services.live_performance_service import refresh_live_daily_loss_pause
 from app.services.live_reconciliation_service import (
     LiveReconciliationResult,
     reconcile_live_trading_account,
@@ -1777,6 +1778,11 @@ async def run_live_trading_reconciliation_once(
                             session,
                             redis=redis,
                             account=account,
+                            settings=settings,
+                        )
+                        await refresh_live_daily_loss_pause(
+                            session,
+                            account_key=account_key,
                             settings=settings,
                         )
                     except LiveReconciliationError as exc:

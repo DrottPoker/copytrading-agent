@@ -64,6 +64,7 @@ from app.services.live_exchange_parsing import (
 )
 from app.services.live_order_submission import LiveOrderLifecycleResult, submit_live_trade_intent
 from app.services.live_performance_service import (
+    clear_live_daily_loss_pause,
     restart_breached_live_loss_limits,
 )
 from app.services.live_position_reconciliation import (
@@ -513,6 +514,8 @@ async def start_live_trading_account(
                     settings=settings,
                     now=start_epoch,
                 )
+                # A pause that ran when the account was stopped is over with the start.
+                clear_live_daily_loss_pause(account)
                 if isinstance(account.config_payload, dict) and account.config_payload.get(
                     LIVE_HARD_STOP_MARKER
                 ):
@@ -542,7 +545,7 @@ async def start_live_trading_account(
                         "accountKey": account.key,
                         "reconciliationRunId": str(result.run_id) if result.run_id else None,
                         "lifecycleVersion": account.lifecycle_version,
-                        "lossLimitsRestart": loss_limits_restart,
+                        "lossLimitsRestart": loss_limits_restart or None,
                         "copyEngineVersion": COPY_ENGINE_VERSION,
                         # The differences from paper the operator accepted by starting.
                         "acknowledgedParityGaps": [gap.key for gap in current_parity_gaps()],

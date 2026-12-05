@@ -24,6 +24,7 @@ from app.integrations.hyperliquid_live_client import (
 from app.services.copy_risk_rules import (
     HARD_STOP_RULE,
     hard_stop_breached,
+    loss_limit_windows,
 )
 from app.services.job_lock_service import (
     JobLockAlreadyHeldError,
@@ -349,7 +350,7 @@ async def enforce_live_hard_stop(
         session,
         account_key=account.key,
         now=resolved_now,
-        since=account.loss_limits_reset_at,
+        windows=loss_limit_windows(account),
     )
     if not hard_stop_breached(loss_state, settings=settings) or loss_state is None:
         return None

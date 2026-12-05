@@ -243,6 +243,7 @@ export function liveAccount(overrides: Partial<TradingAccount> = {}): TradingAcc
     lifecycleVersion: 1,
     statusChangedAt: null,
     statusReason: null,
+    entryPauseReason: null,
     archivedAt: null,
     capitalMode: "unified",
     userAbstraction: null,

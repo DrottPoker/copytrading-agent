@@ -6,6 +6,29 @@ used to live in the README.
 
 ## 2026-12-05
 
+### Loss limits restart per rule, and the 24 hour limit lifts by itself
+
+Two weaknesses of the account loss limits, in paper and live alike.
+
+Starting an account again after a breach restarted all three limits and the
+drawdown peak from that moment. An account that lost 10% a day and was started
+again every day never reached the 7 day limit or the drawdown limit, which
+exist for exactly that. Each limit now has its own restart
+(`daily_loss_reset_at`, `weekly_loss_reset_at`, `drawdown_reset_at`, replacing
+`loss_limits_reset_at`), and a start restarts only the limits that are
+breached at that moment. The migration copies an earlier restart to all three.
+
+The rolling 24 hour limit made the account exit-only until someone started it
+again, although its window heals by itself. Paper accounts stood still until
+somebody looked, which made their results depend on when that was. The limit
+is now a pause: the account stays switched on, entries are skipped, and they
+resume when the loss over the last 24 hours is back inside the limit. The
+7 day and drawdown limits still latch and take precedence. The dashboard shows
+Entries paused with a notice, live returns the pause as `entryPauseReason` and
+records one `live_entries_paused` risk event when it begins. Paper accounts
+that were exit-only for `max_daily_loss` resume on the next risk pass once
+they are inside the limit. `COPY_ENGINE_VERSION` is `2026-12-05`.
+
 ### Resume trading for an exit-only paper account
 
 A paper account that a loss limit made exit-only is still switched on, so the

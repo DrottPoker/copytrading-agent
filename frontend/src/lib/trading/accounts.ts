@@ -95,7 +95,13 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
   const unrealized = decimal(account.unrealizedPnlUsd);
   const startingBalance = decimal(account.startingBalanceUsd);
   const totalPnl = toNumber(account.totalPnlUsd) ?? netRealized + unrealized;
-  const state = account.exitOnlyAt ? "exit_only" : account.enabled ? "trading" : "stopped";
+  const state = paperEntriesPaused(account)
+    ? "entries_paused"
+    : account.exitOnlyAt
+      ? "exit_only"
+      : account.enabled
+        ? "trading"
+        : "stopped";
   return {
     accountType: "paper",
     equityUsd: decimal(account.equityUsd) + unrealized,
@@ -112,13 +118,22 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
     returnLabel: "Return on starting balance",
     returnPct: toNumber(account.totalPnlPct) ?? (startingBalance > 0 ? totalPnl / startingBalance : null),
     state,
-    stateDetail: account.exitOnlyAt
+    stateDetail: paperEntriesPaused(account)
+      ? "Paused by the loss limit over a rolling 24 hours. Entries resume by themselves when the loss is back inside it."
+      : account.exitOnlyAt
       ? `Loss limit reached${account.exitOnlyReason ? `: ${exitOnlyReasonLabel(account.exitOnlyReason)}` : ""}. Positions can close, no new entries.`
       : account.enabled
         ? "Copying new trades from the active sources."
         : "Stopped. No trades are copied until the account is started.",
-    stateLabel: state === "exit_only" ? "Exit only" : state === "trading" ? "Trading" : "Stopped",
-    stateTone: state === "exit_only" ? "warning" : state === "trading" ? "positive" : "neutral",
+    stateLabel:
+      state === "entries_paused"
+        ? "Entries paused"
+        : state === "exit_only"
+          ? "Exit only"
+          : state === "trading"
+            ? "Trading"
+            : "Stopped",
+    stateTone: state === "trading" ? "positive" : state === "stopped" ? "neutral" : "warning",
     totalPnlUsd: totalPnl,
     unrealizedPnlUsd: unrealized,
   };
@@ -140,7 +155,9 @@ export function liveAccountSummary(
     tradingAccounts.riskLimits.reconciliationMaxSnapshotAgeSeconds,
     tradingAccounts.updatedAt,
   );
-  const paused = account.status === "enabled" && (account.reconciliationStatus !== "complete" || stale);
+  const snapshotPaused = account.status === "enabled" && (account.reconciliationStatus !== "complete" || stale);
+  const lossPaused = account.status === "enabled" && Boolean(account.entryPauseReason);
+  const paused = snapshotPaused || lossPaused;
   const state =
     account.status === "exit_only"
       ? "exit_only"
@@ -172,7 +189,9 @@ export function liveAccountSummary(
       : state === "trading"
         ? "Sending real orders for new copy trades."
         : state === "entries_paused"
-          ? "New entries paused until the exchange snapshot is complete and fresh."
+          ? snapshotPaused
+            ? "New entries paused until the exchange snapshot is complete and fresh."
+            : "Paused by the loss limit over a rolling 24 hours. Entries resume by themselves when the loss is back inside it."
           : state === "exit_only"
             ? "Positions can close, no new entries."
             : "Disabled. No orders are sent.",
@@ -219,6 +238,13 @@ const EXIT_ONLY_REASON_LABELS: Record<string, string> = {
   max_weekly_loss: "loss limit over a rolling 7 days",
 };
 
+const DAILY_LOSS_RULE = "max_daily_loss";
+
+/** The rolling 24 hour limit only pauses the entries of a running account and lifts by itself. */
+export function paperEntriesPaused(account: PaperTradingAccount): boolean {
+  return account.enabled && Boolean(account.exitOnlyAt) && account.exitOnlyReason === DAILY_LOSS_RULE;
+}
+
 /** Readable name of the rule that made a paper account exit-only. */
 export function exitOnlyReasonLabel(reason: string): string {
   return EXIT_ONLY_REASON_LABELS[reason] ?? reason;
@@ -236,9 +262,16 @@ function buildPaperAccountView(
   if (experimentNotice) {
     notices.push(experimentNotice);
   }
-  if (account.exitOnlyAt) {
+  if (paperEntriesPaused(account)) {
     notices.push({
-      detail: `${account.exitOnlyReason ? `Reason: ${exitOnlyReasonLabel(account.exitOnlyReason)}. ` : ""}Open positions still follow their sources out. Resume trading takes new entries again and measures the loss limits from that moment.`,
+      detail:
+        "Open positions still follow their sources out. Entries resume by themselves when the loss over the last 24 hours is back inside the limit. Resume trading lifts the pause now and measures the 24 hour limit from that moment.",
+      title: "New entries paused: the 24 hour loss limit is reached",
+      tone: "warning",
+    });
+  } else if (account.exitOnlyAt) {
+    notices.push({
+      detail: `${account.exitOnlyReason ? `Reason: ${exitOnlyReasonLabel(account.exitOnlyReason)}. ` : ""}Open positions still follow their sources out. Resume trading takes new entries again and measures the breached limit from that moment; the other limits keep measuring.`,
       title: "Exit only: a loss limit stopped new entries",
       tone: "warning",
     });

@@ -1658,7 +1658,10 @@ and `paper_risk_service.py` applies them to stored paper state.
   A breach of the 24 hour, 7 day, or drawdown limit sets
   `exit_only_at` and `exit_only_reason` on the account and writes an audit log
   row. An exit-only paper account still reduces and closes positions but takes
-  no new entries or adds until it is started or reset. New entries from a
+  no new entries or adds until it is started or reset. The reason
+  `max_daily_loss` is a pause instead: `refresh_paper_loss_limits` clears it on
+  the entry gate and after each equity snapshot once the 24 hour loss is back
+  inside the limit, and replaces it with a latching rule that is breached. New entries from a
   source are also skipped as `source_loss_limit` when that source's 7 day
   realized net PnL plus current unrealized PnL has lost more than the
   per-source limit.
@@ -1947,10 +1950,12 @@ Stale, partial, or failed reconciliation blocks new entries without changing the
 account lifecycle status. The account remains enabled, reconciliation continues,
 and entries resume automatically after a complete fresh snapshot. Reconciliation
 transitions into partial or failed health record warning risk and audit entries.
-Breached loss, drawdown, or order-rate limits trip the account to `exit_only`,
-cancel unsent entries, and record a critical risk event and audit entry. Exits
-are still copied and nothing is force closed; the account stays exit-only until
-it is started again. Expired intents and static leverage or slippage violations
+Breached 7 day loss, drawdown, or order-rate limits trip the account to
+`exit_only`, cancel unsent entries, and record a critical risk event and audit
+entry. Exits are still copied and nothing is force closed; the account stays
+exit-only until it is started again. A breached 24 hour loss limit blocks
+entries the same way a stale snapshot does: the account stays enabled and
+entries resume when the loss is back inside the limit. Expired intents and static leverage or slippage violations
 are rejected before submission.
 Account losses come from the time-weighted `performance_index` that every
 reconciliation writes to `trading_account_performance_snapshots`. It reflects

@@ -3263,8 +3263,12 @@ def live_submit_failure_reason(error: LiveOrderSubmitError) -> str:
         return "live_reconciliation_stale"
     if "live entry" in message and "expired" in message:
         return "live_entry_intent_expired"
-    if "weekly loss" in message:
+    if "24 hour loss guard" in message:
+        return "live_daily_loss_limit"
+    if "7 day loss guard" in message:
         return "live_weekly_loss_limit"
+    if "drawdown from peak guard" in message:
+        return "live_drawdown_limit"
     if "orders per minute" in message:
         return "live_order_rate_limit"
     return "live_order_submit_error"

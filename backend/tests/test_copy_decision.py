@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,9 @@ from app.services.copy_decision import (
 from app.services.copy_risk_rules import (
     AccountLossState,
     account_loss_breach,
+    account_loss_breaches,
+    loss_limit_windows,
+    restart_breached_loss_limits,
     source_loss_limit_usd,
 )
 from app.services.copy_signal_service import (
@@ -358,7 +362,7 @@ def test_both_engines_name_every_shared_reason() -> None:
     assert shared_entry <= set(LIVE_DECISION_REASONS)
 
 
-def test_account_loss_breach_reports_the_first_limit_reached() -> None:
+def test_account_loss_breach_reports_a_latching_limit_before_the_daily_pause() -> None:
     settings = Settings(
         _env_file=None,
         live_trading_max_daily_loss_pct=Decimal("0.10"),
@@ -380,6 +384,76 @@ def test_account_loss_breach_reports_the_first_limit_reached() -> None:
     )
     assert breach is not None
     assert breach.rule == "max_weekly_loss"
+    assert breach.latching
+    every_limit = AccountLossState(Decimal("0.30"), Decimal("0.30"), Decimal("0.30"))
+    assert [item.rule for item in account_loss_breaches(every_limit, settings=settings)] == [
+        "max_weekly_loss",
+        "max_drawdown",
+        "max_daily_loss",
+    ]
+    daily = account_loss_breach(
+        AccountLossState(Decimal("0.12"), Decimal("0.12"), Decimal("0.12")),
+        settings=settings,
+    )
+    assert daily is not None
+    assert daily.rule == "max_daily_loss"
+    # The rolling 24 hour limit pauses entries and lifts by itself.
+    assert not daily.latching
+
+
+def test_a_restart_only_restarts_the_breached_limits() -> None:
+    settings = Settings(
+        _env_file=None,
+        live_trading_max_daily_loss_pct=Decimal("0.10"),
+        live_trading_max_weekly_loss_pct=Decimal("0.20"),
+        live_trading_max_drawdown_pct=Decimal("0.25"),
+    )
+    now = datetime(2026, 12, 5, tzinfo=UTC)
+    account = SimpleNamespace(
+        daily_loss_reset_at=None,
+        weekly_loss_reset_at=None,
+        drawdown_reset_at=None,
+    )
+
+    restarted = restart_breached_loss_limits(
+        account,
+        AccountLossState(Decimal("0.12"), Decimal("0.18"), Decimal("0.22")),
+        settings=settings,
+        now=now,
+    )
+
+    assert [entry["rule"] for entry in restarted] == ["max_daily_loss"]
+    assert account.daily_loss_reset_at == now
+    # The 7 day window and the drawdown peak keep counting the reviewed loss.
+    assert account.weekly_loss_reset_at is None
+    assert account.drawdown_reset_at is None
+    assert loss_limit_windows(account).daily_since == now
+
+
+def test_a_restart_after_the_hard_stop_restarts_the_drawdown_peak() -> None:
+    settings = Settings(
+        _env_file=None,
+        live_trading_max_daily_loss_pct=Decimal("0"),
+        live_trading_max_weekly_loss_pct=Decimal("0"),
+        live_trading_max_drawdown_pct=Decimal("0"),
+        live_trading_hard_stop_drawdown_pct=Decimal("0.40"),
+    )
+    now = datetime(2026, 12, 5, tzinfo=UTC)
+    account = SimpleNamespace(
+        daily_loss_reset_at=None,
+        weekly_loss_reset_at=None,
+        drawdown_reset_at=None,
+    )
+
+    restarted = restart_breached_loss_limits(
+        account,
+        AccountLossState(Decimal("0"), Decimal("0"), Decimal("0.45")),
+        settings=settings,
+        now=now,
+    )
+
+    assert [entry["rule"] for entry in restarted] == ["max_drawdown"]
+    assert account.drawdown_reset_at == now
 
 
 def test_source_loss_limit_scales_with_equity_and_can_be_disabled() -> None:

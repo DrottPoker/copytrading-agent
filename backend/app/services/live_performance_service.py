@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -14,9 +14,14 @@ from app.db.models import (
     TradingAccountPerformanceSnapshot,
 )
 from app.services.copy_risk_rules import (
+    DAILY_LOSS_RULE,
+    AccountLossBreach,
     AccountLossState,
+    LossLimitWindows,
     account_loss_breach,
-    performance_loss_pct,
+    loss_limit_windows,
+    loss_state_from_series,
+    restart_breached_loss_limits,
 )
 from app.services.live_account_state import (
     LIVE_PERFORMANCE_BACKFILL_VERSION,
@@ -31,6 +36,7 @@ from app.services.live_exchange_parsing import (
     merge_raw_payload,
     parse_live_account_cash_flow,
 )
+from app.services.trading_safety_service import record_audit_log, record_risk_event
 
 ZERO = Decimal("0")
 
@@ -40,39 +46,36 @@ ZERO = Decimal("0")
 LIVE_PERFORMANCE_SNAPSHOT_FULL_RESOLUTION_DAYS = 8
 
 
+# Set in the account payload while the rolling 24 hour loss limit pauses entries.
+LIVE_DAILY_LOSS_PAUSE_MARKER = "dailyLossPause"
+
+
 async def restart_breached_live_loss_limits(
     session: AsyncSession,
     *,
     account: TradingAccount,
     settings: Settings,
     now: datetime,
-) -> dict[str, str] | None:
-    """Restart the loss limits when an operator starts a breached account.
+) -> list[dict[str, str]]:
+    """Restart the breached loss limits when an operator starts the account.
 
-    A breach leaves the account exit-only until someone starts it again. That
-    start is the review, so the limits measure from it; otherwise the same old
-    loss would stop the account at its first new entry. An account inside its
-    limits keeps its windows. Returns the breach that was acknowledged.
+    A latching breach leaves the account exit-only until someone starts it
+    again. That start is the review, so each breached limit measures from it;
+    otherwise the same old loss would stop the account at its first new entry.
+    A limit inside its bound keeps its window. Returns the restarted rules.
     """
 
-    breach = account_loss_breach(
+    return restart_breached_loss_limits(
+        account,
         await live_account_loss_state(
             session,
             account_key=account.key,
             now=now,
-            since=account.loss_limits_reset_at,
+            windows=loss_limit_windows(account),
         ),
         settings=settings,
+        now=now,
     )
-    if breach is None:
-        return None
-    account.loss_limits_reset_at = now
-    return {
-        "rule": breach.rule,
-        "observed": str(breach.observed),
-        "limit": str(breach.limit),
-        "restartedAt": now.isoformat(),
-    }
 
 
 async def live_account_loss_state(
@@ -80,51 +83,135 @@ async def live_account_loss_state(
     *,
     account_key: str,
     now: datetime,
-    since: datetime | None = None,
+    windows: LossLimitWindows | None = None,
 ) -> AccountLossState | None:
     """Rolling losses and drawdown from the time-weighted performance index.
 
     The index excludes deposits and withdrawals, so cash flows never look like
     trading losses. Windows that start before tracking use the baseline snapshot.
-    With `since`, the account's loss limit restart, only snapshots from then on
-    count, so losses an operator already reviewed cannot trip the limits again.
+    ``windows`` holds the restart of each limit, so a loss an operator already
+    reviewed cannot trip that limit again.
     """
 
     snapshot = TradingAccountPerformanceSnapshot
-    in_scope = [snapshot.account_key == account_key]
-    if since is not None:
-        in_scope.append(snapshot.recorded_at >= since)
-    latest = await session.scalar(
-        select(snapshot.performance_index)
-        .where(*in_scope)
-        .order_by(snapshot.recorded_at.desc())
-        .limit(1)
+    return await loss_state_from_series(
+        session,
+        value_column=snapshot.performance_index,
+        recorded_at_column=snapshot.recorded_at,
+        scope=[snapshot.account_key == account_key],
+        now=now,
+        windows=windows or LossLimitWindows(),
     )
-    if latest is None:
-        return None
-    baseline = await session.scalar(
-        select(snapshot.performance_index)
-        .where(*in_scope)
-        .order_by(snapshot.recorded_at.asc())
-        .limit(1)
-    )
-    peak = await session.scalar(select(func.max(snapshot.performance_index)).where(*in_scope))
 
-    async def index_at(moment: datetime) -> Decimal:
-        value = await session.scalar(
-            select(snapshot.performance_index)
-            .where(*in_scope, snapshot.recorded_at <= moment)
-            .order_by(snapshot.recorded_at.desc())
-            .limit(1)
+
+def live_daily_loss_pause(account: TradingAccount) -> dict[str, Any] | None:
+    """The running rolling 24 hour pause of the account's entries, if any."""
+
+    payload = account.config_payload if isinstance(account.config_payload, dict) else {}
+    marker = payload.get(LIVE_DAILY_LOSS_PAUSE_MARKER)
+    return marker if isinstance(marker, dict) else None
+
+
+def clear_live_daily_loss_pause(account: TradingAccount) -> bool:
+    if live_daily_loss_pause(account) is None:
+        return False
+    account.config_payload = merge_raw_payload(
+        account.config_payload,
+        {LIVE_DAILY_LOSS_PAUSE_MARKER: None},
+    )
+    return True
+
+
+async def refresh_live_loss_limits(
+    session: AsyncSession,
+    *,
+    account: TradingAccount,
+    settings: Settings,
+    now: datetime,
+) -> AccountLossBreach | None:
+    """The loss limit that blocks entries now, keeping the 24 hour pause current.
+
+    The rolling 7 day limit and the drawdown limit latch; the entry gate trips
+    the account for them. The rolling 24 hour limit only pauses entries while
+    the account stays enabled: the pause is recorded once when it begins and
+    lifts by itself when the loss is back inside the limit.
+    """
+
+    breach = account_loss_breach(
+        await live_account_loss_state(
+            session,
+            account_key=account.key,
+            now=now,
+            windows=loss_limit_windows(account),
+        ),
+        settings=settings,
+    )
+    paused = account.status == "enabled" and breach is not None and not breach.latching
+    if not paused:
+        if clear_live_daily_loss_pause(account) and account.status == "enabled" and breach is None:
+            record_audit_log(
+                session,
+                actor="risk_engine",
+                action="live_account.entries_resumed",
+                payload={"accountKey": account.key, "rule": DAILY_LOSS_RULE},
+            )
+        return breach
+    if breach is not None and live_daily_loss_pause(account) is None:
+        payload = {
+            "accountKey": account.key,
+            "rule": breach.rule,
+            "observed": str(breach.observed),
+            "limit": str(breach.limit),
+        }
+        account.config_payload = merge_raw_payload(
+            account.config_payload,
+            {LIVE_DAILY_LOSS_PAUSE_MARKER: {**payload, "pausedAt": now.isoformat()}},
         )
-        return decimal_or_none(value) or decimal_or_none(baseline) or ZERO
+        record_risk_event(
+            session,
+            event_type="live_entries_paused",
+            severity="warning",
+            message=f"Live account {breach.label} guard paused new entries.",
+            payload=payload,
+        )
+        record_audit_log(
+            session,
+            actor="risk_engine",
+            action="live_account.entries_paused",
+            payload=payload,
+        )
+    return breach
 
-    current = decimal_or_none(latest) or ZERO
-    return AccountLossState(
-        daily_loss_pct=performance_loss_pct(current, await index_at(now - timedelta(days=1))),
-        weekly_loss_pct=performance_loss_pct(current, await index_at(now - timedelta(days=7))),
-        drawdown_pct=performance_loss_pct(current, decimal_or_none(peak) or ZERO),
+
+async def refresh_live_daily_loss_pause(
+    session: AsyncSession,
+    *,
+    account_key: str,
+    settings: Settings,
+    now: datetime | None = None,
+) -> None:
+    """Keep the 24 hour pause current between entries, after a reconciliation.
+
+    Without it a pause would show until the next entry attempt found the loss
+    back inside the limit. Latching limits are left to the entry gate.
+    """
+
+    account = await session.scalar(
+        select(TradingAccount)
+        .where(TradingAccount.key == account_key, TradingAccount.account_type == "live")
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    if account is None:
+        return
+    if account.status == "enabled" or live_daily_loss_pause(account) is not None:
+        await refresh_live_loss_limits(
+            session,
+            account=account,
+            settings=settings,
+            now=now or datetime.now(UTC),
+        )
+    await session.commit()
 
 
 async def record_live_account_performance_snapshot(
