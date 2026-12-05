@@ -46,6 +46,15 @@ describe("paper account summary", () => {
     expect(summary.stateTone).toBe("warning");
     expect(summary.stateDetail).toContain("daily loss limit");
   });
+
+  it("names the loss limit rule in words", () => {
+    const summary = paperAccountSummary(
+      paperAccount({ enabled: true, exitOnlyAt: "2026-01-01T00:00:00Z", exitOnlyReason: "max_daily_loss" }),
+    );
+
+    expect(summary.stateDetail).toContain("loss limit over a rolling 24 hours");
+    expect(summary.stateDetail).not.toContain("max_daily_loss");
+  });
 });
 
 describe("live account summary", () => {

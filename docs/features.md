@@ -1489,7 +1489,11 @@ What it does:
 - The account header can start, stop, or close all and stop trading for the
   selected account. Start trading enables new entries again; starting a live
   account asks for confirmation and is disabled while live trading is off on
-  the server. Stop trading disables new entries and adds for that account, but
+  the server. A paper account that a loss limit made exit-only shows Resume
+  trading next to Stop trading: after a confirmation it takes new entries again
+  and measures the loss limits from that moment. The exit-only notice names the
+  rule in words, such as the loss limit over a rolling 24 hours. Stop trading
+  disables new entries and adds for that account, but
   still lets reduce and exit fills manage existing positions. Close all and stop
   moves the account to exit-only, submits reduce-only closes, and disables the
   account only after reconciliation confirms no exchange positions remain.

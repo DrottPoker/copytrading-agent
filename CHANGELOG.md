@@ -6,6 +6,17 @@ used to live in the README.
 
 ## 2026-12-05
 
+### Resume trading for an exit-only paper account
+
+A paper account that a loss limit made exit-only is still switched on, so the
+header only offered Stop trading and Close all and stop, and the notice said
+"Reset or restart the account" without a control that did it. The header now
+shows Resume trading for such an account. After a confirmation it takes new
+entries again and measures the loss limits from that moment, which the start
+route already did. The notice, the header and the attention list name the rule
+in words, such as "loss limit over a rolling 24 hours" instead of
+`max_daily_loss`.
+
 ### Unique wallet names
 
 Discovery names a wallet after its rank in the source at that moment, such as
