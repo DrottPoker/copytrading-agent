@@ -6,6 +6,17 @@ used to live in the README.
 
 ## 2026-12-05
 
+### Policy markers in the performance chart are easy to hover
+
+The policy of a copy policy change showed only while the pointer was at the
+one sample after the marker, and it was appended to the line above the chart,
+which wrapped and pushed the chart down. The pointer then sat on another
+sample, the text went away, and the chart jumped back: a flicker. The policy
+now shows in the floating box only, while the pointer is within 12 pixels of
+the marker line, with the time the policy started. The hovered marker is drawn
+as a solid, thicker line. The arrow keys still show the policy in the line
+above the chart, where nothing follows the pointer.
+
 ### Loss limits restart per rule, and the 24 hour limit lifts by itself
 
 Two weaknesses of the account loss limits, in paper and live alike.
