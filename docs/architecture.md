@@ -905,9 +905,12 @@ during an active scoring run.
 Each changed wallet is read through a server-side cursor with a 5,000-row fetch
 batch. The service reports progress and checks cancellation every 25,000
 relevant fills. Materialized trades and sync state are committed after each
-wallet, so later failures resume from the next changed wallet. A partial index
-on wallet address, timestamp, and external fill ID supports the filtered source
-trade ordering without blocking normal ingestion during index creation.
+wallet, so later failures resume from the next changed wallet. The read uses
+the index on wallet address and timestamp and sorts each wallet's fills by
+external fill ID. Two partial indexes that once served this read and the
+latest non-liquidation activity were dropped: more than 99% of the fills met
+their conditions, so each was a copy of the plain index and together they
+used 1.1 GB.
 
 Raw fill scoring work is intentionally narrow. Fill count, first fill, latest
 non-liquidation activity, and liquidation event boundaries come from

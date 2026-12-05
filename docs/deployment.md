@@ -385,9 +385,13 @@ The script:
    which the dashboard sidebar and the System page show, stops the
    application services, and starts the stack, so
    the `migrate` service applies migrations while nothing else uses the
-   database;
+   database, and a changed Postgres or Redis definition recreates that
+   container while nothing is connected to it;
 6. checks that the database is at the Alembic head and waits for the backend
-   health check.
+   health check;
+7. prunes the Docker build cache down to `BUILD_CACHE_MAX` (2 GB by default)
+   and removes the images the build replaced. Without this every deployment
+   leaves its layers behind, which filled 15 GB in two months.
 
 When the migration fails, the backend and workers stay stopped. Read
 `docker compose -f docker-compose.vps.yml logs migrate`, fix the cause, and run
@@ -708,8 +712,29 @@ VPS and sets content-type, frame, referrer, and permissions security headers.
 Keep state and backups in the declared volumes rather than writing into an
 application container.
 
-Every service writes Docker's `json-file` logs with rotation at 10 MB and five
-files, so logs never use more than about 50 MB per container. Postgres, Redis,
+Every service logs to the systemd journal through Docker's `journald` driver.
+A deployment recreates the application containers, and `json-file` logs are
+deleted with their container, so the hours before a deployment used to be
+gone exactly when they were needed. The journal keeps them:
+
+```bash
+# The running container, as before.
+docker compose -f docker-compose.vps.yml logs --tail=100 trading-worker
+# The history across deployments and restarts.
+journalctl CONTAINER_NAME=copytrading-agent-trading-worker-1 --since "2 days ago"
+journalctl CONTAINER_NAME=copytrading-agent-postgres-1 --grep "deadlock detected"
+```
+
+The journal limits its own size: by default to 10% of the disk, at most 4 GB,
+and it stops growing when less than 15% of the disk is free. To set another
+limit, create `/etc/systemd/journald.conf.d/size.conf` with `[Journal]` and
+`SystemMaxUse=1G`, then run `sudo systemctl restart systemd-journald`.
+
+The backend and the workers log HTTP client requests (`httpx`, `httpcore`)
+only from WARNING up. At INFO they wrote one line per request, about 99% of
+the trading worker's log.
+
+Postgres, Redis,
 and Caddy images are pinned to exact versions, and Dependabot proposes updates
 to them every month. It never proposes a new Postgres major version, because a
 Postgres major upgrade needs a dump and restore of the data volume.
@@ -879,6 +904,26 @@ the exchange fill and position state were observed.
 Current wallet scoring feeds paper copy allocation, but it is still a research
 ranking signal. Do not use it for live allocation until paper performance has
 been validated with latency, slippage, exits, and account-level risk controls.
+
+## Query Statistics
+
+Postgres on the VPS loads `pg_stat_statements`, and a migration creates the
+extension, so the database counts calls, time, and rows per statement. Use it
+to find what loads the database before changing a query or an index:
+
+```bash
+docker compose -f docker-compose.vps.yml exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -x -c "
+  select calls, round(total_exec_time) as total_ms, round(mean_exec_time::numeric, 1) as mean_ms,
+         rows, left(query, 200) as query
+  from pg_stat_statements order by total_exec_time desc limit 15"'
+```
+
+`select pg_stat_statements_reset()` starts the counters over, for example
+after a deployment that changed a query. The extension needs
+`shared_preload_libraries=pg_stat_statements`, which `docker-compose.vps.yml`
+sets; on a database without it the migration still succeeds and the view
+reports an error when read. A database whose role may not create extensions
+is left without it.
 
 ## Backups
 

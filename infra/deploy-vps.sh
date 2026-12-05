@@ -12,6 +12,8 @@ DEPLOY_STATE_DIR="${DEPLOY_STATE_DIR:-.deploy-state}"
 APP_SERVICES=(backend trading-worker maintenance-worker frontend caddy)
 # Environment copies to keep; older ones are deleted because each holds secrets.
 ENV_COPIES_TO_KEEP=20
+# Docker build cache kept after a deployment; the rest is pruned.
+BUILD_CACHE_MAX="${BUILD_CACHE_MAX:-2GB}"
 ASSUME_YES=false
 TARGET_COMMIT=""
 
@@ -22,6 +24,16 @@ compose() {
 fail() {
   echo "$*" >&2
   exit 1
+}
+
+# Every build leaves cache layers and an untagged previous image behind. Keep
+# enough cache for a fast next build and drop the rest; a failure here never
+# fails a deployment that is already running.
+prune_build_leftovers() {
+  docker builder prune --force --max-used-space "$BUILD_CACHE_MAX" >/dev/null 2>&1 \
+    || echo "Warning: could not prune the Docker build cache." >&2
+  docker image prune --force >/dev/null 2>&1 \
+    || echo "Warning: could not prune unused Docker images." >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -112,10 +124,11 @@ echo "Version: $APP_VERSION"
 
 compose config --quiet
 compose build
-compose up -d postgres redis
 
-# Stop every database reader and writer so migrations cannot deadlock with them.
+# Stop every database reader and writer first: migrations cannot deadlock with
+# them, and a changed Postgres or Redis definition recreates that container.
 compose stop "${APP_SERVICES[@]}"
+compose up -d postgres redis
 if ! compose up -d --remove-orphans; then
   echo "Start failed. When the migrate service failed, the application stays stopped." >&2
   echo "Inspect it with: docker compose -f $COMPOSE_FILE logs migrate" >&2
@@ -140,6 +153,7 @@ for _ in $(seq 1 24); do
     compose ps
     # A successful deployment releases any commit infra/auto-deploy-vps.sh held.
     rm -f "$DEPLOY_STATE_DIR/held-commit"
+    prune_build_leftovers
     echo "Update complete."
     exit 0
   fi
