@@ -1824,6 +1824,8 @@ async def process_paper_copy_fills(
         for_update=True,
     )
     if not accounts:
+        # End the transaction: the source lock must not outlive this source.
+        await session.commit()
         return CopyBatchResult(skipped_fills=len(fills))
     source_selected_at = await session.scalar(
         select(WatchedWallet.copy_eligibility_started_at).where(
@@ -2290,12 +2292,12 @@ async def reconcile_open_paper_positions_for_source(
         for_update=True,
     )
     if not positions:
+        await session.commit()
         return CopyBatchResult()
 
     resolved_now = now or datetime.now(UTC)
     result = CopyBatchResult()
     updated_accounts: set[str] = set()
-    markers_changed = False
     for position in positions:
         source_state = source_states.get(dex_from_coin(position.coin))
         if not source_state_available_for_reconciliation(source_state):
@@ -2307,11 +2309,9 @@ async def reconcile_open_paper_positions_for_source(
         if source_position is not None and source_position.side == position.side:
             if position.source_flat_observed_at is not None:
                 position.source_flat_observed_at = None
-                markers_changed = True
             continue
         if position.source_flat_observed_at is None:
             position.source_flat_observed_at = resolved_now
-            markers_changed = True
             continue
         if not source_flat_close_due(
             observed_at=position.source_flat_observed_at,
@@ -2339,8 +2339,10 @@ async def reconcile_open_paper_positions_for_source(
         if close_result.accounts_updated > 0:
             updated_accounts.add(account.key)
 
-    if result.processed_fills > 0 or markers_changed:
-        await session.commit()
+    # Always end the transaction, also when nothing changed. A recovery pass
+    # runs source after source on one session, and a source lock or account
+    # row lock carried into the next source deadlocks with the copy of its fills.
+    await session.commit()
     return CopyBatchResult(
         processed_fills=result.processed_fills,
         skipped_fills=result.skipped_fills,

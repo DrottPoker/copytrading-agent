@@ -877,6 +877,45 @@ async def test_paper_closes_a_copy_its_source_left_after_the_same_grace_period_a
     assert close_row.source_fill_id == f"reconcile-close:{held.id}"
 
 
+@pytest.mark.asyncio
+async def test_reconcile_releases_its_locks_when_the_source_still_holds_the_position(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed(session, position(margin_mode="cross"))
+
+    async def keep_allocations(*_: object, **__: object) -> dict:
+        return {}
+
+    async def source_states(**_: object) -> dict[str, SourceAccountState]:
+        return {"": source_state(holds=True)}
+
+    monkeypatch.setattr(paper_trading_service, "refresh_copy_allocations", keep_allocations)
+    monkeypatch.setattr(
+        paper_trading_service, "load_source_account_states_for_positions", source_states
+    )
+
+    # A recovery pass keeps using the session for the next source, so the locks
+    # of this one must be gone while the session is still open.
+    async with integration_sessionmaker() as session:
+        result = await reconcile_open_paper_positions_for_source(
+            session,
+            source_wallet=SOURCE,
+            settings=settings(),
+            client=MidsClient(),  # type: ignore[arg-type]
+            now=NOW,
+        )
+        assert not session.in_transaction()
+        async with integration_sessionmaker() as other:
+            locked = await other.scalar(
+                select(PaperTradingAccount.key).with_for_update(nowait=True)
+            )
+
+    assert result.processed_fills == 0
+    assert locked == ACCOUNT
+
+
 def drawdown_snapshots(*, latest: str) -> list[PaperAccountEquitySnapshot]:
     return [
         PaperAccountEquitySnapshot(

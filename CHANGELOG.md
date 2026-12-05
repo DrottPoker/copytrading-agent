@@ -4,6 +4,18 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-05
+
+### Paper recovery no longer deadlocks with the copy of new fills
+
+The check that closes paper copies their source has left only committed when
+it changed something. A recovery pass that found nothing to do kept the source
+lock and the locked account rows while it moved on to the next source, and
+deadlocked with a transaction copying that source's fills: Postgres logged 5
+to 15 `deadlock detected` errors a day and aborted one of the two. The check
+now ends its transaction every time, and so does a copy that finds no account
+for the source. What paper copies is unchanged, so the engine version stays.
+
 ## 2026-12-04
 
 ### The allocation budget is 100% of the account
