@@ -1217,9 +1217,12 @@ What it does:
 - Applies the live account loss limits to paper accounts when
   `paper_copy_loss_limits_enabled` is enabled: 10% over a rolling 24 hours, 20%
   over 7 days, and 25% drawdown from the peak, measured on equity snapshots
-  every `paper_copy_equity_snapshot_seconds`. A breach makes the paper account
-  exit-only, shown as `exit-only: <rule>` on the dashboard, until it is started
-  again or reset. New entries from a source that has lost more than the
+  every `paper_copy_equity_snapshot_seconds`. A breach of the 7 day or
+  drawdown limit makes the paper account exit-only until it is started again
+  or reset. A breach of the 24 hour limit pauses new entries, shown as Entries
+  paused, and lifts by itself on the entry gate or the next snapshot once the
+  loss is back inside the limit. A start restarts only the limits that are
+  breached. New entries from a source that has lost more than the
   per-source limit over 7 days are skipped as `source_loss_limit`.
 - Shows paper net realized PnL like live: realized PnL minus fees plus funding.
   Total PnL adds current unrealized PnL.
@@ -1364,7 +1367,7 @@ What it does:
   is measured on the starting balance; live return is the time-weighted return
   from the first verified baseline.
 - Notices under the account header explain why an account does not take new
-  entries: an exit-only loss limit, an incomplete, failed, or stale exchange
+  entries: an exit-only loss limit, the 24 hour loss pause, an incomplete, failed, or stale exchange
   snapshot, live trading turned off on the server, or missing market prices.
 - The performance panel of a paper account draws marked-to-market PnL or the
   drawdown from the equity peak over the last day, 7 days, 30 days, or all
@@ -1490,8 +1493,9 @@ What it does:
   selected account. Start trading enables new entries again; starting a live
   account asks for confirmation and is disabled while live trading is off on
   the server. A paper account that a loss limit made exit-only shows Resume
-  trading next to Stop trading: after a confirmation it takes new entries again
-  and measures the loss limits from that moment. The exit-only notice names the
+  trading next to Stop trading, and so does one inside the 24 hour loss pause:
+  after a confirmation it takes new entries again and measures each breached
+  limit from that moment. The exit-only notice names the
   rule in words, such as the loss limit over a rolling 24 hours. Stop trading
   disables new entries and adds for that account, but
   still lets reduce and exit fills manage existing positions. Close all and stop
@@ -1914,13 +1918,19 @@ What it does:
   enabled account lifecycle. Transitions into partial or failed reconciliation
   health record warning risk and audit entries without repeating them on every
   worker pass. A complete fresh snapshot resumes entry eligibility automatically.
-  A breached loss, drawdown, or order-rate limit moves the account to
+  A breached 7 day loss, drawdown, or order-rate limit moves the account to
   `exit_only`, cancels unsent entries, and records a critical risk event. Exits
   are still copied so exit prices stay equivalent, and no position is force
   closed unless the hard stop is set. The account stays exit-only until it is
-  started again manually. Starting an account whose loss limit is breached
-  stores `trading_accounts.loss_limits_reset_at`, and the limits measure from
-  there; the start audit entry records the acknowledged breach.
+  started again manually. A breached 24 hour loss limit leaves the account
+  enabled and rejects entries as `live_daily_loss_limit` until the loss is
+  back inside the limit; the pause is stored in the account payload as
+  `dailyLossPause`, returned as `entryPauseReason`, recorded once as a warning
+  `live_entries_paused` risk event, and refreshed at the entry gate and after
+  each reconciliation. Starting an account restarts only the limits that are
+  breached, in `daily_loss_reset_at`, `weekly_loss_reset_at`, and
+  `drawdown_reset_at` of `trading_accounts`; the start audit entry records the
+  restarted rules.
 - Closes every position and stops the account when drawdown from the peak
   reaches `live_trading_hard_stop_drawdown_pct`. The check runs after each
   reconciliation, starts the durable close-all operation, and records one
@@ -2516,9 +2526,9 @@ What it does:
 
 - Enforces a weekly account-loss percentage, order rate, and price safety.
 - Requires a complete fresh reconciliation and an unexpired entry intent.
-- Trips breached stateful account limits to `exit_only`, cancels unsent entries,
-  and writes risk and audit records. Static order constraints reject only that
-  submission.
+- Trips breached latching account limits to `exit_only`, cancels unsent entries,
+  and writes risk and audit records. The rolling 24 hour loss limit and static
+  order constraints reject entries without changing the account status.
 - Keeps reduce-only exits available for `exit_only` accounts when the configured
   stopped-mode policy allows them and live trading is enabled globally.
 

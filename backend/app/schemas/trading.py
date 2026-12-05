@@ -93,6 +93,8 @@ class TradingAccountRead(CamelModel):
     lifecycle_version: int = 0
     status_changed_at: datetime | None = None
     status_reason: str | None = None
+    # Loss limit that pauses new entries while the account stays enabled.
+    entry_pause_reason: str | None = None
     archived_at: datetime | None = None
     capital_mode: Literal["unified", "standard_per_dex"] | None = None
     user_abstraction: str | None = None

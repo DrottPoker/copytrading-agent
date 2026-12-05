@@ -30,6 +30,8 @@ export type TradingAccount = {
   lifecycleVersion: number;
   statusChangedAt: string | null;
   statusReason: string | null;
+  /** Loss limit that pauses new entries while the account stays enabled. */
+  entryPauseReason: string | null;
   archivedAt: string | null;
   capitalMode: "unified" | "standard_per_dex" | null;
   userAbstraction: string | null;

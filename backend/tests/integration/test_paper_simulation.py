@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.db.models import (
+    AuditLog,
     PaperAccountEquitySnapshot,
     PaperCopyAllocation,
     PaperCopyFill,
@@ -174,7 +175,7 @@ async def seed(session: AsyncSession, *items: object) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_breached_loss_limit_trips_the_paper_account_until_it_is_restarted(
+async def test_a_restart_after_a_daily_loss_keeps_the_weekly_limit_counting(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
     config = settings()
@@ -243,7 +244,8 @@ async def test_a_breached_loss_limit_trips_the_paper_account_until_it_is_restart
             ]
         )
         await session.flush()
-        # A new loss after the restart is measured from the restart and trips again.
+        # The 24 hour limit measures from the restart, but the 7 day limit still
+        # counts the reviewed loss, so losing on stops the account for good.
         new_loss = await paper_entry_risk_reason(
             session,
             account=restarted,
@@ -253,11 +255,108 @@ async def test_a_breached_loss_limit_trips_the_paper_account_until_it_is_restart
             now=NOW + timedelta(minutes=11),
         )
 
+        latched = await paper_entry_risk_reason(
+            session,
+            account=restarted,
+            source_wallet=SOURCE,
+            mark_prices={},
+            settings=config,
+            now=NOW + timedelta(minutes=12),
+        )
+
     assert reason == "paper_max_daily_loss"
-    assert repeat == "paper_account_exit_only"
-    assert restarted.loss_limits_reset_at == NOW
+    # The 24 hour limit is a pause, so every blocked entry names it.
+    assert repeat == "paper_max_daily_loss"
+    assert restarted.daily_loss_reset_at == NOW
+    assert restarted.weekly_loss_reset_at is None
+    assert restarted.drawdown_reset_at is None
     assert after_restart is None
-    assert new_loss == "paper_max_daily_loss"
+    assert new_loss == "paper_max_weekly_loss"
+    assert restarted.exit_only_reason == "max_weekly_loss"
+    assert latched == "paper_account_exit_only"
+
+
+@pytest.mark.asyncio
+async def test_the_daily_loss_pause_lifts_when_the_loss_is_back_inside_the_limit(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    config = settings()
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            PaperAccountEquitySnapshot(
+                account_key=ACCOUNT,
+                equity_usd=Decimal("1000"),
+                recorded_at=NOW - timedelta(hours=30),
+            ),
+            PaperAccountEquitySnapshot(
+                account_key=ACCOUNT,
+                equity_usd=Decimal("880"),
+                recorded_at=NOW - timedelta(minutes=5),
+            ),
+        )
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+
+        paused = await paper_entry_risk_reason(
+            session,
+            account=paper_account,
+            source_wallet=SOURCE,
+            mark_prices={},
+            settings=config,
+            now=NOW,
+        )
+        paused_reason = paper_account.exit_only_reason
+        session.add(
+            PaperAccountEquitySnapshot(
+                account_key=ACCOUNT,
+                equity_usd=Decimal("930"),
+                recorded_at=NOW + timedelta(minutes=5),
+            )
+        )
+        await session.flush()
+        recovered = await paper_entry_risk_reason(
+            session,
+            account=paper_account,
+            source_wallet=SOURCE,
+            mark_prices={},
+            settings=config,
+            now=NOW + timedelta(minutes=6),
+        )
+        # The window moves on: a day later the low itself is the reference.
+        session.add(
+            PaperAccountEquitySnapshot(
+                account_key=ACCOUNT,
+                equity_usd=Decimal("820"),
+                recorded_at=NOW + timedelta(minutes=10),
+            )
+        )
+        await session.flush()
+        paused_again = await paper_entry_risk_reason(
+            session,
+            account=paper_account,
+            source_wallet=SOURCE,
+            mark_prices={},
+            settings=config,
+            now=NOW + timedelta(minutes=11),
+        )
+        aged_out = await paper_entry_risk_reason(
+            session,
+            account=paper_account,
+            source_wallet=SOURCE,
+            mark_prices={},
+            settings=config,
+            now=NOW + timedelta(days=1, minutes=11),
+        )
+
+    assert paused == "paper_max_daily_loss"
+    assert paused_reason == "max_daily_loss"
+    assert recovered is None
+    assert paused_again == "paper_max_daily_loss"
+    assert aged_out is None
+    assert paper_account.exit_only_at is None
+    # No limit was restarted by the pause.
+    assert paper_account.daily_loss_reset_at is None
 
 
 @pytest.mark.asyncio
@@ -287,7 +386,9 @@ async def test_starting_a_paper_account_inside_its_limits_keeps_the_loss_windows
             now=NOW,
         )
 
-    assert restarted.loss_limits_reset_at is None
+    assert restarted.daily_loss_reset_at is None
+    assert restarted.weekly_loss_reset_at is None
+    assert restarted.drawdown_reset_at is None
 
 
 @pytest.mark.asyncio
@@ -401,6 +502,41 @@ async def test_funding_is_charged_once_per_position_and_hour(
     # A long pays 2 * 100 * 0.0001 = 0.02 USD each hour.
     assert paper_account.funding_usd == Decimal("-0.04")
     assert paper_account.cash_balance_usd == Decimal("999.96")
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_pass_starts_and_lifts_the_daily_loss_pause(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    config = settings()
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            PaperAccountEquitySnapshot(
+                account_key=ACCOUNT,
+                equity_usd=Decimal("1150"),
+                recorded_at=NOW - timedelta(hours=30),
+            ),
+        )
+        # The account is flat, so the snapshot is its 1000 USD of cash: 13% down.
+        await record_paper_equity_snapshots(session, mark_prices={}, now=NOW, settings=config)
+        paper_account = await session.get(PaperTradingAccount, ACCOUNT)
+        assert paper_account is not None
+        paused_reason = paper_account.exit_only_reason
+        paper_account.cash_balance_usd = Decimal("1100")
+        await record_paper_equity_snapshots(
+            session,
+            mark_prices={},
+            now=NOW + timedelta(minutes=5),
+            settings=config,
+        )
+        actions = list(
+            (await session.scalars(select(AuditLog.action).order_by(AuditLog.created_at))).all()
+        )
+
+    assert paused_reason == "max_daily_loss"
+    assert paper_account.exit_only_at is None
+    assert sorted(actions) == ["paper_account.entries_resumed", "paper_account.exit_only"]
 
 
 @pytest.mark.asyncio

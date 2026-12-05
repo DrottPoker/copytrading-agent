@@ -19,6 +19,7 @@ from app.db.models import (
     TradingPosition,
     WatchedWallet,
 )
+from app.services.copy_risk_rules import AccountLossState, LossLimitWindows
 from app.services.copy_signal_service import (
     ExecutionMarketPrices,
     SourceAccountState,
@@ -165,13 +166,20 @@ async def test_loss_state_measures_from_the_loss_limit_restart(
             session,
             account_key=ACCOUNT_KEY,
             now=now,
-            since=restarted,
+            windows=LossLimitWindows(restarted, restarted, restarted),
         )
+        daily_restart_only = await live_account_loss_state(
+            session,
+            account_key=ACCOUNT_KEY,
+            now=now,
+            windows=LossLimitWindows(daily_since=restarted),
+        )
+        later = now + timedelta(seconds=1)
         before_first_snapshot = await live_account_loss_state(
             session,
             account_key=ACCOUNT_KEY,
             now=now,
-            since=now + timedelta(seconds=1),
+            windows=LossLimitWindows(later, later, later),
         )
 
     assert whole_history is not None
@@ -181,7 +189,13 @@ async def test_loss_state_measures_from_the_loss_limit_restart(
     assert since_restart.daily_loss_pct == Decimal("0.05")
     assert since_restart.weekly_loss_pct == Decimal("0.05")
     assert since_restart.drawdown_pct == Decimal("0.05")
-    assert before_first_snapshot is None
+    assert daily_restart_only is not None
+    # A restart of the 24 hour limit hides nothing from the other two limits.
+    assert daily_restart_only.daily_loss_pct == Decimal("0.05")
+    assert daily_restart_only.weekly_loss_pct == Decimal("0.24")
+    assert daily_restart_only.drawdown_pct == whole_history.drawdown_pct
+    # Nothing was recorded since the restart, so nothing was lost since it.
+    assert before_first_snapshot == AccountLossState(Decimal("0"), Decimal("0"), Decimal("0"))
 
 
 @pytest.mark.asyncio
@@ -216,12 +230,17 @@ async def test_starting_a_breached_live_account_restarts_its_loss_limits(
             now=now + timedelta(minutes=1),
         )
 
-    assert restart is not None
-    # The 30% loss breaches every window; the rolling 24 hour limit is checked first.
-    assert restart["rule"] == "max_daily_loss"
-    assert account.loss_limits_reset_at == now
+    # The 30% loss breaches every limit, so every limit restarts.
+    assert [entry["rule"] for entry in restart] == [
+        "max_weekly_loss",
+        "max_drawdown",
+        "max_daily_loss",
+    ]
+    assert account.daily_loss_reset_at == now
+    assert account.weekly_loss_reset_at == now
+    assert account.drawdown_reset_at == now
     # Nothing has been lost since the restart, so a second start changes nothing.
-    assert repeat is None
+    assert repeat == []
 
 
 @pytest.mark.asyncio
@@ -249,8 +268,10 @@ async def test_starting_a_live_account_inside_its_limits_keeps_the_loss_windows(
             now=now,
         )
 
-    assert restart is None
-    assert account.loss_limits_reset_at is None
+    assert restart == []
+    assert account.daily_loss_reset_at is None
+    assert account.weekly_loss_reset_at is None
+    assert account.drawdown_reset_at is None
 
 
 @pytest.mark.asyncio

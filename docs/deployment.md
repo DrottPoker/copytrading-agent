@@ -220,8 +220,9 @@ min-order rounding, price drift, and mid-price cache policy with paper copy
 through `backend/config/trading.json`. The loss limits (10 percent rolling 24
 hours, 20 percent rolling 7 days, 25 percent drawdown from peak, 5 percent per
 source), the 50 orders-per-minute limit, and other live execution settings stay
-in `backend/config/live_trading.json`. A tripped account limit leaves the account
-exit-only until it is started again from the dashboard. Copied source leverage is
+in `backend/config/live_trading.json`. A tripped 7 day or drawdown limit leaves the account
+exit-only until it is started again from the dashboard; the 24 hour limit pauses
+entries and lifts by itself. Copied source leverage is
 used as the exchange setting, while the 3x notional exposure caps limit risk.
 Live entries also copy source cross or isolated mode. Migration
 `c9d5a1e7f3b2` must be applied before restarting the backend and trading worker

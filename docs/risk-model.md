@@ -216,16 +216,33 @@ no external cash flows and measure them on equity snapshots taken every five
 minutes, with the drawdown measured from the highest equity since the account
 was last reset.
 
-Both engines check the limits at the entry gate. When a limit is hit, the
-account becomes **exit-only**: it keeps reducing and closing positions but
-opens nothing new. Live also cancels unsent entry orders
-and records a critical risk event. The account stays exit-only until someone
-starts it again, so a breach always gets a human look.
+Both engines check the limits at the entry gate. No limit closes a position:
+the account keeps reducing and closing with its sources and only stops
+opening.
 
-Starting a breached account is that look. The limits then measure from the
-start (`loss_limits_reset_at`), so the reviewed loss cannot stop the account
-again at its first new entry, while a new loss of the same size does. Starting
-an account that is inside its limits changes nothing.
+The 7 day limit and the drawdown limit **latch**. The account becomes
+**exit-only** and stays so until someone starts it again, so a deep loss
+always gets a human look. Live also cancels unsent entry orders and records a
+critical risk event.
+
+The 24 hour limit is a **pause**. The account stays switched on, new entries
+are skipped, and entries resume by themselves when the loss over the last 24
+hours is back inside the limit, because the positions recovered or the window
+moved past the drop. A bad day therefore costs at most a day of entries, with
+no one having to notice it, while the two latching limits stand behind it. A
+latching breach takes precedence when both are reached. Live records one
+warning risk event when a pause begins; paper marks the account with the rule
+and both write an audit entry when it begins and ends.
+
+Starting a breached account is the human look. Each limit has its own restart
+(`daily_loss_reset_at`, `weekly_loss_reset_at`, `drawdown_reset_at`), and a
+start restarts only the limits that are breached at that moment, so the
+reviewed loss cannot stop the account again at its first new entry. The other
+limits keep their windows and the drawdown keeps its peak: starting again
+after every bad day never hides the sum of those days from the 7 day limit or
+the drawdown limit. Starting an account that is inside its limits changes
+nothing. A paper account inside a pause can be resumed by hand, which restarts
+the 24 hour limit; a live account inside a pause is stopped and started.
 
 ## Hard Stop
 

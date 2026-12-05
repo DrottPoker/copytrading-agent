@@ -26,9 +26,6 @@ from app.integrations.hyperliquid_live_client import (
     HyperliquidLiveTradingConfigurationError,
     LiveOrderResult,
 )
-from app.services.copy_risk_rules import (
-    account_loss_breach,
-)
 from app.services.job_lock_service import (
     JobLockAlreadyHeldError,
     job_lock,
@@ -94,7 +91,7 @@ from app.services.live_order_reject_policy import (
     classify_live_order_reject,
 )
 from app.services.live_performance_service import (
-    live_account_loss_state,
+    refresh_live_loss_limits,
 )
 from app.services.live_position_reconciliation import (
     live_position_current_notional,
@@ -1349,21 +1346,21 @@ async def validate_live_entry_risk_guardrails(
             limit="api_wallet",
             trip_account=signer_block.trip_account,
         )
-    breach = account_loss_breach(
-        await live_account_loss_state(
-            session,
-            account_key=account.key,
-            now=now,
-            since=account.loss_limits_reset_at,
-        ),
+    breach = await refresh_live_loss_limits(
+        session,
+        account=account,
         settings=settings,
+        now=now,
     )
     if breach is not None:
+        # Only a latching limit makes the account exit-only; the rolling
+        # 24 hour limit rejects entries until the loss is back inside it.
         await reject(
             rule=breach.rule,
             message=f"Live account {breach.label} guard is active.",
             observed=str(breach.observed),
             limit=str(breach.limit),
+            trip_account=breach.latching,
         )
 
     if settings.live_trading_max_orders_per_minute > 0:

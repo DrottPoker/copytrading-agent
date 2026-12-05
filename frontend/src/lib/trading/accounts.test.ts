@@ -49,11 +49,30 @@ describe("paper account summary", () => {
 
   it("names the loss limit rule in words", () => {
     const summary = paperAccountSummary(
-      paperAccount({ enabled: true, exitOnlyAt: "2026-01-01T00:00:00Z", exitOnlyReason: "max_daily_loss" }),
+      paperAccount({ enabled: true, exitOnlyAt: "2026-01-01T00:00:00Z", exitOnlyReason: "max_weekly_loss" }),
     );
 
-    expect(summary.stateDetail).toContain("loss limit over a rolling 24 hours");
-    expect(summary.stateDetail).not.toContain("max_daily_loss");
+    expect(summary.state).toBe("exit_only");
+    expect(summary.stateDetail).toContain("loss limit over a rolling 7 days");
+    expect(summary.stateDetail).not.toContain("max_weekly_loss");
+  });
+
+  it("reports the rolling 24 hour limit as a pause that lifts by itself", () => {
+    const paused = paperAccount({ enabled: true, exitOnlyAt: "2026-01-01T00:00:00Z", exitOnlyReason: "max_daily_loss" });
+    const summary = paperAccountSummary(paused);
+
+    expect(summary.state).toBe("entries_paused");
+    expect(summary.stateLabel).toBe("Entries paused");
+    expect(summary.stateTone).toBe("warning");
+    expect(summary.stateDetail).toContain("resume by themselves");
+  });
+
+  it("reports a live account inside the 24 hour pause as entries paused", () => {
+    const account = liveAccount({ entryPauseReason: "max_daily_loss", status: "enabled" });
+    const summary = liveAccountSummary(account, [], tradingAccounts({ updatedAt: "2026-01-02T00:00:30Z" }));
+
+    expect(summary.state).toBe("entries_paused");
+    expect(summary.stateDetail).toContain("rolling 24 hours");
   });
 });
 

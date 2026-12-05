@@ -67,7 +67,12 @@ from app.services.copy_policy import (
     copy_policy_fingerprint,
     copy_policy_stamp,
 )
-from app.services.copy_risk_rules import HARD_STOP_RULE, hard_stop_breached
+from app.services.copy_risk_rules import (
+    DAILY_LOSS_RULE,
+    HARD_STOP_RULE,
+    hard_stop_breached,
+    loss_limit_windows,
+)
 from app.services.copy_signal_service import (
     ExecutionContext,
     ExecutionMarketPrices,
@@ -853,7 +858,7 @@ async def run_paper_hard_stops(
                 account_key=account.key,
                 now=resolved_now,
                 peak_equity_usd=account.peak_equity_usd,
-                since=account.loss_limits_reset_at,
+                windows=loss_limit_windows(account),
             )
             if not hard_stop_breached(loss_state, settings=settings) or loss_state is None:
                 continue
@@ -3243,7 +3248,9 @@ async def reset_paper_trading_account_balance(
     account.fee_usd = ZERO
     account.funding_usd = ZERO
     account.peak_equity_usd = None
-    account.loss_limits_reset_at = None
+    account.daily_loss_reset_at = None
+    account.weekly_loss_reset_at = None
+    account.drawdown_reset_at = None
     account.balance_reset_at = datetime.now(UTC)
     clear_paper_account_exit_only(account)
     # Loss limits restart from the new balance.
@@ -3293,6 +3300,9 @@ async def set_paper_trading_account_enabled(
         # the account was stopped is never entered afterwards.
         account.copy_started_at = resolved_now
     account.enabled = enabled
+    if not enabled and account.exit_only_reason == DAILY_LOSS_RULE:
+        # The 24 hour pause belongs to a running account; a stop replaces it.
+        clear_paper_account_exit_only(account)
     if enabled:
         # Starting the account again lifts a tripped loss limit, as for live accounts.
         clear_paper_account_exit_only(account)

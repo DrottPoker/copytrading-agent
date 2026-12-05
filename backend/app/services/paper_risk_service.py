@@ -32,10 +32,15 @@ from app.db.models import (
 from app.integrations.hyperliquid_client import HyperliquidClient
 from app.services.copy_policy import copy_policy_stamp
 from app.services.copy_risk_rules import (
+    DAILY_LOSS_RULE,
+    DRAWDOWN_RULE,
     AccountLossBreach,
     AccountLossState,
+    LossLimitWindows,
     account_loss_breach,
-    performance_loss_pct,
+    loss_limit_windows,
+    loss_state_from_series,
+    restart_breached_loss_limits,
     source_loss_limit_usd,
 )
 from app.services.copy_signal_service import dex_from_coin, load_mark_prices
@@ -105,44 +110,41 @@ async def restart_breached_paper_loss_limits(
     account: PaperTradingAccount,
     settings: Settings,
     now: datetime,
-) -> AccountLossBreach | None:
-    """Restart the loss limits when a breached paper account is started again.
+) -> list[dict[str, str]]:
+    """Restart the breached loss limits when a paper account is started again.
 
-    Mirrors live: the start is the review of the breach, so the limits measure
-    from it instead of stopping the account again at its first new entry. An
-    account inside its limits keeps its windows and its peak.
+    Mirrors live: the start is the review of the breach, so each breached limit
+    measures from it instead of stopping the account again at its first new
+    entry. A limit inside its bound keeps its window, and the drawdown peak
+    restarts only with the drawdown limit.
     """
 
     if not settings.paper_copy_loss_limits_enabled:
-        return None
-    breach = account_loss_breach(
+        return []
+    restarted = restart_breached_loss_limits(
+        account,
         await paper_account_loss_state(
             session,
             account_key=account.key,
             now=now,
             peak_equity_usd=account.peak_equity_usd,
-            since=account.loss_limits_reset_at,
+            windows=loss_limit_windows(account),
         ),
         settings=settings,
+        now=now,
     )
-    if breach is None:
-        return None
-    account.loss_limits_reset_at = now
-    # The drawdown peak restarts with the limits; the next snapshot sets it.
-    account.peak_equity_usd = None
-    session.add(
-        AuditLog(
-            actor="dashboard",
-            action="paper_account.loss_limits_restarted",
-            payload={
-                "accountKey": account.key,
-                "rule": breach.rule,
-                "observed": str(breach.observed),
-                "limit": str(breach.limit),
-            },
+    if any(entry["rule"] == DRAWDOWN_RULE for entry in restarted):
+        # The next snapshot sets the new peak.
+        account.peak_equity_usd = None
+    if restarted:
+        session.add(
+            AuditLog(
+                actor="dashboard",
+                action="paper_account.loss_limits_restarted",
+                payload={"accountKey": account.key, "restarted": restarted},
+            )
         )
-    )
-    return breach
+    return restarted
 
 
 def trip_paper_account_exit_only(
@@ -178,47 +180,77 @@ async def paper_account_loss_state(
     account_key: str,
     now: datetime,
     peak_equity_usd: Decimal | None = None,
-    since: datetime | None = None,
+    windows: LossLimitWindows | None = None,
 ) -> AccountLossState | None:
     """Rolling losses and drawdown from marked-to-market paper equity snapshots.
 
     Paper accounts have no deposits or withdrawals, so equity itself is the
     performance index. The drawdown peak is the account's stored peak, because
     snapshots older than the retention are pruned while live keeps its whole
-    history. A balance reset clears the snapshots and the peak. With `since`,
-    the account's loss limit restart, only snapshots from then on count.
+    history. A balance reset clears the snapshots and the peak. ``windows``
+    holds the restart of each limit.
     """
 
     snapshot = PaperAccountEquitySnapshot
-    in_scope = [snapshot.account_key == account_key]
-    if since is not None:
-        in_scope.append(snapshot.recorded_at >= since)
-    latest = await session.scalar(
-        select(snapshot.equity_usd).where(*in_scope).order_by(snapshot.recorded_at.desc()).limit(1)
+    return await loss_state_from_series(
+        session,
+        value_column=snapshot.equity_usd,
+        recorded_at_column=snapshot.recorded_at,
+        scope=[snapshot.account_key == account_key],
+        now=now,
+        windows=windows or LossLimitWindows(),
+        stored_peak=peak_equity_usd,
     )
-    if latest is None:
+
+
+async def refresh_paper_loss_limits(
+    session: AsyncSession,
+    account: PaperTradingAccount,
+    *,
+    settings: Settings,
+    now: datetime,
+) -> AccountLossBreach | None:
+    """Bring the account's entry stop in line with its loss limits.
+
+    The rolling 7 day limit and the drawdown limit latch: the account stays
+    exit-only until it is started again. The rolling 24 hour limit only pauses
+    entries and lifts here once the loss is back inside it, as the window
+    moves on or the positions recover. Returns the breach that blocks entries.
+    """
+
+    if account.exit_only_at is not None and account.exit_only_reason != DAILY_LOSS_RULE:
         return None
-    baseline = await session.scalar(
-        select(snapshot.equity_usd).where(*in_scope).order_by(snapshot.recorded_at.asc()).limit(1)
+    breach = account_loss_breach(
+        await paper_account_loss_state(
+            session,
+            account_key=account.key,
+            now=now,
+            peak_equity_usd=account.peak_equity_usd,
+            windows=loss_limit_windows(account),
+        ),
+        settings=settings,
     )
-    peak = await session.scalar(select(func.max(snapshot.equity_usd)).where(*in_scope))
-
-    async def equity_at(moment: datetime) -> Decimal:
-        value = await session.scalar(
-            select(snapshot.equity_usd)
-            .where(*in_scope, snapshot.recorded_at <= moment)
-            .order_by(snapshot.recorded_at.desc())
-            .limit(1)
+    if breach is None:
+        if account.exit_only_at is not None:
+            clear_paper_account_exit_only(account)
+            session.add(
+                AuditLog(
+                    actor="paper_risk",
+                    action="paper_account.entries_resumed",
+                    payload={"accountKey": account.key, "rule": DAILY_LOSS_RULE},
+                )
+            )
+        return None
+    if account.exit_only_reason != breach.rule:
+        trip_paper_account_exit_only(
+            session,
+            account,
+            rule=breach.rule,
+            observed=breach.observed,
+            limit=breach.limit,
+            now=now,
         )
-        return Decimal(value if value is not None else baseline or ZERO)
-
-    current = Decimal(latest)
-    resolved_peak = max(Decimal(peak or ZERO), peak_equity_usd or ZERO)
-    return AccountLossState(
-        daily_loss_pct=performance_loss_pct(current, await equity_at(now - timedelta(days=1))),
-        weekly_loss_pct=performance_loss_pct(current, await equity_at(now - timedelta(days=7))),
-        drawdown_pct=performance_loss_pct(current, resolved_peak),
-    )
+    return breach
 
 
 async def paper_source_net_loss_usd(
@@ -281,28 +313,16 @@ async def paper_entry_risk_reason(
 
     if not settings.paper_copy_loss_limits_enabled:
         return None
-    if account.exit_only_at is not None:
+    if account.exit_only_at is not None and account.exit_only_reason != DAILY_LOSS_RULE:
         return "paper_account_exit_only"
     resolved_now = now or datetime.now(UTC)
-    breach = account_loss_breach(
-        await paper_account_loss_state(
-            session,
-            account_key=account.key,
-            now=resolved_now,
-            peak_equity_usd=account.peak_equity_usd,
-            since=account.loss_limits_reset_at,
-        ),
+    breach = await refresh_paper_loss_limits(
+        session,
+        account,
         settings=settings,
+        now=resolved_now,
     )
     if breach is not None:
-        trip_paper_account_exit_only(
-            session,
-            account,
-            rule=breach.rule,
-            observed=breach.observed,
-            limit=breach.limit,
-            now=resolved_now,
-        )
         return f"paper_{breach.rule}"
     limit = source_loss_limit_usd(
         equity_usd=max(account.equity_usd if equity_usd is None else equity_usd, ZERO),
@@ -416,7 +436,10 @@ async def record_paper_equity_snapshots(
     *,
     mark_prices: dict[str, Decimal],
     now: datetime,
+    settings: Settings | None = None,
 ) -> int:
+    """Record marked equity per account; with ``settings``, refresh the loss limits on it."""
+
     # Accounts are updated (peak equity), so lock them in key order like every risk pass.
     accounts = await lock_paper_accounts(session)
     positions = list((await session.scalars(select(PaperPosition))).all())
@@ -455,6 +478,13 @@ async def record_paper_equity_snapshots(
         if account.peak_equity_usd is None or equity > account.peak_equity_usd:
             account.peak_equity_usd = equity
         recorded += 1
+    if settings is not None and settings.paper_copy_loss_limits_enabled:
+        # The limits read the snapshots just added. A stopped account is left
+        # alone: its start restarts whatever is breached.
+        await session.flush()
+        for account in accounts:
+            if account.enabled:
+                await refresh_paper_loss_limits(session, account, settings=settings, now=now)
     await session.execute(
         delete(PaperAccountEquitySnapshot).where(
             PaperAccountEquitySnapshot.recorded_at < now - PAPER_EQUITY_SNAPSHOT_RETENTION
@@ -826,6 +856,7 @@ async def run_paper_risk_once(
                 session,
                 mark_prices=mark_prices,
                 now=resolved_now,
+                settings=settings,
             )
             await session.commit()
         state.last_snapshot_at = resolved_now

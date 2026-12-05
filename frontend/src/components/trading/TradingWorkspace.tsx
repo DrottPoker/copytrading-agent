@@ -276,7 +276,7 @@ export function TradingWorkspace({
         start: isPaper
           ? option.paper.exitOnlyAt
             ? {
-                body: "New entries are copied again and the loss limits measure from now. Trades the sources opened while the account was exit only are not entered.",
+                body: "New entries are copied again. Each breached loss limit measures from now, the other limits keep measuring. Trades the sources opened while entries were stopped are not entered.",
                 confirmLabel: "Resume trading",
                 title: `Resume trading in ${option.label}?`,
               }
@@ -809,7 +809,7 @@ function AccountHeader({
   const isPaper = option.accountType === "paper";
   const running = accountRunning(option);
   const exitOnlyLive = !isPaper && option.live.status === "exit_only";
-  // A loss limit stopped entries while the account is still switched on.
+  // A loss limit stopped or paused entries while the account is still switched on.
   const exitOnlyPaper = isPaper && running && Boolean(option.paper.exitOnlyAt);
   const liveArchivable = isPaper || option.live.status === "disabled";
   const busy = action !== null;

@@ -2608,6 +2608,18 @@ def test_live_copy_combine_batch_results_merges_skip_reasons() -> None:
     assert combined.skip_reasons == {"live_order_submit_error": 3}
 
 
+def test_live_submit_failure_reason_names_the_loss_limit_that_blocked_the_entry() -> None:
+    reasons = {
+        "rolling 24 hour loss": "live_daily_loss_limit",
+        "rolling 7 day loss": "live_weekly_loss_limit",
+        "drawdown from peak": "live_drawdown_limit",
+    }
+
+    for label, reason in reasons.items():
+        error = LiveOrderSubmitError(f"Live account {label} guard is active.", status_code=409)
+        assert live_copy_service.live_submit_failure_reason(error) == reason
+
+
 @pytest.mark.parametrize(
     "message",
     [

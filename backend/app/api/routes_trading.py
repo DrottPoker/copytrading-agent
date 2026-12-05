@@ -71,6 +71,7 @@ from app.services.live_copy_decision_service import (
 )
 from app.services.live_exchange_parsing import decimal_or_none
 from app.services.live_order_submission import submit_live_trade_intent
+from app.services.live_performance_service import live_daily_loss_pause
 from app.services.live_position_reconciliation import (
     live_position_current_notional,
     live_position_mark_price,
@@ -412,6 +413,7 @@ def enriched_trading_account_read(
             "spot_usdc_available_usd": live_spot_available_usd(account),
             "capital_balances": live_capital_balance_rows(account, settings=settings),
             "reconciliation_status": live_reconciliation_status(account),
+            "entry_pause_reason": (live_daily_loss_pause(account) or {}).get("rule"),
             "reconciliation_attempted_at": parse_reconciliation_datetime(
                 last_attempt.get("attemptedAt")
             ),

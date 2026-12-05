@@ -152,6 +152,14 @@ export function buildLiveAccountNotice(
       tone: account.reconciliationStatus === "failed" ? "negative" : "warning",
     };
   }
+  if (account.status === "enabled" && account.entryPauseReason) {
+    return {
+      detail:
+        "Open positions still follow their sources out. Entries resume by themselves when the loss over the last 24 hours is back inside the limit.",
+      title: "New entries paused: the 24 hour loss limit is reached",
+      tone: "warning",
+    };
+  }
   if (account.status === "exit_only") {
     return {
       detail: `Reason: ${account.statusReason ?? "no lifecycle reason was recorded"}.${issue ? ` ${issue}` : ""}`,

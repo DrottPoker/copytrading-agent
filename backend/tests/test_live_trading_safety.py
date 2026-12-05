@@ -22,6 +22,7 @@ from app.services.live_order_submission import (
     ensure_live_entry_intent_is_fresh,
     validate_live_entry_risk_guardrails,
 )
+from app.services.live_performance_service import live_daily_loss_pause
 from app.services.live_trading_errors import LiveOrderSubmitError, LiveTradingServiceError
 from app.services.live_trading_service import validate_live_account_can_start
 from app.services.trading_core import TradeIntent
@@ -202,6 +203,12 @@ def loss_guard_settings() -> Settings:
 
 
 class CommitSession:
+    def __init__(self) -> None:
+        self.added: list[Any] = []
+
+    def add(self, value: Any) -> None:
+        self.added.append(value)
+
     async def commit(self) -> None:
         return None
 
@@ -211,14 +218,8 @@ class CommitSession:
     ("loss_state", "rule", "message", "observed", "limit"),
     [
         (
-            AccountLossState(Decimal("0.12"), Decimal("0.12"), Decimal("0.12")),
-            "max_daily_loss",
-            "rolling 24 hour loss",
-            "0.12",
-            "0.10",
-        ),
-        (
-            AccountLossState(Decimal("0.05"), Decimal("0.21"), Decimal("0.21")),
+            # A latching limit decides before the 24 hour pause.
+            AccountLossState(Decimal("0.12"), Decimal("0.21"), Decimal("0.21")),
             "max_weekly_loss",
             "rolling 7 day loss",
             "0.21",
@@ -262,6 +263,51 @@ async def test_account_loss_guards_trip_the_account(
     assert tripped["rule"] == rule
     assert tripped["observed"] == observed
     assert tripped["limit"] == limit
+
+
+@pytest.mark.asyncio
+async def test_the_rolling_24_hour_loss_pauses_entries_without_tripping_the_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loss_states = [
+        AccountLossState(Decimal("0.12"), Decimal("0.12"), Decimal("0.12")),
+        AccountLossState(Decimal("0.11"), Decimal("0.12"), Decimal("0.12")),
+        AccountLossState(Decimal("0.09"), Decimal("0.12"), Decimal("0.12")),
+    ]
+
+    async def next_loss_state(*_args: object, **_kwargs: object) -> AccountLossState:
+        return loss_states.pop(0)
+
+    async def fail_trip(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("The rolling 24 hour loss must not make the account exit-only.")
+
+    patch_live(monkeypatch, "live_account_loss_state", next_loss_state)
+    patch_live(monkeypatch, "trip_live_account_risk", fail_trip)
+    session = CommitSession()
+    account = guarded_account()
+
+    for _ in range(2):
+        with pytest.raises(LiveOrderSubmitError, match="rolling 24 hour loss"):
+            await validate_live_entry_risk_guardrails(
+                session,  # type: ignore[arg-type]
+                account=account,
+                settings=loss_guard_settings(),
+            )
+
+    assert account.status == "enabled"
+    assert live_daily_loss_pause(account) is not None
+    # The pause is recorded when it begins, not at every rejected entry.
+    assert [type(row).__name__ for row in session.added] == ["RiskEvent", "AuditLog"]
+
+    # The loss is back inside the limit: the entry passes and the pause is over.
+    await validate_live_entry_risk_guardrails(
+        session,  # type: ignore[arg-type]
+        account=account,
+        settings=loss_guard_settings(),
+    )
+
+    assert live_daily_loss_pause(account) is None
+    assert session.added[-1].action == "live_account.entries_resumed"
 
 
 @pytest.mark.asyncio
