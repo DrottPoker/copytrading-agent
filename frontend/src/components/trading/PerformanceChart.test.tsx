@@ -105,6 +105,39 @@ describe("PerformanceChart", () => {
     expect(screen.getByText("−$10.00")).toBeInTheDocument();
   });
 
+  it("shows a policy marker while the pointer is near its line, without moving the chart", () => {
+    const equity = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
+    render(
+      <PerformanceChart
+        closedPnl={null}
+        equity={equity}
+        markers={[{ id: "a1b2", label: "Copy policy a1b2, engine 2026-12-03", timestamp: Date.parse("2026-01-01T00:08:00Z") }]}
+        trades={[]}
+      />,
+    );
+    const chart = screen.getByRole("img", { name: /Chart of 5 equity samples/ });
+    const width = Number(chart.getAttribute("viewBox")?.split(" ")[2]);
+    chart.getBoundingClientRect = () => ({ left: 0, width }) as DOMRect;
+
+    let positionsWithPolicy = 0;
+    for (let x = 0; x <= width; x += 1) {
+      fireEvent.pointerMove(chart, { clientX: x });
+      const policy = screen.queryByText(/Copy policy a1b2, engine 2026-12-03, from /);
+      if (policy) {
+        positionsWithPolicy += 1;
+        // The policy stands in the floating box, never in the header above the chart.
+        expect(policy.closest("[aria-hidden]")).not.toBeNull();
+      }
+    }
+
+    // The line is one pixel wide; the pointer may be 12 pixels to either side of it.
+    expect(positionsWithPolicy).toBeGreaterThanOrEqual(24);
+    expect(positionsWithPolicy).toBeLessThanOrEqual(26);
+
+    fireEvent.pointerLeave(chart);
+    expect(screen.queryByText(/Copy policy a1b2, engine 2026-12-03, from /)).toBeNull();
+  });
+
   it("leaves the split out where the closed trade level is not known", () => {
     const equity = buildEquitySeries(paperPerformance(), { at: "2026-01-01T00:20:00Z", equityUsd: 1040 });
     const trades = closes([["2026-01-01T00:12:00Z", 15]]);

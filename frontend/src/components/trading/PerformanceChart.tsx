@@ -70,7 +70,8 @@ export function PerformanceChart({
   const [timeRange, setTimeRange] = useState<TimeRange>("all");
   const [tradeRange, setTradeRange] = useState<TradeRange>("all");
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [hovering, setHovering] = useState(false);
+  // Pointer position in chart units; null while the keyboard inspects the chart.
+  const [pointerX, setPointerX] = useState<number | null>(null);
   const [containerRef, width] = useElementWidth();
   const chartId = useId().replaceAll(":", "");
   const resolvedMode: ChartMode = hasEquity
@@ -262,9 +263,13 @@ export function PerformanceChart({
   const activeValue = values[resolved];
   const activeX = xFor(resolved);
   const previousTime = resolved > 0 ? samples[resolved - 1].timestamp : firstTime - 1;
-  const activeMarker = visibleMarkers.findLast(
-    (marker) => marker.timestamp > previousTime && marker.timestamp <= activeSample.timestamp,
-  );
+  // A marker is a thin line between two samples, so the pointer only has to be near it.
+  const activeMarker =
+    pointerX !== null
+      ? nearestMarker(visibleMarkers, xForTime, pointerX)
+      : visibleMarkers.findLast(
+          (marker) => marker.timestamp > previousTime && marker.timestamp <= activeSample.timestamp,
+        );
   const lineBased = resolvedMode !== "trade";
   const activeStroke = !lineBased ? "var(--fg-3)" : activeValue < 0 ? "var(--negative)" : "var(--positive)";
   const barWidth = Math.max(2, Math.min(12, (plotWidth / samples.length) * 0.6));
@@ -315,12 +320,12 @@ export function PerformanceChart({
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = ((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * width;
     setActiveIndex(nearestIndex(samples.length, xFor, x));
-    setHovering(true);
+    setPointerX(x);
   };
 
   const handlePointerLeave = () => {
     setActiveIndex(null);
-    setHovering(false);
+    setPointerX(null);
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
@@ -328,6 +333,7 @@ export function PerformanceChart({
       return;
     }
     event.preventDefault();
+    setPointerX(null);
     const step = event.key === "ArrowRight" ? 1 : -1;
     setActiveIndex((current) => Math.max(0, Math.min(samples.length - 1, (current ?? samples.length - 1) + step)));
   };
@@ -348,9 +354,10 @@ export function PerformanceChart({
           >
             {formatSignedUsd(activeValue)}
           </p>
+          {/* Under the pointer the policy shows in the box at the chart: here it wraps and moves the chart. */}
           <p className="text-xs text-fg-3">
             {activeSample.label}, {activeSample.detail}
-            {activeMarker ? `; ${activeMarker.label} from here` : ""}
+            {activeMarker && pointerX === null ? `; ${activeMarker.label} from here` : ""}
           </p>
           {activeSample.closed !== null && openUsd !== null ? (
             <p className="text-xs text-fg-3">
@@ -480,10 +487,20 @@ export function PerformanceChart({
           )}
           {visibleMarkers.map((marker) => {
             const x = xForTime(marker.timestamp);
+            const active = marker === activeMarker;
             return (
               <g key={`${marker.id}-${marker.timestamp}`}>
                 <title>{`${marker.label}, ${formatDateTime(marker.timestamp)}`}</title>
-                <line stroke="var(--info)" strokeDasharray="3 3" strokeOpacity="0.8" x1={x} x2={x} y1={PADDING.top} y2={plotBottom} />
+                <line
+                  stroke="var(--info)"
+                  strokeDasharray={active ? undefined : "3 3"}
+                  strokeOpacity={active ? 1 : 0.8}
+                  strokeWidth={active ? 2 : 1}
+                  x1={x}
+                  x2={x}
+                  y1={PADDING.top}
+                  y2={plotBottom}
+                />
                 <path d={`M${x - 4} ${PADDING.top} L${x + 4} ${PADDING.top} L${x} ${PADDING.top + 6} Z`} fill="var(--info)" />
               </g>
             );
@@ -492,10 +509,10 @@ export function PerformanceChart({
           <circle cx={activeX} cy={yFor(activeValue)} fill="var(--surface)" r="3.5" stroke={activeStroke} strokeWidth="2" />
         </svg>
         {/* New samples clear the inspected point, so the box waits for the next pointer move. */}
-        {hovering && activeIndex !== null ? (
+        {pointerX !== null && activeIndex !== null ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-2 z-10 w-max max-w-64 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs shadow-md"
+            className="pointer-events-none absolute top-2 z-10 w-max max-w-72 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs shadow-md"
             style={{
               left: `${(activeX / width) * 100}%`,
               transform: activeX > width / 2 ? "translateX(calc(-100% - 12px))" : "translateX(12px)",
@@ -510,7 +527,11 @@ export function PerformanceChart({
                 </div>
               ))}
             </dl>
-            {activeMarker ? <p className="mt-1 text-info">{activeMarker.label} from here</p> : null}
+            {activeMarker ? (
+              <p className="mt-1 text-info">
+                {activeMarker.label}, from {formatDateTime(activeMarker.timestamp)}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -525,6 +546,27 @@ export function PerformanceChart({
       ) : null}
     </div>
   );
+}
+
+// How close the pointer must be to a marker line, in chart units, which are CSS pixels.
+const MARKER_HOVER_RADIUS = 12;
+
+function nearestMarker(
+  markers: ChartMarker[],
+  xForTime: (timestamp: number) => number,
+  x: number,
+): ChartMarker | undefined {
+  let nearest: ChartMarker | undefined;
+  let nearestDistance = MARKER_HOVER_RADIUS;
+  for (const marker of markers) {
+    const distance = Math.abs(xForTime(marker.timestamp) - x);
+    // Markers are in time order, so the later of two equally near ones wins.
+    if (distance <= nearestDistance) {
+      nearest = marker;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
 }
 
 function LegendItem({ dash, label, stroke }: { dash?: string; label: string; stroke: string }) {
