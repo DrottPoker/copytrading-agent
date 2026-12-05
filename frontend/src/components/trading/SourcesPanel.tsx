@@ -34,6 +34,7 @@ const MONITOR_TONES: Record<SourceMonitorStatus, Tone> = {
 
 const STATE_TONES: Record<SourceState, Tone> = {
   entries_paused: "warning",
+  not_copied: "neutral",
   retained: "warning",
   trading: "positive",
   waiting_for_slot: "neutral",

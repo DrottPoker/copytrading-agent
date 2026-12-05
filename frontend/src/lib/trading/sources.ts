@@ -145,20 +145,26 @@ export function resolveCurrentMonitorStatus({
   return "offline";
 }
 
+/**
+ * A source without a slot waits for one only while it is a copy candidate. Any other source
+ * without a slot is followed for another account's positions and is not copied on this one.
+ */
 export function resolveCurrentSourceStatus({
   canOpenNewPositions,
   hasRealtimeSlot,
   openPositionCount,
+  reason,
 }: {
   canOpenNewPositions: boolean;
   hasRealtimeSlot: boolean;
   openPositionCount: number;
+  reason: string | null;
 }): SourceState {
   if (openPositionCount > 0) {
     return canOpenNewPositions && hasRealtimeSlot ? "trading" : "retained";
   }
   if (!hasRealtimeSlot) {
-    return "waiting_for_slot";
+    return reason === WAITING_FOR_SLOT_REASON ? "waiting_for_slot" : "not_copied";
   }
   return canOpenNewPositions ? "waiting_for_trades" : "entries_paused";
 }
@@ -176,8 +182,11 @@ export function summarizeCopySourceStatuses(
   };
 }
 
+const WAITING_FOR_SLOT_REASON = "waiting_for_realtime_slot";
+
 export const SOURCE_STATE_LABELS: Record<SourceState, string> = {
   entries_paused: "Entries paused",
+  not_copied: "Not copied",
   retained: "Reduce only",
   trading: "Trading",
   waiting_for_slot: "Waiting for slot",
@@ -226,10 +235,12 @@ export function buildPaperSourceRows(summary: PaperTradingSummaryResponse, accou
         realtimeMonitoring: summary.realtimeMonitoring,
         sourceWallet: source,
       });
+      const reason = resolveSourceStatusReason(allocations);
       const sourceState = resolveCurrentSourceStatus({
         canOpenNewPositions,
         hasRealtimeSlot: hasRealtimeSlot || monitorStatus === "monitored",
         openPositionCount: positions.length,
+        reason,
       });
       const allocationUsd = sumNumbers(allocations.map((allocation) => allocation.allocationUsd));
       const openMarginUsd = sumNumbers(allocations.map((allocation) => allocation.openMarginUsd));
@@ -272,7 +283,7 @@ export function buildPaperSourceRows(summary: PaperTradingSummaryResponse, accou
           mode: "paper",
           openLivePositionCount: 0,
           openPaperPositionCount: positions.length,
-          reason: resolveSourceStatusReason(allocations),
+          reason,
           sourceState,
         }),
         sourceWallet: source,
@@ -401,10 +412,20 @@ export function buildLiveSourceRows({
         realtimeMonitoring: summary.realtimeMonitoring,
         sourceWallet: source,
       });
+      const reason = canOpenNewPositions
+        ? "live_copy_ready"
+        : !liveTradingEnabled
+          ? "live_trading_disabled"
+          : openPositions.length > 0
+            ? "live_existing_exposure_only"
+            : account.status !== "enabled"
+              ? "live_no_enabled_accounts"
+              : resolveSourceStatusReason(allocations);
       const sourceState = resolveCurrentSourceStatus({
         canOpenNewPositions,
         hasRealtimeSlot: hasRealtimeSlot || monitorStatus === "monitored",
         openPositionCount: openPositions.length,
+        reason,
       });
       const realizedPnlUsd =
         metadata?.liveRealizedPnlUsd !== null && metadata?.liveRealizedPnlUsd !== undefined
@@ -416,15 +437,6 @@ export function buildLiveSourceRows({
         metadata?.allocationPct ?? firstNumber(allocations.map((allocation) => allocation.allocationPct)) ?? 0;
       const allocationUsd = allocationCapital > 0 && allocationPct > 0 ? allocationCapital * allocationPct : 0;
       const openMarginUsd = sumNumbers(openPositions.map((position) => position.marginUsd));
-      const reason = canOpenNewPositions
-        ? "live_copy_ready"
-        : !liveTradingEnabled
-          ? "live_trading_disabled"
-          : openPositions.length > 0
-            ? "live_existing_exposure_only"
-            : account.status !== "enabled"
-              ? "live_no_enabled_accounts"
-              : resolveSourceStatusReason(allocations);
       return {
         allocationPct: allocationPct > 0 ? allocationPct : null,
         allocationUsd,
@@ -525,11 +537,16 @@ function sourceStateDetail({
       return `New entries paused: ${reasonText}.`;
     case "waiting_for_slot":
       return "Waiting for a realtime slot to free up before copying starts.";
+    case "not_copied":
+      return mode === "paper"
+        ? `Not copied on this account: ${reasonText}. Followed only for positions on other accounts.`
+        : `Not copied on this account: ${reasonText}.`;
   }
 }
 
 const SOURCE_STATE_ORDER: Record<SourceState, number> = {
   entries_paused: 3,
+  not_copied: 5,
   retained: 1,
   trading: 0,
   waiting_for_slot: 4,
