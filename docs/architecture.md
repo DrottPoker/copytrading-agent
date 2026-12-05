@@ -1430,6 +1430,11 @@ wallet. That serializes realtime fill processing, recovery reconciliation, and
 manual closes for the same source exposure.
 Paper account rows are locked before copied fills are written, so different
 source wallets cannot concurrently update the same paper account balance.
+The lock order is the source lock, then account rows, then position rows, and
+every step that takes the source lock ends its transaction before it returns,
+also when it changed nothing. A recovery pass handles source after source on
+one session, so a lock carried into the next source would be taken after the
+account rows and deadlock with the copy of that source's fills.
 Paper copy lets source wallets share an account and coin only when the
 positions could net into one Hyperliquid position without conflict: all on the
 same side and all in cross margin. Each source keeps its own `paper_positions`
