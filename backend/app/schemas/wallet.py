@@ -18,6 +18,14 @@ def normalize_wallet_address(address: str) -> str:
     return normalized
 
 
+def normalize_wallet_label(label: str | None) -> str | None:
+    """Trim a label and treat a blank one as no label."""
+
+    if label is None:
+        return None
+    return label.strip() or None
+
+
 class WalletCreate(CamelModel):
     address: str = Field(min_length=42, max_length=42)
     label: str | None = Field(default=None, max_length=120)
@@ -29,6 +37,11 @@ class WalletCreate(CamelModel):
     def validate_address(cls, value: str) -> str:
         return normalize_wallet_address(value)
 
+    @field_validator("label")
+    @classmethod
+    def normalize_label(cls, value: str | None) -> str | None:
+        return normalize_wallet_label(value)
+
 
 class WalletUpdate(CamelModel):
     label: str | None = Field(default=None, max_length=120)
@@ -38,6 +51,11 @@ class WalletUpdate(CamelModel):
     polling_tier: str | None = None
     cooldown_until: datetime | None = None
     notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("label")
+    @classmethod
+    def normalize_label(cls, value: str | None) -> str | None:
+        return normalize_wallet_label(value)
 
     @field_validator("polling_tier")
     @classmethod

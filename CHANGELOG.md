@@ -6,6 +6,17 @@ used to live in the README.
 
 ## 2026-12-05
 
+### Unique wallet names
+
+Discovery names a wallet after its rank in the source at that moment, such as
+`Hyperdash profitable #51`, and ranks repeat between runs: 227 of the 811
+wallets shared a name with another wallet. A promoted wallet whose name is
+taken now gets the tail of its address appended, `Hyperdash profitable #51
+(12f2)`, with a longer tail if that is taken too. Adding or renaming a wallet
+by hand to a name another wallet has answers 409. A migration renames the
+existing duplicates, where the oldest wallet of each name keeps it, and adds
+the unique index `ux_watched_wallets_label`.
+
 ### At most 10 database backups
 
 `BACKUP_MAX_FILES` in `backend/config/backup.env` caps how many dumps

@@ -34,7 +34,7 @@ from app.schemas.discovery import (
     DiscoverySourceRead,
 )
 from app.schemas.fill import WalletFillImportRequest
-from app.schemas.wallet import normalize_wallet_address
+from app.schemas.wallet import normalize_wallet_address, normalize_wallet_label
 from app.services.fill_import_service import (
     FillImportStorageLimitError,
     import_address_fills,
@@ -75,6 +75,7 @@ from app.services.wallet_equity_service import (
     store_wallet_equity_metrics,
 )
 from app.services.wallet_ignore_service import load_ignored_wallet_addresses
+from app.services.wallet_labels import MAX_WALLET_LABEL_LENGTH, unique_wallet_labels
 
 HYPERLIQUID_LEADERBOARD_SOURCES = {
     "hyperliquid_leaderboard_day": "day",
@@ -2734,10 +2735,21 @@ async def promote_backfilled_candidate_to_pool(
     *,
     settings: Settings,
 ) -> str:
+    labels = await unique_wallet_labels(
+        session, {candidate.wallet_address: wallet_label_from_candidate(candidate)}
+    )
+    # No conflict target: a label taken by a concurrent insert skips the row as
+    # well, and the candidate stays accepted for the next run.
     stmt = (
         insert(WatchedWallet)
-        .values([watched_wallet_record_from_candidate(candidate)])
-        .on_conflict_do_nothing(index_elements=["address"])
+        .values(
+            [
+                watched_wallet_record_from_candidate(
+                    candidate, label=labels[candidate.wallet_address]
+                )
+            ]
+        )
+        .on_conflict_do_nothing()
         .returning(WatchedWallet.address)
     )
     result = await session.execute(stmt)
@@ -2857,17 +2869,31 @@ async def promote_discovery_candidates(
     )
     existing_addresses = set(existing_result.scalars().all()) - readmitted_addresses
 
-    records = [
-        watched_wallet_record_from_candidate(candidate)
+    new_candidates = {
+        candidate.wallet_address: candidate
         for candidate in candidates
         if candidate.wallet_address not in existing_addresses
+        and candidate.wallet_address not in readmitted_addresses
+    }
+    labels = await unique_wallet_labels(
+        session,
+        {
+            address: wallet_label_from_candidate(candidate)
+            for address, candidate in new_candidates.items()
+        },
+    )
+    records = [
+        watched_wallet_record_from_candidate(candidate, label=labels[address])
+        for address, candidate in new_candidates.items()
     ]
     inserted_addresses: set[str] = set()
     if records:
+        # No conflict target: a label taken by a concurrent insert skips the
+        # row as well, and the candidate stays accepted for the next run.
         stmt = (
             insert(WatchedWallet)
             .values(records)
-            .on_conflict_do_nothing(index_elements=["address"])
+            .on_conflict_do_nothing()
             .returning(WatchedWallet.address)
         )
         insert_result = await session.execute(stmt)
@@ -2896,7 +2922,9 @@ async def promote_discovery_candidates(
                     wallet_address=candidate.wallet_address,
                     source=candidate.source,
                     action="existing_pool_wallet" if already_in_pool else "inserted",
-                    label=wallet_label_from_candidate(candidate),
+                    label=labels.get(
+                        candidate.wallet_address, wallet_label_from_candidate(candidate)
+                    ),
                     already_in_pool=already_in_pool,
                 )
             )
@@ -2991,10 +3019,14 @@ async def readmit_archived_wallets(session: AsyncSession, *, addresses: list[str
     return {str(address) for address in result.scalars().all()}
 
 
-def watched_wallet_record_from_candidate(candidate: DiscoveryWalletCandidate) -> dict[str, Any]:
+def watched_wallet_record_from_candidate(
+    candidate: DiscoveryWalletCandidate,
+    *,
+    label: str,
+) -> dict[str, Any]:
     return {
         "address": candidate.wallet_address,
-        "label": wallet_label_from_candidate(candidate),
+        "label": label,
         "enabled": True,
         "eligible": False,
         "copy_enabled": False,
@@ -3004,11 +3036,14 @@ def watched_wallet_record_from_candidate(candidate: DiscoveryWalletCandidate) ->
 
 
 def wallet_label_from_candidate(candidate: DiscoveryWalletCandidate) -> str:
-    if candidate.source_label:
-        return candidate.source_label[:120]
+    """The name the source gives the wallet, before it is made unique in the pool."""
+
+    source_label = normalize_wallet_label(candidate.source_label)
+    if source_label:
+        return source_label[:MAX_WALLET_LABEL_LENGTH]
     if candidate.source_rank is not None:
-        return f"{candidate.source} #{candidate.source_rank}"[:120]
-    return candidate.source[:120]
+        return f"{candidate.source} #{candidate.source_rank}"[:MAX_WALLET_LABEL_LENGTH]
+    return candidate.source[:MAX_WALLET_LABEL_LENGTH]
 
 
 def wallet_notes_from_candidate(candidate: DiscoveryWalletCandidate) -> str:
