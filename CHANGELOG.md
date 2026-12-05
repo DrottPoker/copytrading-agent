@@ -6,6 +6,15 @@ used to live in the README.
 
 ## 2026-12-05
 
+### At most 10 database backups
+
+`BACKUP_MAX_FILES` in `backend/config/backup.env` caps how many dumps
+`backups/postgres` holds, 10 by default. The daily backup and the backup
+before each deployment both count, and both delete the oldest dumps past the
+cap. The 7 day limit stays, but a week with many deployments left 25 dumps and
+7.5 GB on the VPS. This changes a configuration template, so the automatic
+deployment holds the commit: run `bash infra/deploy-vps.sh` on the VPS.
+
 ### Operations: logs that survive a deployment, less disk, query statistics
 
 - **Logs.** The VPS services log to the systemd journal instead of Docker's

@@ -432,8 +432,9 @@ before the install command to change that. Each run:
 
 A deployment restarts the trading worker, so copying pauses for a minute or
 two on every push to `main`. Copy recovery catches up afterwards. Every
-deployment also writes a database backup, and backups older than
-`BACKUP_RETENTION_DAYS` are deleted, so many pushes in a week use more disk.
+deployment also writes a database backup. Only the newest
+`BACKUP_MAX_FILES` backups are kept, so many pushes in a week do not use more
+disk, but they do shorten how far back the backups reach.
 
 Follow and inspect it:
 
@@ -935,8 +936,8 @@ Relevant settings:
 
 - `backend/config/app.json`: `backup_status_enabled`,
   `backup_status_directory`, and `backup_status_stale_seconds`
-- `backend/config/backup.env`: `BACKUP_INTERVAL_SECONDS` and
-  `BACKUP_RETENTION_DAYS`
+- `backend/config/backup.env`: `BACKUP_INTERVAL_SECONDS`,
+  `BACKUP_RETENTION_DAYS`, and `BACKUP_MAX_FILES`
 
 Show backup logs:
 
@@ -951,11 +952,14 @@ at startup and then continues on the 24 hour interval:
 docker compose -f docker-compose.vps.yml restart postgres-backup
 ```
 
-By default, backups are written to `backups/postgres` and backup files older
-than 7 days are deleted. Change retention in `backend/config/backup.env`:
+By default, backups are written to `backups/postgres`. After every backup,
+files older than 7 days are deleted, and then all but the 10 newest. The count
+includes the dump each deployment writes, so ten deployments in a day leave
+only that day's backups. Change both limits in `backend/config/backup.env`:
 
 ```env
 BACKUP_RETENTION_DAYS=30
+BACKUP_MAX_FILES=40
 ```
 
 The dumps stay on the VPS, so losing the server loses them too. Copy a recent

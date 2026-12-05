@@ -17,6 +17,7 @@ fi
 # shellcheck disable=SC1090
 . "$BACKUP_CONFIG_FILE"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:?BACKUP_RETENTION_DAYS must be configured}"
+MAX_FILES="${BACKUP_MAX_FILES:-10}"
 
 mkdir -p "$BACKUP_DIR"
 
@@ -34,5 +35,10 @@ if [ ! -s "$target" ]; then
 fi
 
 find "$BACKUP_DIR" -type f -name 'copyagent-postgres-*.dump' -mtime +"$RETENTION_DAYS" -delete
+# Keep the newest dumps only. The timestamp in the name sorts by time.
+ls -1 "$BACKUP_DIR"/copyagent-postgres-*.dump 2>/dev/null |
+  sort -r |
+  tail -n +"$((MAX_FILES + 1))" |
+  while IFS= read -r old; do rm -f -- "$old"; done
 
 echo "$target"
