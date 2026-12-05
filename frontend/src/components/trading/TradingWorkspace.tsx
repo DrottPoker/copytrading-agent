@@ -274,7 +274,13 @@ export function TradingWorkspace({
           tone: "danger",
         },
         start: isPaper
-          ? undefined
+          ? option.paper.exitOnlyAt
+            ? {
+                body: "New entries are copied again and the loss limits measure from now. Trades the sources opened while the account was exit only are not entered.",
+                confirmLabel: "Resume trading",
+                title: `Resume trading in ${option.label}?`,
+              }
+            : undefined
           : {
               body: <LiveStartConfirmation parity={parity} />,
               confirmLabel: parity.inSync ? "Start live trading" : "Accept differences and start",
@@ -803,6 +809,8 @@ function AccountHeader({
   const isPaper = option.accountType === "paper";
   const running = accountRunning(option);
   const exitOnlyLive = !isPaper && option.live.status === "exit_only";
+  // A loss limit stopped entries while the account is still switched on.
+  const exitOnlyPaper = isPaper && running && Boolean(option.paper.exitOnlyAt);
   const liveArchivable = isPaper || option.live.status === "disabled";
   const busy = action !== null;
   const spinner = (kind: AccountAction) => (action === kind ? <Spinner /> : null);
@@ -860,6 +868,18 @@ function AccountHeader({
           </>
         ) : running ? (
           <>
+            {exitOnlyPaper ? (
+              <button
+                type="button"
+                className={buttonClass({ size: "sm", variant: "primary" })}
+                disabled={busy}
+                onClick={() => onAction("start")}
+                title="Take new entries again and measure the loss limits from now"
+              >
+                {spinner("start") ?? <Play className="h-3 w-3" aria-hidden="true" />}
+                Resume trading
+              </button>
+            ) : null}
             <button
               type="button"
               className={buttonClass({ size: "sm" })}

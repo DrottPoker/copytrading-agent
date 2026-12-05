@@ -113,7 +113,7 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
     returnPct: toNumber(account.totalPnlPct) ?? (startingBalance > 0 ? totalPnl / startingBalance : null),
     state,
     stateDetail: account.exitOnlyAt
-      ? `Loss limit reached${account.exitOnlyReason ? `: ${account.exitOnlyReason}` : ""}. Positions can close, no new entries.`
+      ? `Loss limit reached${account.exitOnlyReason ? `: ${exitOnlyReasonLabel(account.exitOnlyReason)}` : ""}. Positions can close, no new entries.`
       : account.enabled
         ? "Copying new trades from the active sources."
         : "Stopped. No trades are copied until the account is started.",
@@ -212,6 +212,18 @@ export function buildAccountView(
     : buildLiveAccountView(summary, tradingAccounts, option.live);
 }
 
+const EXIT_ONLY_REASON_LABELS: Record<string, string> = {
+  hard_stop_drawdown: "hard stop drawdown from the peak",
+  max_daily_loss: "loss limit over a rolling 24 hours",
+  max_drawdown: "drawdown limit from the peak",
+  max_weekly_loss: "loss limit over a rolling 7 days",
+};
+
+/** Readable name of the rule that made a paper account exit-only. */
+export function exitOnlyReasonLabel(reason: string): string {
+  return EXIT_ONLY_REASON_LABELS[reason] ?? reason;
+}
+
 function buildPaperAccountView(
   summary: PaperTradingSummaryResponse,
   account: PaperTradingAccount,
@@ -226,7 +238,7 @@ function buildPaperAccountView(
   }
   if (account.exitOnlyAt) {
     notices.push({
-      detail: `${account.exitOnlyReason ? `Reason: ${account.exitOnlyReason}. ` : ""}Open positions still follow their sources out. Reset or restart the account to resume entries.`,
+      detail: `${account.exitOnlyReason ? `Reason: ${exitOnlyReasonLabel(account.exitOnlyReason)}. ` : ""}Open positions still follow their sources out. Resume trading takes new entries again and measures the loss limits from that moment.`,
       title: "Exit only: a loss limit stopped new entries",
       tone: "warning",
     });

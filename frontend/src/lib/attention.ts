@@ -4,6 +4,7 @@ import type { PaperTradingSummaryResponse } from "@/types/paper";
 import type { TradingAccountsResponse } from "@/types/trading";
 
 import { formatBytes, formatPercent, formatSeconds } from "./format";
+import { exitOnlyReasonLabel } from "./trading/accounts";
 import { buildLiveAccountNotice } from "./trading/live";
 
 export type AttentionItem = {
@@ -144,7 +145,9 @@ export function buildAttentionItems({
   for (const account of summary.accounts) {
     if (account.exitOnlyAt) {
       items.push({
-        detail: account.exitOnlyReason ?? "A loss limit was reached. Existing positions can still close.",
+        detail: account.exitOnlyReason
+          ? `Stopped by: ${exitOnlyReasonLabel(account.exitOnlyReason)}. Existing positions can still close.`
+          : "A loss limit was reached. Existing positions can still close.",
         href: `/trading?account=${encodeURIComponent(account.key)}`,
         title: `${account.label} is exit only`,
         tone: "warning",
