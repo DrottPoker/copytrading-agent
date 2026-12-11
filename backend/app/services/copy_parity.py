@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-11.3"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-11.4"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -36,6 +36,26 @@ class ParityGap:
 
 
 PARITY_GAPS: tuple[ParityGap, ...] = (
+    ParityGap(
+        key="paper_snapshot_liquidity",
+        title="Paper uses observed order book depth",
+        detail=(
+            "Paper consumes one simulated book per account and exchange timestamp. "
+            "Live fills and cancellations are confirmed by the exchange. "
+            "Turning book fills off explicitly selects the paper slippage model."
+        ),
+        since_engine_version="2026-12-11.4",
+    ),
+    ParityGap(
+        key="paper_residual_exits",
+        title="Paper retries confirmed residuals by position",
+        detail=(
+            "Paper reserves unfilled reductions, retries dashboard closes and blocks a "
+            "hard-stop restart until flat. Live must reconcile submitted orders by client ID "
+            "before any new submission."
+        ),
+        since_engine_version="2026-12-11.4",
+    ),
     ParityGap(
         key="paper_replay_entry_age",
         title="Paper replay rechecks entry age",

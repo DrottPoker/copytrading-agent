@@ -1189,15 +1189,22 @@ What it does:
   is 2 seconds.
 - Falls back to HTTP `allMids`, then dex-specific `allMids`, then Hyperliquid
   `metaAndAssetCtxs`, for missing or stale cache prices.
-- Fills paper orders against the Hyperliquid order book (`l2Book`) like a live
-  IOC order when `paper_copy_order_book_fills` is enabled. The limit price is
-  the execution mid plus or minus `live_trading_limit_slippage_bps`, and the
-  fill price is the volume-weighted average of the book levels inside that
-  limit. A partial fill keeps the filled part. An order with nothing inside
-  the limit is skipped as `paper_ioc_unfilled`; an exit skipped this way is
-  retried by paper recovery, like a live IOC exit. Without a book, paper
-  applies adverse slippage from `paper_copy_slippage_bps` to the observed
-  price.
+- Paper uses the same IOC model for copied orders, manual exits, risk stops
+  and recovery. Each simulation account spends displayed volume only once
+  per side, market and exchange timestamp. Execution uses the average price
+  weighted by filled size within `live_trading_limit_slippage_bps`.
+  Unavailable or stale books cause `paper_book_unavailable`. No match inside
+  the limit causes `paper_ioc_unfilled`. Only explicitly disabling
+  `paper_copy_order_book_fills` selects fixed adverse slippage.
+- A partial exit leaves inventory open. Recovery retries only the outstanding
+  reduction. The opposite side of a flip stays blocked until flat. A dashboard
+  close can return HTTP 409 after committing partial fills. Pending manual
+  closes continue automatically and block adds. A hard stop continues through
+  an equity rebound and prevents restarting the account before it is flat.
+- The paper summary reports pending exits, oldest request, orders affected by
+  depleted depth and cumulative milliseconds without usable books across
+  account markets. Each gap runs from a failed book check until the next
+  successful check. An idle market may therefore retain a warning.
 - Skips paper and live entries when adverse observed price movement is more
   than `trading_copy_max_price_drift_bps` from the source fill price. The
   default limit is 30 bps. Favorable drift in the execution direction is

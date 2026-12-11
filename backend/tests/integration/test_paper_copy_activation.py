@@ -257,6 +257,21 @@ async def test_a_copy_opened_after_the_fill_does_not_claim_it(
     assert [scope.admits(part) for part in parts(add)] == [False]
 
 
+def deep_books(*, sell: bool = False) -> dict[str, object]:
+    return {
+        coin: paper_trading_service.parse_order_book(
+            {
+                "time": int(datetime.now(UTC).timestamp() * 1000),
+                "levels": [
+                    [{"px": "100" if sell else "99.99", "sz": "1000"}],
+                    [{"px": "100.01" if sell else "100", "sz": "1000"}],
+                ],
+            }
+        )
+        for coin in ("BTC", "ETH")
+    }
+
+
 @pytest.fixture
 def copy_market(monkeypatch: pytest.MonkeyPatch) -> None:
     allocation = CopySourceAllocation(
@@ -294,7 +309,7 @@ def copy_market(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     async def order_books(*_: object, **__: object) -> dict[str, object]:
-        return {}
+        return deep_books()
 
     monkeypatch.setattr(paper_trading_service, "copy_allocations", allocations)
     monkeypatch.setattr(paper_trading_service, "load_source_account_states", source_states)
@@ -410,7 +425,7 @@ async def test_batch_checks_committed_changes_after_pricing(
                 in_transaction.append(first.in_transaction())
                 pricing.set()
                 await resume.wait()
-            return {}
+            return deep_books(sell=change in {"exit", "drift_exit"})
 
         monkeypatch.setattr(paper_trading_service, "load_paper_order_books", wait_for_writer)
         async with asyncio.timeout(10), asyncio.TaskGroup() as group:

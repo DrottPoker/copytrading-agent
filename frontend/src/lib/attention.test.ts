@@ -78,6 +78,20 @@ describe("buildAttentionItems", () => {
     expect(items[0].detail).toContain("Positions can still close");
   });
 
+  it("shows measured paper liquidity gaps", () => {
+    const items = buildAttentionItems({
+      ops: ops(),
+      summary: paperSummary({
+        recovery: { pendingExits: 0, oldestExitAt: null, oldestPendingAt: null,
+          duplicateRate: "0", replayAgeSeconds: null, stalledPasses: 0,
+          unpricedBooks: 2, unpricedMs: 12500, depletedOrders: 7 },
+      }),
+      tradingAccounts: tradingAccounts(),
+    });
+    expect(items[0].detail).toContain("12 cumulative seconds");
+    expect(items[0].detail).toContain("7 orders");
+  });
+
   it("reports stalled recovery and pending exits", () => {
     const items = buildAttentionItems({
       ops: ops(),

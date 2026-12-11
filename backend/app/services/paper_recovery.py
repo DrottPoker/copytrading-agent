@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    PaperBookDepth,
     PaperCopyAllocation,
     PaperCopyFill,
     PaperFillChange,
@@ -246,7 +247,10 @@ async def pending_exits(
     rows = await session.scalars(
         select(PaperCopyFill)
         .where(PaperCopyFill.source_wallet == source, PaperCopyFill.retry_position_id.is_not(None))
-        .order_by(PaperCopyFill.created_at, PaperCopyFill.id)
+        .order_by(
+            func.coalesce(PaperCopyFill.retry_attempted_at, PaperCopyFill.created_at),
+            PaperCopyFill.id,
+        )
         .limit(limit)
         .execution_options(populate_existing=True)
     )
@@ -293,6 +297,23 @@ async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
             )
         )
     ).one()
+    manual = PaperPosition.manual_close_requested_at
+    manual_count, manual_since = (
+        await session.execute(select(func.count(manual), func.min(manual)))
+    ).one()
+    depth = PaperBookDepth
+    running_ms = func.greatest(0, func.extract("epoch", func.now() - depth.unpriced_since) * 1000)
+    depleted, unpriced, duration = (
+        await session.execute(
+            select(
+                func.sum(depth.depleted_orders),
+                func.count(depth.unpriced_since),
+                func.sum(depth.unpriced_ms + running_ms),
+            )
+            .join(PaperTradingAccount, PaperTradingAccount.key == depth.account_key)
+            .where(PaperTradingAccount.archived_at.is_(None))
+        )
+    ).one()
     cursor = PaperRecoveryCursor
     summary = (
         await session.execute(
@@ -307,8 +328,11 @@ async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
     ).one()
     oldest_ms = summary[1]
     return PaperRecoveryHealth(
-        pending_exits=exits[0],
-        oldest_exit_at=exits[1],
+        depleted_orders=depleted or 0,
+        unpriced_books=unpriced,
+        unpriced_ms=int(duration or 0),
+        pending_exits=exits[0] + manual_count,
+        oldest_exit_at=min((ts for ts in (exits[1], manual_since) if ts), default=None),
         oldest_pending_at=summary[0],
         replay_age_seconds=(
             max(0, int(datetime.now(UTC).timestamp()) - int(oldest_ms) // 1000)

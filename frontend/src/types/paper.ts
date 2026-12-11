@@ -233,6 +233,9 @@ export type PaperClosedTrade = {
 
 export type PaperTradingSummaryResponse = {
   recovery?: {
+    depletedOrders?: number;
+    unpricedBooks?: number;
+    unpricedMs?: number;
     pendingExits: number;
     oldestExitAt: string | null;
     oldestPendingAt: string | null;

@@ -357,6 +357,7 @@ def decide_close(
     min_order_notional_usd: Decimal,
     slippage_bps: Decimal | None = None,
     latency_ms: int | None = None,
+    size_epsilon: Decimal = POSITION_EPSILON,
 ) -> CloseDecision:
     """Decide how much of the copied position a source close part closes.
 
@@ -368,7 +369,7 @@ def decide_close(
     coin = str(fill.get("coin") or "")
     if position is None or position.side != part.side:
         return CloseDecision(reason=MATCHING_POSITION_MISSING)
-    if available_size <= POSITION_EPSILON:
+    if available_size <= size_epsilon:
         return CloseDecision(reason=CLOSE_ALREADY_PENDING)
     execution_context = build_execution_context(
         fill=fill,
@@ -393,7 +394,7 @@ def decide_close(
     )
     if close_size is None:
         return CloseDecision(reason=CLOSE_RATIO_MISSING, execution_context=execution_context)
-    if close_size <= POSITION_EPSILON:
+    if close_size <= size_epsilon:
         return CloseDecision(reason=CLOSE_SIZE_ZERO, execution_context=execution_context)
     notional_usd = close_size * execution_context.execution_price
     return CloseDecision(
