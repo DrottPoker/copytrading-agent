@@ -4,6 +4,18 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-11
+
+### Paper accounts keep concurrent balance changes
+
+The paper engine reloads account and position values under lock before
+booking fills, funding and liquidations. A fee or funding payment committed
+while a copy waits for prices now counts toward its sizing and final balance.
+The worker checks for account pauses, restarts and source deselection after
+pricing. Recovery leaves a replacement position for the next observation.
+Engine version `2026-12-11` separates new results from earlier simulations.
+Historical balances are unchanged.
+
 ## 2026-12-05
 
 ### Sources followed for another account no longer show Waiting for slot

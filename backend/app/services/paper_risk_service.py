@@ -4,8 +4,8 @@ Paper accounts follow the same account and source loss limits as live accounts,
 pay or receive hourly funding, and are liquidated when margin runs out, so
 paper results include the outcomes live trading would have had.
 
-Locking: the risk loop locks paper accounts in key order before touching their
-positions, the same order the copy engine uses, so both never deadlock.
+The risk loop fetches market data before locking rows. It locks accounts in
+key order before positions and refreshes both, as the copy engine does.
 """
 
 import asyncio
@@ -274,7 +274,9 @@ async def paper_source_net_loss_usd(
         )
     )
     positions = await session.scalars(
-        select(PaperPosition).where(
+        select(PaperPosition)
+        .execution_options(populate_existing=True)
+        .where(
             PaperPosition.account_key == account_key,
             PaperPosition.source_wallet == source_wallet,
         )
@@ -442,7 +444,11 @@ async def record_paper_equity_snapshots(
 
     # Accounts are updated (peak equity), so lock them in key order like every risk pass.
     accounts = await lock_paper_accounts(session)
-    positions = list((await session.scalars(select(PaperPosition))).all())
+    positions = list(
+        (
+            await session.scalars(select(PaperPosition).execution_options(populate_existing=True))
+        ).all()
+    )
     btc_price = mark_prices.get(BENCHMARK_COIN)
     recorded = 0
     for account in accounts:
@@ -512,7 +518,22 @@ def simulated_position(
 
 async def lock_paper_accounts(session: AsyncSession) -> list[PaperTradingAccount]:
     result = await session.scalars(
-        select(PaperTradingAccount).order_by(PaperTradingAccount.key.asc()).with_for_update()
+        select(PaperTradingAccount)
+        .order_by(PaperTradingAccount.key.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.all())
+
+
+async def lock_paper_positions(session: AsyncSession) -> list[PaperPosition]:
+    """Lock after accounts and refresh any inventory retained by the session."""
+
+    result = await session.scalars(
+        select(PaperPosition)
+        .order_by(PaperPosition.account_key, PaperPosition.coin, PaperPosition.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     return list(result.all())
 
@@ -529,15 +550,7 @@ async def run_paper_liquidations(
     """Liquidate isolated positions and cross accounts that ran out of margin."""
 
     accounts = await lock_paper_accounts(session)
-    positions = list(
-        (
-            await session.scalars(
-                select(PaperPosition)
-                .order_by(PaperPosition.account_key, PaperPosition.coin)
-                .with_for_update()
-            )
-        ).all()
-    )
+    positions = await lock_paper_positions(session)
     liquidated = 0
     for account in accounts:
         open_positions = [position for position in positions if position.account_key == account.key]
@@ -655,34 +668,14 @@ async def liquidate_paper_position(
 async def apply_paper_funding(
     session: AsyncSession,
     *,
-    client: HyperliquidClient,
+    rates_by_coin: Mapping[str, list[tuple[datetime, Decimal]]],
     mark_prices: dict[str, Decimal],
-    settings: Settings,
     now: datetime,
 ) -> int:
     """Charge or credit hourly funding to open paper positions, once per position and hour."""
 
-    if not settings.paper_copy_funding_enabled:
-        return 0
     accounts = {account.key: account for account in await lock_paper_accounts(session)}
-    positions = list(
-        (
-            await session.scalars(
-                select(PaperPosition)
-                .order_by(PaperPosition.account_key, PaperPosition.coin)
-                .with_for_update()
-            )
-        ).all()
-    )
-    if not positions:
-        return 0
-    start = max(min(position.opened_at for position in positions), now - PAPER_FUNDING_LOOKBACK)
-    start_ms = int(start.timestamp() * 1000)
-    coins = sorted({position.coin for position in positions})
-    histories = await asyncio.gather(
-        *(funding_history(client, coin=coin, start_time_ms=start_ms) for coin in coins)
-    )
-    rates_by_coin = dict(zip(coins, histories, strict=True))
+    positions = await lock_paper_positions(session)
     applied = 0
     for position in positions:
         account = accounts.get(position.account_key)
@@ -836,12 +829,17 @@ async def run_paper_risk_once(
         and state.last_funding_hour != current_hour
         and resolved_now - current_hour >= timedelta(minutes=1)
     ):
+        # Network requests must finish before the account and position locks.
+        start_ms = int((resolved_now - PAPER_FUNDING_LOOKBACK).timestamp() * 1000)
+        markets = sorted(coins)
+        histories = await asyncio.gather(
+            *(funding_history(client, coin=coin, start_time_ms=start_ms) for coin in markets)
+        )
         async with sessionmaker() as session:
             funding_payments = await apply_paper_funding(
                 session,
-                client=client,
+                rates_by_coin=dict(zip(markets, histories, strict=True)),
                 mark_prices=mark_prices,
-                settings=settings,
                 now=resolved_now,
             )
             await session.commit()

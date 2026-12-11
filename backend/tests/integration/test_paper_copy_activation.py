@@ -1,11 +1,12 @@
 """A paper account copies a source from its start on, like a live account."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import PaperTradingAccountConfig, Settings
@@ -25,10 +26,14 @@ from app.services.copy_signal_service import (
     plan_source_fill,
 )
 from app.services.copy_types import CopySourceAllocation
+from app.services.paper_risk_service import apply_account_fee, apply_account_funding
 from app.services.paper_trading_service import (
     PaperFillScope,
+    lock_paper_accounts_for_source_copy,
+    lock_paper_source_mutation,
     paper_fill_copy_scope,
     process_paper_copy_fills,
+    reset_paper_trading_account_balance,
     set_paper_trading_account_enabled,
     sync_paper_trading_accounts,
 )
@@ -129,7 +134,12 @@ def parts(fill: dict[str, Any]) -> list[SourceFillPart]:
 
 
 async def seed(session: AsyncSession, *items: object, **account_overrides: object) -> None:
-    session.add_all([WatchedWallet(address=SOURCE, enabled=True), account(**account_overrides)])
+    session.add_all(
+        [
+            WatchedWallet(address=SOURCE, enabled=True, copy_eligibility_started_at=BEFORE),
+            account(**account_overrides),
+        ]
+    )
     await session.flush()
     session.add_all(list(items))
     await session.commit()
@@ -236,14 +246,8 @@ async def test_a_copy_opened_after_the_fill_does_not_claim_it(
     assert [scope.admits(part) for part in parts(add)] == [False]
 
 
-@pytest.mark.asyncio
-async def test_a_replay_opens_only_what_the_source_did_after_the_account_started(
-    integration_sessionmaker: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    earlier = source_fill("replayed-earlier", at=BEFORE)
-    later = source_fill("replayed-later", at=AFTER)
-    earlier["coin"] = "ETH"
+@pytest.fixture
+def copy_market(monkeypatch: pytest.MonkeyPatch) -> None:
     allocation = CopySourceAllocation(
         source_wallet=SOURCE,
         source_label="Source",
@@ -281,15 +285,25 @@ async def test_a_replay_opens_only_what_the_source_did_after_the_account_started
     async def order_books(*_: object, **__: object) -> dict[str, object]:
         return {}
 
-    class NoFees:
-        async def terms_for(self, *_: object) -> dict[str, object]:
-            return {}
-
     monkeypatch.setattr(paper_trading_service, "copy_allocations", allocations)
     monkeypatch.setattr(paper_trading_service, "load_source_account_states", source_states)
     monkeypatch.setattr(paper_trading_service, "load_execution_market_prices", market_prices)
     monkeypatch.setattr(paper_trading_service, "load_paper_order_books", order_books)
 
+
+class NoFees:
+    async def terms_for(self, *_: object) -> dict[str, object]:
+        return {}
+
+
+@pytest.mark.asyncio
+async def test_a_replay_opens_only_what_the_source_did_after_the_account_started(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    copy_market: None,
+) -> None:
+    earlier = source_fill("replayed-earlier", at=BEFORE)
+    later = source_fill("replayed-later", at=AFTER)
+    earlier["coin"] = "ETH"
     async with integration_sessionmaker() as session:
         # Both fills were stored on time back then, so the entry age rule lets a
         # replay of either through.
@@ -311,6 +325,148 @@ async def test_a_replay_opens_only_what_the_source_did_after_the_account_started
     assert [(row.coin, row.opened_at) for row in positions] == [("BTC", AFTER)]
     # The earlier fill leaves no record on the account, not even a skip.
     assert [row.source_fill_id for row in records] == ["replayed-later"]
+
+
+@pytest.mark.asyncio
+async def test_locked_account_preserves_another_sources_committed_fee(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    other_source = "0x" + "8" * 40
+    async with integration_sessionmaker() as first:
+        await seed(first)
+        before = await first.get(PaperTradingAccount, ACCOUNT)
+        assert before is not None and before.cash_balance_usd == 1000
+        async with integration_sessionmaker() as other:
+            await lock_paper_source_mutation(other, source_wallet=other_source)
+            rows = await lock_paper_accounts_for_source_copy(other, source_wallet=other_source)
+            apply_account_fee(rows[0], Decimal("4"))
+            await other.commit()
+
+        await lock_paper_source_mutation(first, source_wallet=SOURCE)
+        locked = await lock_paper_accounts_for_source_copy(first, source_wallet=SOURCE)
+        assert locked[0].cash_balance_usd == 996
+        apply_account_fee(locked[0], Decimal("2"))
+        await first.commit()
+
+    async with integration_sessionmaker() as reader:
+        saved = await reader.get(PaperTradingAccount, ACCOUNT)
+        assert saved is not None
+        assert saved.cash_balance_usd == saved.equity_usd == 994
+        assert saved.fee_usd == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["funding", "pause", "reset", "duplicate", "deselection", "exit"]
+)
+async def test_batch_checks_committed_changes_after_pricing(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    copy_market: None,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    config = settings(paper_copy_fee_rate=Decimal("0.01"))
+    fill = source_fill("concurrent", at=AFTER)
+    inventory = []
+    if change == "exit":
+        inventory.append(position(opened_at=STARTED_AT))
+        fill = source_fill("exit", at=AFTER, direction="Close Long", start_position="1")
+    else:
+        fill["size"] = "50"
+    pricing = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def copy(session: AsyncSession) -> None:
+        await process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=[fill],
+            settings=config,
+            client=object(),  # type: ignore[arg-type]
+            fee_schedule=NoFees(),  # type: ignore[arg-type]
+        )
+
+    async with integration_sessionmaker() as first:
+        await seed(first, stored_fill(fill), *inventory)
+        # Keep a reference as callers with expire_on_commit=False can do.
+        original = await first.get(PaperTradingAccount, ACCOUNT)
+        assert original is not None
+        in_transaction = []
+
+        async def wait_for_writer(*_: object, **__: object) -> dict[str, object]:
+            if not pricing.is_set():
+                in_transaction.append(first.in_transaction())
+                pricing.set()
+                await resume.wait()
+            return {}
+
+        monkeypatch.setattr(paper_trading_service, "load_paper_order_books", wait_for_writer)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(copy(first))
+            await pricing.wait()
+            async with integration_sessionmaker() as writer:
+                row = await writer.get(PaperTradingAccount, ACCOUNT, with_for_update=True)
+                assert row is not None
+                if change == "funding":
+                    apply_account_funding(row, Decimal("-20"))
+                elif change == "pause":
+                    row.exit_only_at = AFTER
+                    row.exit_only_reason = "max_weekly_loss"
+                elif change == "reset":
+                    row.enabled = False
+                    await reset_paper_trading_account_balance(
+                        writer, account_key=ACCOUNT, settings=config
+                    )
+                    await set_paper_trading_account_enabled(
+                        writer,
+                        account_key=ACCOUNT,
+                        enabled=True,
+                        settings=config,
+                        now=AFTER + timedelta(minutes=1),
+                    )
+                elif change in {"deselection", "exit"}:
+                    await writer.execute(
+                        update(WatchedWallet)
+                        .where(WatchedWallet.address == SOURCE)
+                        .values(copy_eligibility_started_at=None)
+                    )
+                else:
+                    await copy(writer)
+                await writer.commit()
+            resume.set()
+
+    async with integration_sessionmaker() as reader:
+        saved = await reader.get(PaperTradingAccount, ACCOUNT)
+        assert saved is not None
+        records = list((await reader.scalars(select(PaperCopyFill))).all())
+        positions = list((await reader.scalars(select(PaperPosition))).all())
+        if change in {"funding", "duplicate"}:
+            assert len(records) == len(positions) == 1
+            assert records[0].action == "open"
+            base = Decimal("980" if change == "funding" else "1000")
+            assert records[0].notional_usd == base / 10
+            assert saved.fee_usd == base / 1000
+            assert saved.cash_balance_usd == base - saved.fee_usd
+        elif change == "exit":
+            assert not positions
+            assert [record.action for record in records] == ["close"]
+            assert saved.fee_usd == 1
+            assert saved.cash_balance_usd == 999
+        else:
+            assert not positions
+            assert saved.cash_balance_usd == 1000
+            if change == "reset":
+                assert not records
+            else:
+                assert [record.action for record in records] == ["skip"]
+                assert (
+                    records[0].skipped_reason
+                    == {
+                        "pause": "paper_account_exit_only",
+                        "deselection": "retained_source_new_position_blocked",
+                    }[change]
+                )
+        assert in_transaction == [False]
 
 
 @pytest.mark.asyncio

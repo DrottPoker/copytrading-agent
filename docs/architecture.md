@@ -1431,8 +1431,20 @@ simulation.
 Paper-copy mutations also take a Postgres advisory transaction lock per source
 wallet. That serializes realtime fill processing, recovery reconciliation, and
 manual closes for the same source exposure.
-Paper account rows are locked before copied fills are written, so different
-source wallets cannot concurrently update the same paper account balance.
+The paper fill worker checks for an eligible account by key and commits any
+allocation updates before requesting prices. It also finishes the inventory
+read before fetching missing prices. After pricing it locks eligible accounts
+in key order and reads the current source selection time. A cached selection
+cannot authorize a new entry once that time has been cleared. Existing
+positions can still close. Recovery checks only position IDs present before
+the source observation, so a replacement waits for the next pass.
+
+The session can retain objects across commits. A row lock alone leaves those
+objects stale. Locked reads of paper accounts and positions use
+`populate_existing` to refresh their values before applying changes.
+The risk loop also fetches funding rates before locking accounts and positions.
+It applies each rate to the inventory read under lock, once per position and hour.
+
 The lock order is the source lock, then account rows, then position rows, and
 every step that takes the source lock ends its transaction before it returns,
 also when it changed nothing. A recovery pass handles source after source on
