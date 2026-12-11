@@ -18,6 +18,8 @@ before you turn it on.
   together, in plain language.
 - [Risk model](docs/risk-model.md): how position size and losses are limited,
   and the lessons behind those limits.
+- [Trading audit and implementation plan](docs/trading-audit.md) and
+  [measurement queries](docs/audit-measurements.md) from the December 2026 review.
 - [Features](docs/features.md): every feature, endpoint, and setting in detail.
 - [Architecture](docs/architecture.md): services, workers, data flows, and the
   database.
