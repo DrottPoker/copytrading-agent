@@ -16,12 +16,13 @@ from app.db.models import (
     AuditLog,
     LiveCopyFillState,
     PaperAccountEquitySnapshot,
+    PaperCashEpoch,
     PaperCopyAllocation,
     PaperCopyFill,
     PaperPosition,
+    PaperQuarantine,
     PaperTradingAccount,
     TradingAccount,
-    TradingFill,
     TradingOrder,
     TradingPosition,
     WalletFill,
@@ -138,6 +139,7 @@ from app.services.paper_experiments import (
     PaperExperimentRules,
     account_experiment_rules,
 )
+from app.services.paper_ledger import reconcile_paper_cash
 from app.services.paper_performance_service import (
     build_paper_account_performance,
     load_paper_round_trips,
@@ -349,12 +351,23 @@ async def get_paper_trading_summary(
     )
 
     accounts_result = await session.execute(
-        select(PaperTradingAccount).order_by(PaperTradingAccount.key.asc())
+        select(PaperTradingAccount, PaperCashEpoch.cash_usd)
+        .outerjoin(
+            PaperCashEpoch,
+            and_(
+                PaperCashEpoch.account_id == PaperTradingAccount.account_id,
+                PaperCashEpoch.epoch == PaperTradingAccount.balance_epoch,
+            ),
+        )
+        .where(PaperTradingAccount.archived_at.is_(None))
+        .order_by(PaperTradingAccount.key.asc())
     )
     open_sources = open_copy_source_select().subquery("summary_open_copy_sources")
     open_position_sources = select(open_sources.c.source_wallet).distinct()
     allocations_result = await session.execute(
         select(PaperCopyAllocation)
+        .join(PaperTradingAccount, PaperTradingAccount.key == PaperCopyAllocation.account_key)
+        .where(PaperTradingAccount.archived_at.is_(None))
         .where(
             PaperCopyAllocation.active.is_(True)
             | PaperCopyAllocation.source_wallet.in_(open_position_sources)
@@ -373,7 +386,9 @@ async def get_paper_trading_summary(
             PaperPosition.coin.asc(),
         )
     )
-    accounts = list(accounts_result.scalars().all())
+    account_rows = accounts_result.all()
+    accounts = [row[0] for row in account_rows]
+    ledger = {row[0].key: row[1] for row in account_rows}
     allocations = list(allocations_result.scalars().all())
     positions = list(positions_result.scalars().all())
     # The limit applies per account, so a busy account cannot crowd out another one.
@@ -438,7 +453,7 @@ async def get_paper_trading_summary(
     ]
     return PaperTradingSummaryResponse(
         policy=paper_trading_policy(resolved_settings),
-        accounts=paper_account_reads(accounts=accounts, positions=position_rows),
+        accounts=paper_account_reads(accounts=accounts, positions=position_rows, ledger=ledger),
         allocations=paper_allocation_reads(
             accounts=accounts,
             allocations=allocations,
@@ -480,7 +495,7 @@ async def get_paper_account_performance(
     """Equity curve, drawdown, and round trip statistics of one account since its reset."""
 
     account = await session.get(PaperTradingAccount, account_key)
-    if account is None:
+    if account is None or account.archived_at is not None:
         raise PaperAccountPerformanceNotFoundError("Paper account was not found.")
     round_trips = await load_paper_round_trips(
         session,
@@ -1177,6 +1192,7 @@ def paper_unrealized_pnl(
 
 def paper_account_reads(
     *,
+    ledger: Mapping[str, Decimal | None] | None = None,
     accounts: list[PaperTradingAccount],
     positions: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -1190,6 +1206,8 @@ def paper_account_reads(
         unrealized_pnl = sum_decimal(
             position["unrealized_pnl_usd"] for position in account_positions
         )
+        projected = (ledger or {}).get(account.key)
+        priced = all(item.get("mark_price") is not None for item in account_positions)
         # Net like live: realized PnL minus fees plus funding, then open positions.
         total_pnl = (
             account.realized_pnl_usd - account.fee_usd + account.funding_usd + unrealized_pnl
@@ -1200,6 +1218,12 @@ def paper_account_reads(
                 "label": account.label,
                 "starting_balance_usd": account.starting_balance_usd,
                 "cash_balance_usd": account.cash_balance_usd,
+                "ledger_cash_usd": projected,
+                "ledger_equity_usd": projected + unrealized_pnl
+                if projected is not None and priced
+                else None,
+                "ledger_blocked_at": account.ledger_blocked_at,
+                "balance_epoch": account.balance_epoch or 1,
                 "equity_usd": account.equity_usd,
                 "realized_pnl_usd": account.realized_pnl_usd,
                 "unrealized_pnl_usd": unrealized_pnl,
@@ -1823,6 +1847,7 @@ async def process_paper_copy_fills(
         # End the transaction: the source lock must not outlive this source.
         await session.commit()
         return CopyBatchResult(skipped_fills=len(fills))
+    await reconcile_paper_cash(session, accounts)
     source_selected_at = await session.scalar(
         select(WatchedWallet.copy_eligibility_started_at).where(
             WatchedWallet.address == normalized_source_wallet
@@ -2995,9 +3020,24 @@ async def sync_paper_trading_accounts(
     )
     existing_by_key = {account.key: account for account in existing_result.scalars().all()}
 
+    reserved = (
+        set(
+            await session.scalars(
+                select(PaperQuarantine.account_key)
+                .where(PaperQuarantine.account_key.in_(account_keys))
+                .distinct()
+            )
+        )
+        if account_keys
+        else set()
+    )
     for account_config in settings.paper_copy_accounts:
+        if account_config.key in reserved:
+            continue
         config_payload = account_config.model_dump(mode="json")
         existing_account = existing_by_key.get(account_config.key)
+        if existing_account is not None and existing_account.archived_at is not None:
+            continue
         account_enabled = account_config.enabled
         if existing_account is not None and existing_account.config_payload == config_payload:
             account_enabled = existing_account.enabled
@@ -3025,6 +3065,7 @@ async def sync_paper_trading_accounts(
 
     result = await session.execute(
         select(PaperTradingAccount)
+        .where(PaperTradingAccount.archived_at.is_(None))
         .order_by(
             PaperTradingAccount.created_at.asc(),
             PaperTradingAccount.key.asc(),
@@ -3104,36 +3145,32 @@ async def delete_paper_trading_account(
     if account is None:
         raise PaperAccountDeleteNotFoundError("Paper account was not found.")
 
+    if account.enabled or await session.scalar(
+        select(PaperPosition.id).where(PaperPosition.account_key == account_key).limit(1)
+    ):
+        raise PaperAccountDeleteError("Stop the account and close its positions before archiving.")
+    account.archived_at = datetime.now(UTC)
     await session.execute(
-        delete(PaperCopyAllocation).where(PaperCopyAllocation.account_key == account_key)
+        update(PaperCopyAllocation)
+        .where(PaperCopyAllocation.account_key == account_key)
+        .values(active=False)
     )
-    await session.execute(delete(PaperPosition).where(PaperPosition.account_key == account_key))
-    await session.execute(delete(PaperCopyFill).where(PaperCopyFill.account_key == account_key))
     await session.execute(
-        delete(TradingFill).where(
-            TradingFill.account_key == account_key,
-            TradingFill.account_type == "paper",
+        update(TradingAccount)
+        .where(TradingAccount.key == account_key, TradingAccount.account_type == "paper")
+        .values(status="disabled", archived_at=account.archived_at)
+    )
+    session.add(
+        AuditLog(
+            actor="dashboard",
+            action="paper_account.archived",
+            payload={
+                "accountKey": account_key,
+                "accountId": str(account.account_id),
+                "epoch": account.balance_epoch,
+            },
         )
     )
-    await session.execute(
-        delete(TradingOrder).where(
-            TradingOrder.account_key == account_key,
-            TradingOrder.account_type == "paper",
-        )
-    )
-    await session.execute(
-        delete(TradingPosition).where(
-            TradingPosition.account_key == account_key,
-            TradingPosition.account_type == "paper",
-        )
-    )
-    await session.execute(
-        delete(TradingAccount).where(
-            TradingAccount.key == account_key,
-            TradingAccount.account_type == "paper",
-        )
-    )
-    await session.delete(account)
     await session.flush()
 
 
@@ -3148,8 +3185,19 @@ async def next_paper_account_identity(
     amount_label = format_paper_account_amount(starting_balance_usd)
     base_key = f"{kind}_{paper_account_amount_slug(starting_balance_usd)}"
     base_label = f"{kind.capitalize()} {amount_label} USD"
+    await session.execute(
+        text("select pg_advisory_xact_lock(hashtext('paper_identity'),hashtext(:base))"),
+        {"base": base_key},
+    )
     existing_result = await session.execute(
-        select(PaperTradingAccount.key).where(PaperTradingAccount.key.like(f"{base_key}%"))
+        select(PaperTradingAccount.key)
+        .where(PaperTradingAccount.key.like(f"{base_key}%"))
+        .union(
+            select(PaperQuarantine.account_key).where(
+                PaperQuarantine.account_key.like(f"{base_key}%")
+            ),
+            select(TradingAccount.key).where(TradingAccount.key.like(f"{base_key}%")),
+        )
     )
     existing_keys = {str(key) for key in existing_result.scalars().all()}
     if base_key not in existing_keys:
@@ -3252,6 +3300,8 @@ async def reset_paper_trading_account_balance(
     account.weekly_loss_reset_at = None
     account.drawdown_reset_at = None
     account.balance_reset_at = datetime.now(UTC)
+    account.balance_epoch += 1
+    account.ledger_blocked_at = None
     clear_paper_account_exit_only(account)
     # Loss limits restart from the new balance.
     await session.execute(
@@ -3524,7 +3574,7 @@ async def lock_paper_account(
 ) -> PaperTradingAccount | None:
     return await session.scalar(
         select(PaperTradingAccount)
-        .where(PaperTradingAccount.key == account_key)
+        .where(PaperTradingAccount.key == account_key, PaperTradingAccount.archived_at.is_(None))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -3539,7 +3589,10 @@ def paper_source_account_filter(source_wallet: str) -> ColumnElement[bool]:
         )
         .exists()
     )
-    return or_(PaperTradingAccount.enabled.is_(True), open_exposure_exists)
+    return and_(
+        PaperTradingAccount.archived_at.is_(None),
+        or_(PaperTradingAccount.enabled.is_(True), open_exposure_exists),
+    )
 
 
 async def lock_paper_accounts_for_source_copy(
@@ -3663,6 +3716,8 @@ async def apply_open_part(
 
     if not account.enabled:
         return await skip("paper_account_disabled")
+    if account.ledger_blocked_at is not None:
+        return await skip("paper_cash_mismatch")
     # The same admission as live: the entry's age at its first observation.
     admission_reason = entry_admission_reason(
         fill,

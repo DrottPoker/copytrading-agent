@@ -65,6 +65,19 @@ describe("buildAttentionItems", () => {
     expect(buildAttentionItems({ ops: ops(), summary: paperSummary(), tradingAccounts: tradingAccounts() })).toEqual([]);
   });
 
+  it("flags a ledger mismatch without a loss limit breach", () => {
+    const items = buildAttentionItems({
+      ops: ops(),
+      summary: paperSummary({
+        accounts: [paperAccount({ ledgerBlockedAt: "2026-12-11T00:00:00Z", ledgerCashUsd: "994" })],
+      }),
+      tradingAccounts: tradingAccounts(),
+    });
+    expect(items[0].tone).toBe("negative");
+    expect(items[0].detail).toContain("994 USD");
+    expect(items[0].detail).toContain("Positions can still close");
+  });
+
   it("lists problems before warnings", () => {
     const items = buildAttentionItems({
       ops: ops({

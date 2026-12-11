@@ -61,6 +61,7 @@ from app.services.paper_execution_simulator import (
     position_pnl,
 )
 from app.services.paper_experiments import account_experiment_rules
+from app.services.paper_ledger import reconcile_paper_cash
 from app.services.trading_core import EntryExposure, side_sign
 
 logger = logging.getLogger(__name__)
@@ -444,6 +445,7 @@ async def record_paper_equity_snapshots(
 
     # Accounts are updated (peak equity), so lock them in key order like every risk pass.
     accounts = await lock_paper_accounts(session)
+    await reconcile_paper_cash(session, accounts, verify_events=True)
     positions = list(
         (
             await session.scalars(select(PaperPosition).execution_options(populate_existing=True))
@@ -519,6 +521,7 @@ def simulated_position(
 async def lock_paper_accounts(session: AsyncSession) -> list[PaperTradingAccount]:
     result = await session.scalars(
         select(PaperTradingAccount)
+        .where(PaperTradingAccount.archived_at.is_(None))
         .order_by(PaperTradingAccount.key.asc())
         .with_for_update()
         .execution_options(populate_existing=True)

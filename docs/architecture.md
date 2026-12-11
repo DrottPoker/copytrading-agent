@@ -1552,11 +1552,21 @@ Each close takes the source lock before the account lock, like the copy engine;
 closing every position in one transaction held the account lock while waiting
 for the next source's lock and deadlocked with a copy of that source. A
 position that cannot close, for example without a price, stays open and is
-named in a 409 response while the other closes are kept. Account deletion
-removes local database state for the selected account. Paper deletion removes
-paper positions, fills, allocations, and account history. Live deletion removes
-local live account, order, fill, and position snapshots only, requires the
-account to be stopped first, and does not close exchange positions.
+named in a 409 response while the other closes are kept. Archive requires a stopped, flat paper account.
+It hides the account and its generic mirror and disables allocations. The key
+and UUID stay reserved. Funding, decisions and cash movements remain auditable.
+A reset requires the same flat state and opens a new balance epoch.
+
+Paper cash events are append-only. PostgreSQL journals signed fees, realized
+movements and funding when the source row is inserted, in the same transaction.
+The account summary compares stored cash to a separate projection in
+`ledgerCashUsd`. `ledgerEquityUsd` includes unrealized PnL only when all marks
+are present. The worker checks cash before entries and independently sums
+events on snapshot passes. Differences above USD 0.01 block entries on that
+account and appear in dashboard alerts. Restarting cannot clear the block.
+Exits remain available. A full matching check clears the alert. Manual cash
+movements require a reference, actor, reason and expected epoch.
+Live archival requires a disabled and reconciled flat account.
 The summary also exposes `poolRank` and `sourceStatusReason`. `poolRank` is the
 source wallet's score rank in the wallet pool, while `sourceStatusReason`
 explains why a source is retained or waiting without relying on monitor-slot

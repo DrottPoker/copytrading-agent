@@ -623,7 +623,7 @@ async def load_paper_source_performance_rows(session: AsyncSession) -> list[dict
             func.max(PaperCopyFill.filled_at).label("last_fill_at"),
         )
         .join(PaperTradingAccount, PaperTradingAccount.key == PaperCopyFill.account_key)
-        .where(fill_reset_filter)
+        .where(fill_reset_filter, PaperTradingAccount.archived_at.is_(None))
         .group_by(PaperCopyFill.account_key, PaperCopyFill.source_wallet)
     )
     funding_reset_filter = or_(
@@ -637,7 +637,7 @@ async def load_paper_source_performance_rows(session: AsyncSession) -> list[dict
             func.coalesce(func.sum(PaperFundingPayment.amount_usd), ZERO).label("funding_usd"),
         )
         .join(PaperTradingAccount, PaperTradingAccount.key == PaperFundingPayment.account_key)
-        .where(funding_reset_filter)
+        .where(funding_reset_filter, PaperTradingAccount.archived_at.is_(None))
         .group_by(PaperFundingPayment.account_key, PaperFundingPayment.source_wallet)
     )
 

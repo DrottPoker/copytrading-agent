@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import PaperTradingAccountConfig, Settings
 from app.db.models import (
     PaperCopyFill,
+    PaperFundingPayment,
     PaperPosition,
     PaperTradingAccount,
     WalletFill,
@@ -357,7 +359,8 @@ async def test_locked_account_preserves_another_sources_committed_fee(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["funding", "pause", "reset", "duplicate", "deselection", "exit"]
+    "change",
+    ["funding", "pause", "reset", "duplicate", "deselection", "exit", "drift", "drift_exit"],
 )
 async def test_batch_checks_committed_changes_after_pricing(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
@@ -368,7 +371,7 @@ async def test_batch_checks_committed_changes_after_pricing(
     config = settings(paper_copy_fee_rate=Decimal("0.01"))
     fill = source_fill("concurrent", at=AFTER)
     inventory = []
-    if change == "exit":
+    if change in {"exit", "drift_exit"}:
         inventory.append(position(opened_at=STARTED_AT))
         fill = source_fill("exit", at=AFTER, direction="Close Long", start_position="1")
     else:
@@ -407,7 +410,23 @@ async def test_batch_checks_committed_changes_after_pricing(
             async with integration_sessionmaker() as writer:
                 row = await writer.get(PaperTradingAccount, ACCOUNT, with_for_update=True)
                 assert row is not None
-                if change == "funding":
+                if change in {"drift", "drift_exit"}:
+                    row.cash_balance_usd -= Decimal("2")
+                elif change == "funding":
+                    writer.add(
+                        PaperFundingPayment(
+                            position_id=uuid4(),
+                            account_key=ACCOUNT,
+                            source_wallet=SOURCE,
+                            coin="ETH",
+                            side="long",
+                            funding_time=AFTER,
+                            funding_rate=Decimal("0.001"),
+                            size=200,
+                            price=100,
+                            amount_usd=-20,
+                        )
+                    )
                     apply_account_funding(row, Decimal("-20"))
                 elif change == "pause":
                     row.exit_only_at = AFTER
@@ -447,11 +466,14 @@ async def test_batch_checks_committed_changes_after_pricing(
             assert records[0].notional_usd == base / 10
             assert saved.fee_usd == base / 1000
             assert saved.cash_balance_usd == base - saved.fee_usd
-        elif change == "exit":
+        elif change in {"exit", "drift_exit"}:
             assert not positions
             assert [record.action for record in records] == ["close"]
             assert saved.fee_usd == 1
-            assert saved.cash_balance_usd == 999
+            assert saved.cash_balance_usd == (997 if change == "drift_exit" else 999)
+        elif change == "drift":
+            assert not positions and saved.ledger_blocked_at is not None
+            assert [record.skipped_reason for record in records] == ["paper_cash_mismatch"]
         else:
             assert not positions
             assert saved.cash_balance_usd == 1000

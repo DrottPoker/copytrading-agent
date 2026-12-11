@@ -40,6 +40,10 @@ class PaperTradingAccountCreateRequest(CamelModel):
 
 
 class PaperTradingAccountRead(CamelModel):
+    balance_epoch: int = 1
+    ledger_cash_usd: Decimal | None = None
+    ledger_equity_usd: Decimal | None = None
+    ledger_blocked_at: datetime | None = None
     key: str
     label: str
     starting_balance_usd: Decimal

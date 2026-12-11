@@ -12,6 +12,7 @@ from app.db.models import (
     DiscoveryWalletCandidate,
     PaperCopyAllocation,
     PaperCopyFill,
+    PaperTradingAccount,
     SourceTrade,
     SourceTradeIgnoredFill,
     SourceTradeLink,
@@ -131,6 +132,13 @@ async def test_wallet_data_cleanup_removes_all_derived_rows(
                     status="inactive",
                     has_realtime_slot=False,
                     blocked_by_wallet_address=address,
+                ),
+                PaperTradingAccount(
+                    key="paper_integration",
+                    label="Integration",
+                    starting_balance_usd=1000,
+                    cash_balance_usd=1000,
+                    equity_usd=1000,
                 ),
                 PaperCopyAllocation(
                     account_key="paper_integration",

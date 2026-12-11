@@ -586,7 +586,13 @@ async def test_the_snapshot_pass_starts_and_lifts_the_daily_loss_pause(
 
     assert paused_reason == "max_daily_loss"
     assert paper_account.exit_only_at is None
-    assert sorted(actions) == ["paper_account.entries_resumed", "paper_account.exit_only"]
+    # The unjournaled cash change clears daily loss but still blocks entries.
+    assert paper_account.ledger_blocked_at is not None
+    assert sorted(actions) == [
+        "paper_account.entries_resumed",
+        "paper_account.exit_only",
+        "paper_cash.mismatch",
+    ]
 
 
 @pytest.mark.asyncio

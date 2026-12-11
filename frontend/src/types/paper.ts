@@ -10,6 +10,10 @@ export type PaperExperimentRules = {
 };
 
 export type PaperTradingAccount = {
+  balanceEpoch?: number;
+  ledgerCashUsd?: string | null;
+  ledgerEquityUsd?: string | null;
+  ledgerBlockedAt?: string | null;
   key: string;
   label: string;
   startingBalanceUsd: string;

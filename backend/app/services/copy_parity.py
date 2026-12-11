@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-11"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-11.2"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -36,6 +36,12 @@ class ParityGap:
 
 
 PARITY_GAPS: tuple[ParityGap, ...] = (
+    ParityGap(
+        key="paper_cash_reconciliation",
+        title="Paper checks cash against its own ledger",
+        detail="A paper cash discrepancy blocks new exposure. Live uses exchange reconciliation.",
+        since_engine_version="2026-12-11.2",
+    ),
     ParityGap(
         key="shared_coin_positions",
         title="Paper lets several sources share a coin",

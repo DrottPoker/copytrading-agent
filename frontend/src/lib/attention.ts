@@ -143,6 +143,14 @@ export function buildAttentionItems({
   }
 
   for (const account of summary.accounts) {
+    if (account.ledgerBlockedAt) {
+      items.push({
+        detail: `Recorded cash ${account.cashBalanceUsd} USD. Ledger cash ${account.ledgerCashUsd ?? "unavailable"} USD. New entries are blocked. Positions can still close.`,
+        href: `/trading?account=${encodeURIComponent(account.key)}`,
+        title: `${account.label} cash needs reconciliation`,
+        tone: "negative",
+      });
+    }
     if (account.exitOnlyAt) {
       items.push({
         detail: account.exitOnlyReason

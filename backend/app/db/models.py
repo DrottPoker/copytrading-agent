@@ -1624,6 +1624,12 @@ class TradingAccountPerformanceSnapshot(Base, TimestampMixin):
 class PaperTradingAccount(Base, TimestampMixin, UpdatedAtMixin):
     __tablename__ = "paper_trading_accounts"
 
+    account_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), unique=True, server_default=text("gen_random_uuid()")
+    )
+    balance_epoch: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ledger_blocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     label: Mapped[str] = mapped_column(Text, nullable=False)
     starting_balance_usd: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
@@ -1727,6 +1733,13 @@ class PaperFundingPayment(Base, TimestampMixin):
 
     __tablename__ = "paper_funding_payments"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_key"],
+            ["paper_trading_accounts.key"],
+            name="fk_paper_funding_payments_account",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         UniqueConstraint(
             "position_id",
             "funding_time",
@@ -1753,6 +1766,13 @@ class PaperFundingPayment(Base, TimestampMixin):
 class PaperCopyAllocation(Base, UpdatedAtMixin):
     __tablename__ = "paper_copy_allocations"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_key"],
+            ["paper_trading_accounts.key"],
+            name="fk_paper_copy_allocations_account",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         UniqueConstraint(
             "account_key",
             "source_wallet",
@@ -1778,6 +1798,13 @@ class PaperCopyAllocation(Base, UpdatedAtMixin):
 class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
     __tablename__ = "paper_positions"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_key"],
+            ["paper_trading_accounts.key"],
+            name="fk_paper_positions_account",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         CheckConstraint("side in ('long', 'short')", name="ck_paper_positions_side"),
         CheckConstraint(
             "margin_mode in ('cross', 'isolated')",
@@ -1828,6 +1855,13 @@ class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
 class PaperCopyFill(Base, TimestampMixin):
     __tablename__ = "paper_copy_fills"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_key"],
+            ["paper_trading_accounts.key"],
+            name="fk_paper_copy_fills_account",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         CheckConstraint(
             "action in ("
             "'open', 'add', 'reduce', 'close', 'flip_close', 'flip_open', 'skip', 'liquidation'"
@@ -1912,3 +1946,35 @@ class AuditLog(Base, TimestampMixin):
     actor: Mapped[str] = mapped_column(Text, nullable=False)
     action: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class PaperQuarantine(Base, TimestampMixin):
+    __tablename__ = "paper_quarantine"
+    account_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    relation: Mapped[str] = mapped_column(Text, primary_key=True)
+    record_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    original: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class PaperCashEpoch(Base, TimestampMixin):
+    __tablename__ = "paper_cash_epochs"
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("paper_trading_accounts.account_id"), primary_key=True
+    )
+    epoch: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    cash_usd: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
+
+
+class PaperCashEvent(Base, TimestampMixin):
+    __tablename__ = "paper_cash_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_id", "epoch"], ["paper_cash_epochs.account_id", "paper_cash_epochs.epoch"]
+        ),
+    )
+    account_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    epoch: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric)
+    reason: Mapped[str | None] = mapped_column(Text)

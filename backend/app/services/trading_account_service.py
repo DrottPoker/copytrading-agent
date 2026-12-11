@@ -45,6 +45,7 @@ async def sync_paper_trading_account_mirrors(
         stmt = insert(TradingAccount).values(**values)
         stmt = stmt.on_conflict_do_update(
             index_elements=["key"],
+            where=(TradingAccount.account_type == "paper") & TradingAccount.archived_at.is_(None),
             set_={
                 "account_type": stmt.excluded.account_type,
                 "label": stmt.excluded.label,

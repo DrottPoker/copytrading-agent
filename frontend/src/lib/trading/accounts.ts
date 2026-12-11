@@ -95,7 +95,7 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
   const unrealized = decimal(account.unrealizedPnlUsd);
   const startingBalance = decimal(account.startingBalanceUsd);
   const totalPnl = toNumber(account.totalPnlUsd) ?? netRealized + unrealized;
-  const state = paperEntriesPaused(account)
+  const state = account.ledgerBlockedAt && account.enabled ? "exit_only" : paperEntriesPaused(account)
     ? "entries_paused"
     : account.exitOnlyAt
       ? "exit_only"
@@ -118,7 +118,9 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
     returnLabel: "Return on starting balance",
     returnPct: toNumber(account.totalPnlPct) ?? (startingBalance > 0 ? totalPnl / startingBalance : null),
     state,
-    stateDetail: paperEntriesPaused(account)
+    stateDetail: account.ledgerBlockedAt
+      ? "Cash requires reconciliation. New entries are blocked and positions can still close."
+      : paperEntriesPaused(account)
       ? "Paused by the loss limit over a rolling 24 hours. Entries resume by themselves when the loss is back inside it."
       : account.exitOnlyAt
       ? `Loss limit reached${account.exitOnlyReason ? `: ${exitOnlyReasonLabel(account.exitOnlyReason)}` : ""}. Positions can close, no new entries.`
