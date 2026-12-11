@@ -1,0 +1,405 @@
+# Trading audit and implementation plan
+
+Reviewed on 2026-12-11 against `16ed04e` and schema `d4e6f8a0b2c3`.
+This is a proposed work sequence. No trading rule has changed. Production
+account amounts and source identifiers are kept outside the repository.
+[Measurement queries](audit-measurements.md) describe the evidence and its limits.
+
+## Decision
+
+Keep live entries off. Preserve the running paper histories. Start a new,
+flat control only after the accounting and execution gates below pass. Rank
+changes can wait. A source may be profitable, lose its advantage in copying,
+or remain a large exposure long after it drops out of the selected ten.
+Measure those effects separately before changing weights.
+
+The audit covered discovery, imported trades, ranking, selection, WebSocket
+and polling, recovery, both execution paths, performance, the dashboard,
+tests, deployment and backups. Read-only production evidence covers paper.
+There were no live orders, fills or reconciliation runs to validate against.
+No order was sent, backup restored, external account accessed or deployment
+performed. Findings describe this revision and the records available then.
+
+Keep the shared decision code, exit-first handling, notional caps, source
+activation times, durable order identities, live dispatch fence, uncertain
+order lookup, scoped reconciliation, resumable close-all, migrations and
+experiment isolation. Improve these incrementally. A rewrite would discard
+valuable regression coverage.
+
+## Sequence and release gates
+
+Each numbered item is a reviewable change with its own acceptance test.
+P0 blocks reliance on new results or live use. P1 establishes measurement.
+P2 tests hypotheses. Operations work can run alongside P0. Keep existing
+history readable. For every behavioral change follow
+[Changing Copy Behavior](development.md#changing-copy-behavior), including
+engine version, parity review, gap registry, tests and docs. Never silently
+relabel a historical run. Apply additive migrations first, compare projections
+in shadow mode and retain the prior reader until reconciliation passes.
+
+| Order | Primary responsibility | Deliverable and release gate |
+|---|---|---|
+| 1-3 | Persistence and worker | Cash reconciles, replay progresses, partial exits remain actionable |
+| 4-6 | Risk and execution | Fresh valuations, deterministic sizing and conservative fills |
+| 7-8 | Data and analytics | Point-in-time records, identical replay and attributable returns |
+| 9-10 | Research and trading | Paired experiments, frozen evaluation and a written stop decision |
+| 11-12 | Operations and UI | Measured latency, recovery drill, independently verifiable status |
+
+### 1. P0 - Prevent lost account updates and reconcile balances
+
+**Reproduced.** In [paper_trading_service.py](../backend/app/services/paper_trading_service.py)
+`process_paper_copy_fills` loads ORM accounts, awaits market data, then
+selects them again with `FOR UPDATE`. The session reuses the loaded objects.
+Locking serializes database writers but leaves the earlier attributes in
+memory. The advisory lock is per source. Two different sources share a cash
+balance. A local Postgres test using the real account loader, source locks and
+`apply_account_fee` produced 998 instead of 994. The production ledger also
+differs from stored cash on three accounts. The cause of those historical
+differences cannot be assigned from the available evidence.
+
+1. Load only immutable keys for preflight. End that transaction before I/O.
+   In a fresh short transaction lock source then accounts in stable order,
+   reload accounts and positions, recheck status, activation, policy,
+   idempotency, market ownership, marks and capacity. Discard stale work.
+   If a session is reused, refresh clean objects with `populate_existing`
+   before mutation. Keep pending writes out of that refresh.
+2. Regression test with two independent sessions and a barrier. A reads 1000.
+   B locks another source, debits 4 and commits. A locks, must see 996,
+   debits 2 and commits. A third reader must see 994 and fees 6. Repeat for
+   pause, reset, funding, liquidation, two sources and the same fill twice.
+3. Give accounts an immutable ID and each reset an epoch. Store an opening
+   balance, external changes, signed realized movements, fees, funding and
+   adjustments with unique event keys in the same commit as the fill.
+   Derive cash from these and equity from cash plus marked inventory. Compare
+   before enabling a new reader. Alert on unexplained differences over one
+   cent, stop new exposure on the affected account and keep exits available.
+   Require exact decimal equality at ledger precision in tests. Investigate
+   existing discrepancies per event before any audited correction.
+4. `delete_paper_trading_account` omits funding. The schema only cascades
+   equity snapshots. Three retired keys still had 41,248 funding rows, 39
+   allocations and three generic account mirrors. Key creation checks the
+   paper table alone. `load_paper_source_performance_rows` joins by key and
+   accepts all funding when the reset is null. Archive instead of reusing
+   identities. Quarantine unmatched rows in a reviewed migration, add foreign
+   keys and verify deletion, recreation at the same amount and reset with
+   open inventory. Keep an audit trail. Never delete records to balance sums.
+
+### 2. P0 - Guarantee progress in recovery
+
+**Confirmed code path and production-sized example.** The paper recovery
+anchor is the oldest open position minus five minutes, otherwise the latest
+processed source time minus five minutes. `load_wallet_fills_for_paper_copy_recovery`
+orders ascending and limits to 1,000. The worker requests one page. An
+unchanged anchor returns that page on every pass. A source with 1,879 rows
+had its first page end on November 30 while data extended through December 11.
+The remaining 879 rows are outside this replay page. Realtime, eligibility
+and the flat watcher are separate, so this does not establish 879 lost orders.
+
+- Persist a discovery cursor per source using a stable ingestion sequence,
+  plus account, activation and event-part completion keys. Use keyset pages,
+  a fixed high-water mark per pass, bounded work and round-robin fairness.
+  Order business decisions by source time and exchange tie breakers. Handle
+  late inserts and corrections via the ingestion sequence and an overlap.
+  Commit cursor movement with decisions or durable pending work. Persist
+  retryable exits separately so they survive progress and restarts.
+- Prioritize exits. Keep watching flatness independently. A terminal skip
+  needs an explicit reason. Never revive stale entries during recovery.
+  Track oldest pending exit, replay age, duplicate rate and no-progress passes.
+- Test 3,001 fills, more than 1,000 at the same time, a late older fill,
+  an open position older than retention, two accounts starting apart, flips
+  and a crash at each page boundary. Every in-scope component must have
+  exactly one result or a visible retry. No source may starve.
+
+### 3. P0 - Make liquidity and exits consistent
+
+**Confirmed.** One book per coin is loaded for a batch. Each call to
+[simulate_ioc_fill](../backend/app/services/paper_execution_simulator.py)
+walks that original book anew. For six distinct simultaneous SOXS close
+events each account recorded six partial fills of 0.6 at the same price and
+limit in one transaction. This is consistent with reusing displayed depth.
+Historical replenishment cannot be determined. Missing books permit a fallback
+execution price. Manual and recovery exits also have distinct pricing paths.
+
+- Track available depth by simulation account, market, side and book sequence.
+  Consume it once per level across that account's decisions. Separate paper
+  experiments each receive a fresh independent copy. Use sequence, exchange
+  timestamp and receipt time. Refresh an expired book outside the lock and
+  revalidate the plan. A missing book cannot certify a fill. Record an
+  unavailable entry, retain exit work and make any fallback model explicit.
+- Record requested, accepted, filled, residual and canceled quantity by
+  intent. Distinguish a deliberate source reduction from a partial fill of
+  a full exit. Retry only the residual against current inventory and fresh
+  liquidity. Bound the effort, alert on age and reconcile before retry.
+  Preserve reduce-only behavior. Do not retry an uncertain live submission
+  without an authoritative lookup of its existing client order ID.
+- A partial `flip_close` can retain its terminal action while size remains.
+  Close a round trip only at zero remaining quantity. Block the opposite
+  leg until flat. Persist the paper hard stop until flat even if drawdown
+  recovers after a failed close. Today `run_paper_hard_stops` rechecks the
+  threshold on every attempt. Exercise partial fills, missing prices,
+  a rebound, restart and manual intervention.
+- Acceptance fixture with six orders and 0.6 available gives at most 0.6
+  total fill per account until a new event supplies depth. A repeated
+  event cannot consume it twice. Report depletion and unpriced time.
+
+### 4. P0 - Separate price types and run risk on current inventory
+
+**Confirmed.** [load_mark_prices](../backend/app/services/copy_signal_service.py)
+uses cached mids and `allMids`. The same values feed paper liquidation and
+funding. Hyperliquid uses the [mark for liquidation](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations)
+and the [oracle price for funding](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding).
+The simulator also simplifies [maintenance tiers](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/margin-tiers)
+and liquidation execution.
+
+- Store exchange asset ID, dex, collateral, mid, mark, oracle, funding rate,
+  depth, source timestamp and receipt timestamp separately. Use the book
+  for executable prices, mark for risk and oracle at the settlement boundary
+  for funding. Validate isolated, cross and tier transitions against fixtures.
+- [apply_paper_funding](../backend/app/services/paper_risk_service.py)
+  fetches history while holding account and position locks, applies the
+  current size and price to past hours, and only sees positions still open.
+  Fetch data before locking. Reconstruct inventory at each hour from actual
+  simulated executions, including positions since closed. Track a watermark
+  per market. Retry missing rates. Make each settlement idempotent and
+  include attributed funding in both engines' source loss controls.
+- Entry equity silently treats missing prices as zero unrealized PnL while
+  snapshot creation skips the account. Loss checks read the last snapshot,
+  normally five minutes apart. Separate risk sampling from chart retention.
+  Compute marked loss before each entry and on risk updates. Persist the
+  peak and latch immediately. Reject increases on incomplete or stale
+  valuations. Continue reducing exposure. Record reason and age in the UI.
+- Test a price gap and recovery between snapshots, a rate arriving late,
+  size changing twice across an hour, closed inventory, stale DEX data and
+  an unavailable oracle. No fabricated zero, double payment or stale entry.
+
+### 5. P0 - Bound sizing error and validate collateral
+
+- [load_source_collateral](../backend/app/services/copy_signal_service.py)
+  groups portfolio margin with unified accounts, reads USDC and caches a
+  boolean. An unfamiliar nonempty mode falls through to standard sizing.
+  [Account modes](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes)
+  distinguish per-token collateral and multi-asset portfolios. Preserve the
+  full mode, dex and collateral identity. Start with a supported-mode
+  allowlist. Skip increases on unknown modes or unverified equity. Revalue
+  eligible collateral net of borrowing only after checking against exchange
+  examples. Re-evaluate the mode on changes. Exits never need source equity.
+- [plan_entry_sizing](../backend/app/services/trading_core.py) intentionally
+  lifts any small opening to the minimum. The allocation is a scale, not a
+  loss guarantee. Track target, actual, absolute excess and the fraction of
+  equity at risk. Add a paper variant that records pending quantity for a
+  **new** source lifecycle, opens only once the proportional target reaches
+  the minimum and stays inside drift, age and capacity limits. Cancel on
+  reduction, flip, deselection or expiry. Do not join legacy adds accidentally.
+- Reuse a single lot, tick, fee and minimum-order normalization step for
+  paper and live. Validate capacity again against the final normalized wire
+  values and reservations. Property tests must cover tiny residual flips,
+  split fills, large lot steps, changes of collateral and pending orders.
+  Simulate caps across correlated directional exposures before promoting.
+
+### 6. P0 - Create a credible live-equivalent control
+
+- [copy_parity.py](../backend/app/services/copy_parity.py) records one
+  outstanding shared-market rule. Use one owner per account and market in
+  the control. Keep same-side cross sharing as an explicit experiment.
+  Include size rounding, partial exits, submission deadlines, risk prices,
+  funding and fallback fills in the next parity review. Correct the broad
+  parity claims in the overview and README when rolling out the control.
+- Add `live_trading_limit_slippage_bps` to [copy_policy.py](../backend/app/services/copy_policy.py).
+  It changes the paper IOC limit but is absent from the setting list.
+  At mid 100 and ask 100.15, limits of 10 and 20 bps produced zero and one
+  unit respectively under the same fingerprint. Test this pair and every
+  decision-affecting setting. Version market metadata, fees, reference
+  capital, scoring inputs and experiment parameters alongside the policy.
+- Build a differential test harness. Feed identical source events and
+  snapshots to paper and a recording live adapter with no signer or network.
+  Compare eligibility, reason, side, normalized quantity, limit, reservations,
+  exit-only handling and retry disposition. Every divergence must be
+  eliminated or registered and shown to the operator. Test reconnects,
+  duplicate delivery, uncertain orders, stale reconciliation and restarts.
+
+### 7. P1 - Record what was known at each decision
+
+The [score backtest](../backend/app/services/score_backtest_service.py)
+selects the cutoff day's score. [Scoring](../backend/app/services/wallet_score_service.py)
+overwrites the daily row with the latest score. Outcomes start at midnight
+that same day. The test can credit trades that already influenced selection.
+It also uses whole closed-trade PnL, including positions opened earlier,
+misses open losses, may divide by current equity, and can replace unevaluable
+top picks with lower ranks. Snapshot capital prefers average account value.
+Recomputation uses today's fee information. Several policy generations and
+discovery changes share one score series.
+
+1. Append a score run, data cutoff, completion time, universe membership,
+   admission reason, each candidate's features and freshness, score, policy,
+   rank, eligibility, retain/drop reason and actual slot. Store both observed
+   and effective times. Index by run, wallet and availability. Keep daily
+   summaries as derived views. Store immutable account and source lifecycles.
+2. Require all inputs to have been available **before** the simulated
+   decision. As a temporary diagnostic use the previous completed UTC day.
+   Never backfill with present equity or fee terms in a confirmatory test.
+   Freeze selection before measuring coverage. Publish missing and censored
+   outcomes. Keep observing a sampled control group and archived selections
+   through the entire horizon. Flag incomplete imported histories, unmatched
+   exits, pre-existing positions, inactive intervals and data-source outages.
+3. Keep a reproducible manifest of source fills, score inputs, market data
+   and time boundaries. Use a strict replay clock. Append a huge profitable
+   future trade in a fixture and assert all earlier scores, orders and
+   selections remain byte-identical. An open loss must affect end equity.
+   Compare the same run twice with identical manifests and seeds.
+
+### 8. P1 - Attribute performance and skipped opportunities
+
+- Store event times for exchange fill, first receipt, queue admission, pricing,
+  decision, submission, confirmation and actual simulated execution. Store
+  monotonic stage durations for latency. `load_execution_market_prices`
+  already sleeps for configured latency. `filled_at` uses source time and
+  `created_at` defaults to transaction time. Neither measures confirmation.
+  Add a decision-time deadline in addition to the ingestion check and
+  existing live intent TTL. No deadline should suppress an exit.
+- At each policy boundary snapshot cash, inventory, accrued funding, marks,
+  pending orders, loss windows and selection. Tag carried positions with
+  origin policy and current exit policy. Track retained exposure separately.
+  Report total return, return since policy switch, peak drawdown, worst
+  rolling loss, time underwater, turnover, gross/net and concentration by
+  direction, source, coin and common underlying. Split realized, change in
+  unrealized, fees and signed funding. Reconcile their sum to equity change.
+  Execution shortfall is already in fills. Do not subtract it twice.
+- Keep each skip reason and original requested size, with a lifecycle ID.
+  Group scale-ins and partial exits. Compute fill and rejection ratios per
+  eligible opening, not all source events. For a missed trade record the
+  next executable book and simulate its entire path in an isolated branch
+  of the same account. Include displaced trades, conflicts and risk pauses.
+  Unknown liquidity stays unknown. Do not promote a wider price limit on the
+  basis of profitable source fills alone.
+- For historical data show portfolio marks and data quality together. The
+  standard account displays cash plus unrealized PnL. Persisted allocation
+  amounts use the cash-like account field while entry sizing uses marked
+  equity. Use one explicit valuation in the API and UI. Show margin usage
+  and notional headroom separately. Mirror pause, exit-only, disabled and
+  pending-close states. Test a falling open position with rising cash.
+
+### 9. P2 - Test selection separately from sizing
+
+Run these comparisons in order. Settings below are proposed research
+choices. Freeze them in a manifest before observing the test period.
+
+| Study | Fixed conditions | One change | Decision metric |
+|---|---|---|---|
+| A. Ranking | Same eligible universe, ten-slot budget, turnover and execution rules | Current top ten vs ranks 11-20 and 1,000 seeded random selections | Paired weekly net equity return and downside |
+| B. Rounding | Same selected wallets and fills, fresh equal balances in each pair | Minimum opening vs accumulated target from item 5 | Excess notional, net return, missed trades, drawdown |
+| C. Retained risk | Same entry policy and identical flat starts | Follow source vs existing retained-source timeout experiment at 24 h, then a separate 72 h trial | Time held, tail loss and forced-exit costs |
+| D. Diversification | Same selection pool and risk budget | Equal shares vs capped clusters of similar exposures | Worst week, drawdown, net return and largest source contribution |
+| E. Selection features | Same capital, costs and turnover | Current score vs a simple cost screen and then a shrinkage estimate of copied returns | Out-of-sample net return after costs |
+
+Use the existing paper experiment infrastructure for B and C. A second
+account currently shares source selection, so A, D and E need independent
+selection state. Do not compare live subscriptions against slow historical
+polls. Capture comparable data or run all variants on a common delayed
+stream with identical observation rules. Record the excluded share. Reserve
+live slots and API capacity for real exits. Run large resamples offline on a
+read-only export. No new VPS workers are needed for random portfolios.
+
+For D, estimate co-movement from aligned, marked source returns known at
+selection, plus overlap in market and signed exposure. Require enough
+overlapping observations, shrink noisy estimates and stress a common shock
+when coverage is sparse. Predefine the cap and leave unused budget in cash.
+For E, compute virtual copied returns at each capital tier. The current
+shared score uses one reference amount or the largest active live account.
+Shrink short records toward the eligible group. Check concentration by
+wallet family, market, time and direction. Include turnover and copy costs.
+Discard features that fail successive held-out periods.
+
+### 10. P2 - Define when to stop or advance
+
+1. Use existing data for diagnostics. Freeze one candidate and one primary
+   comparison before new data arrives. Use expanding training windows,
+   a gap at least as long as any overlapping forward label, and untouched
+   subsequent test blocks. Keep a final holdout. Log each trial, including
+   rejected variants. Repeated tuning restarts the holdout.
+2. A proposed first review is after 12 non-overlapping weeks and 100 closed
+   source lifecycles, whichever takes longer. These are review minima,
+   not proof of significance. Keep collecting if there are too few
+   independent market regimes, a large coverage gap or wide intervals.
+   No claim of independent samples from wallets copying the same market.
+3. Compare marked equity after fees, funding and execution. Report against
+   cash and a risk-matched passive benchmark for context. Resample paired
+   calendar blocks with wallets kept together. Report a 95% interval and
+   sensitivity to block length. Adjust for multiple comparisons if several
+   variants are eligible for promotion. Re-run without the best wallet and
+   week, with doubled observed slippage, p95 delays and missing liquidity.
+4. Require positive net performance and a positive lower bound on incremental
+   return against the predeclared control, within a pre-agreed absolute loss
+   budget under stress. A tiny sample, dependence on one source, uncovered
+   losses or a failed engineering gate means continue paper or simplify.
+   If ranking adds no measurable value, retain only the simplest defensible
+   filters and retest. Cash is a valid outcome.
+5. Before considering real funds require zero unexplained balance differences,
+   no unresolved parity findings, a successful recovery drill, fresh
+   reconciliation, alert delivery and a documented loss budget. Simulate
+   exchange rejection, stale marks, disconnects, pending orders and close-all.
+   Require separate human authorization. No automatic live promotion.
+
+### 11. Operations - Lower contention and observe actual delays
+
+- The paper mirror upsert accounted for about 63% of cumulative statement
+  time in the observed Postgres statistics, including potential lock waits.
+  Roughly 51 million single-fill lookups occurred since the statistics reset.
+  Profile transaction traces before blaming CPU or adding infrastructure.
+  [refresh_copy_allocations](../backend/app/services/paper_trading_service.py)
+  syncs accounts and upserts allocations even when unchanged. Move projection
+  writes to changes, batch keys, skip unchanged rows and prefetch decisions
+  per page. Keep unique constraints as the concurrency guard. Compare
+  `pg_stat_statements` deltas per 1,000 new events on the same recorded burst.
+- Priority budget goes to exits and reconciliation, then entries, then
+  scoring and discovery. Keep one stable account lock order. Fetch network
+  data outside business transactions. Test with 10x a recorded burst,
+  a reconnect and a concurrent refresh. Initial targets are zero lost or
+  duplicated events, zero deadlocks, at least 90% fewer redundant lookups
+  and p95 receipt-to-decision under two seconds for connected sources.
+  Alert on any pending exit older than 10 seconds, with a separate recovery
+  dashboard for polled sources. Tune thresholds from measured distributions.
+- Track rate-limit responses, source coverage, stale slot duration, fallback
+  activation, reconnect reason and recovery time. Separate expected session
+  expiry from transport loss. Monitor memory pressure, swap activity, disk
+  growth, backup age and DB waits. Historical counters need time deltas.
+- Verify encrypted backups outside the VPS, publish dumps atomically after
+  validation and restore the latest dump regularly to isolated Postgres.
+  Verify revision, row counts, ledger equality and a read-only dashboard
+  smoke test. Keep signers and trading workers disconnected. Record restore
+  time and recoverable data age. Define tolerated loss and downtime before
+  going live. Sampled local dumps do not prove off-host recovery.
+- Keep authentication mandatory, network exposure limited to the proxy
+  and signing credentials limited to the required services. Verify container
+  privileges, credential rotation and alert routing in a separate operations
+  review. The deploy timer can rebuild even for documentation-only changes.
+  Add a tested docs-only fast path and require worker heartbeats, functioning
+  recovery and fresh price coverage after deployment.
+
+### 12. Maintainability and dashboard
+
+Extract the replay cursor, selection query, accounting projection and book
+adapter from the large paper service one tested boundary at a time. Move
+selection out of the paper namespace because live consumes it too. Keep
+score calculation pure and separate storage, reporting and reconstruction.
+Introduce a typed valuation snapshot shared by both engines. Avoid a new
+service boundary until profiling shows a reason.
+
+Show decision age, unpriced inventory, held exposure from former sources,
+cash reconciliation and policy comparability next to marked equity. Let a
+user drill from a portfolio loss to a position, source decision, raw timing
+and reason for retaining it. Keep experiment results visibly separate.
+Test account switching, stale data, disabled accounts, multiple policies,
+keyboard navigation and an unavailable backend. Update overview, risk model,
+architecture, runbook, changelog and tests with each shipped change.
+
+## Verification for this review
+
+Local checks on the reviewed code included Ruff lint and format, compilation,
+mypy, 927 regular backend passes with 159 skips, a separate disposable
+Postgres and Redis run with 160 integration passes, frontend lint, type
+checking and 225 frontend passes. Counts overlap across invocations.
+FastAPI emitted an OpenTelemetry deprecation warning. The concurrency
+reproduction used an additional disposable local database. No production
+write or live order was needed. Production build, dependency audits, real
+exchange conformance, browser workflow tests and restore drills are outside
+these results.
