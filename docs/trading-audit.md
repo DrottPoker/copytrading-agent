@@ -1,7 +1,7 @@
 # Trading audit and implementation plan
 
 Reviewed on 2026-12-11 against `16ed04e` and schema `d4e6f8a0b2c3`.
-This is a proposed work sequence. No trading rule has changed. Production
+Findings describe the audited revision. Progress notes track later fixes. Production
 account amounts and source identifiers are kept outside the repository.
 [Measurement queries](audit-measurements.md) describe the evidence and its limits.
 
@@ -47,15 +47,24 @@ in shadow mode and retain the prior reader until reconciliation passes.
 
 ### 1. P0 - Prevent lost account updates and reconcile balances
 
-**Reproduced.** In [paper_trading_service.py](../backend/app/services/paper_trading_service.py)
-`process_paper_copy_fills` loads ORM accounts, awaits market data, then
-selects them again with `FOR UPDATE`. The session reuses the loaded objects.
+**Reproduced at 16ed04e.** In [paper_trading_service.py](../backend/app/services/paper_trading_service.py)
+`process_paper_copy_fills` loaded ORM accounts, awaited market data, then
+selected them again with `FOR UPDATE`. The session reused the loaded objects.
 Locking serializes database writers but leaves the earlier attributes in
 memory. The advisory lock is per source. Two different sources share a cash
 balance. A local Postgres test using the real account loader, source locks and
 `apply_account_fee` produced 998 instead of 994. The production ledger also
 differs from stored cash on three accounts. The cause of those historical
 differences cannot be assigned from the available evidence.
+
+**Progress in engine 2026-12-11.** The concurrency fix and regression tests
+cover the stale account and position reads in items 1 and 2. Two independent
+writers now leave 994 in cash and 6 in fees in the reproduction. Tests also
+cover a pause, a reset and restart, a source leaving the pool, a duplicate
+fill, concurrent funding, liquidation and replacement during reconciliation.
+The [transaction boundaries](architecture.md#paper-copy-simulation) changed.
+Mark quality and completeness still need the work in section 4. Items 3 and
+4 below remain open. No historical balances have been adjusted.
 
 1. Load only immutable keys for preflight. End that transaction before I/O.
    In a fresh short transaction lock source then accounts in stable order,

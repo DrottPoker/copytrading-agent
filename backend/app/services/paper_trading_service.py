@@ -1,13 +1,13 @@
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, literal, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, delete, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -589,12 +589,7 @@ async def close_paper_position_manually(
     )
     # Accounts lock before positions, the same order as the copy engine and the
     # paper risk loop, so a manual close cannot deadlock with them.
-    account = await session.scalar(
-        select(PaperTradingAccount)
-        .where(PaperTradingAccount.key == position_snapshot.account_key)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    account = await lock_paper_account(session, account_key=position_snapshot.account_key)
     if account is None:
         raise PaperPositionCloseUnavailableError("Paper account is unavailable.")
     # The unlocked snapshot above may be stale; reload the locked row's values.
@@ -846,11 +841,7 @@ async def run_paper_hard_stops(
             (await session.scalars(select(PaperPosition.account_key).distinct())).all()
         )
         for account_key in account_keys:
-            account = await session.scalar(
-                select(PaperTradingAccount)
-                .where(PaperTradingAccount.key == account_key)
-                .with_for_update()
-            )
+            account = await lock_paper_account(session, account_key=account_key)
             if account is None:
                 continue
             loss_state = await paper_account_loss_state(
@@ -1746,23 +1737,6 @@ async def process_paper_copy_fills(
     ):
         return CopyBatchResult()
 
-    normalized_source_wallet = source_wallet.lower()
-    allocations = await copy_allocations(
-        session,
-        settings=resolved_settings,
-        cache=allocation_cache,
-    )
-    allocation = allocations.get(normalized_source_wallet)
-    if allocation is None:
-        return CopyBatchResult(skipped_fills=len(fills))
-
-    accounts = await load_paper_accounts_for_source_copy(
-        session,
-        source_wallet=normalized_source_wallet,
-    )
-    if not accounts:
-        return CopyBatchResult(skipped_fills=len(fills))
-
     if client is None:
         async with HyperliquidClient(resolved_settings) as hyperliquid_client:
             return await process_paper_copy_fills(
@@ -1778,6 +1752,23 @@ async def process_paper_copy_fills(
                 fee_schedule=fee_schedule,
             )
 
+    normalized_source_wallet = source_wallet.lower()
+    allocations = await copy_allocations(
+        session,
+        settings=resolved_settings,
+        cache=allocation_cache,
+    )
+    allocation = allocations.get(normalized_source_wallet)
+    if allocation is None or not await session.scalar(
+        select(PaperTradingAccount.key)
+        .where(paper_source_account_filter(normalized_source_wallet))
+        .limit(1)
+    ):
+        await session.commit()
+        return CopyBatchResult(skipped_fills=len(fills))
+
+    # Release allocation writes before pricing. Load mutable accounts only after pricing.
+    await session.commit()
     source_account_states_task = asyncio.create_task(
         load_source_account_states(
             client=client,
@@ -1812,6 +1803,7 @@ async def process_paper_copy_fills(
     open_coins = set((await session.scalars(select(PaperPosition.coin).distinct())).all())
     missing_coins = open_coins - set(risk_mark_prices)
     if missing_coins:
+        await session.commit()
         risk_mark_prices.update(
             await load_mark_prices(client=client, coins=missing_coins, price_cache=price_cache)
         )
@@ -1823,10 +1815,9 @@ async def process_paper_copy_fills(
         overrides=first_observed_at_by_fill_id,
     )
     await lock_paper_source_mutation(session, source_wallet=normalized_source_wallet)
-    accounts = await load_paper_accounts_for_source_copy(
+    accounts = await lock_paper_accounts_for_source_copy(
         session,
         source_wallet=normalized_source_wallet,
-        for_update=True,
     )
     if not accounts:
         # End the transaction: the source lock must not outlive this source.
@@ -1837,6 +1828,9 @@ async def process_paper_copy_fills(
             WatchedWallet.address == normalized_source_wallet
         )
     )
+    # A cached selection can have ended during pricing. Keep its exits eligible.
+    if source_selected_at is None and allocation.active:
+        allocation = replace(allocation, active=False)
 
     processed = 0
     skipped = 0
@@ -2262,44 +2256,47 @@ async def reconcile_open_paper_positions_for_source(
     so a late close fill can still arrive, exactly as live waits for it.
     """
 
-    positions = await load_open_paper_positions_for_source(
-        session,
-        source_wallet=source_wallet,
+    inventory = await session.execute(
+        select(PaperPosition.id, PaperPosition.coin).where(
+            PaperPosition.source_wallet == source_wallet
+        )
     )
-    if not positions:
+    coins_by_id = {row.id: row.coin for row in inventory}
+    if not coins_by_id:
+        await session.commit()
         return CopyBatchResult()
 
     await refresh_copy_allocations(session, settings=settings)
-    allocations = await load_paper_copy_allocations_for_source(
-        session,
-        source_wallet=source_wallet,
-    )
-    market_prices = await load_open_position_market_prices(client=client, positions=positions)
+    await session.commit()
+    coins = set(coins_by_id.values())
+    market_prices = await load_mark_prices(client=client, coins=coins)
     source_states = await load_source_account_states_for_positions(
         client=client,
         source_wallet=source_wallet,
-        positions=positions,
+        coins=coins,
     )
-    fee_terms = await MARKET_FEE_SCHEDULE.terms_for(client, {p.coin for p in positions})
+    fee_terms = await MARKET_FEE_SCHEDULE.terms_for(client, coins)
 
     await lock_paper_source_mutation(session, source_wallet=source_wallet)
     accounts = {
         account.key: account
-        for account in await load_paper_accounts_for_source_copy(
+        for account in await lock_paper_accounts_for_source_copy(
             session,
             source_wallet=source_wallet,
-            for_update=True,
         )
     }
-    positions = await load_open_paper_positions_for_source(
-        session,
-        source_wallet=source_wallet,
-        for_update=True,
+    # A replacement opened during pricing needs a new source observation.
+    positions = await lock_open_paper_positions_for_source(
+        session, source_wallet=source_wallet, position_ids=coins_by_id.keys()
     )
     if not positions:
         await session.commit()
         return CopyBatchResult()
 
+    allocations = await load_paper_copy_allocations_for_source(
+        session,
+        source_wallet=source_wallet,
+    )
     resolved_now = now or datetime.now(UTC)
     result = CopyBatchResult()
     updated_accounts: set[str] = set()
@@ -2357,19 +2354,19 @@ async def reconcile_open_paper_positions_for_source(
     )
 
 
-async def load_open_paper_positions_for_source(
+async def lock_open_paper_positions_for_source(
     session: AsyncSession,
     *,
     source_wallet: str,
-    for_update: bool = False,
+    position_ids: Iterable[UUID],
 ) -> list[PaperPosition]:
     stmt = (
         select(PaperPosition)
-        .where(PaperPosition.source_wallet == source_wallet)
-        .order_by(PaperPosition.opened_at.asc(), PaperPosition.account_key.asc())
+        .where(PaperPosition.source_wallet == source_wallet, PaperPosition.id.in_(position_ids))
+        .order_by(PaperPosition.opened_at, PaperPosition.account_key, PaperPosition.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if for_update:
-        stmt = stmt.with_for_update()
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
@@ -2381,6 +2378,7 @@ async def load_paper_copy_allocations_for_source(
 ) -> dict[str, CopySourceAllocation]:
     result = await session.execute(
         select(PaperCopyAllocation, WatchedWallet.label)
+        .execution_options(populate_existing=True)
         .outerjoin(WatchedWallet, WatchedWallet.address == PaperCopyAllocation.source_wallet)
         .where(PaperCopyAllocation.source_wallet == source_wallet)
     )
@@ -2404,11 +2402,11 @@ async def load_source_account_states_for_positions(
     *,
     client: HyperliquidClient,
     source_wallet: str,
-    positions: list[PaperPosition],
+    coins: set[str],
 ) -> dict[str, SourceAccountState]:
     states: dict[str, SourceAccountState] = {}
     unified_equity_cache: UnifiedEquityCache = {}
-    for dex in sorted({dex_from_coin(position.coin) for position in positions}):
+    for dex in sorted({dex_from_coin(coin) for coin in coins}):
         states[dex] = await load_source_account_state(
             client=client,
             source_wallet=source_wallet,
@@ -2989,7 +2987,11 @@ async def sync_paper_trading_accounts(
     account_configs = list(settings.paper_copy_accounts)
     account_keys = [account.key for account in account_configs]
     existing_result = await session.execute(
-        select(PaperTradingAccount).where(PaperTradingAccount.key.in_(account_keys))
+        select(PaperTradingAccount)
+        .where(PaperTradingAccount.key.in_(account_keys))
+        .order_by(PaperTradingAccount.key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     existing_by_key = {account.key: account for account in existing_result.scalars().all()}
 
@@ -3022,10 +3024,12 @@ async def sync_paper_trading_accounts(
         )
 
     result = await session.execute(
-        select(PaperTradingAccount).order_by(
+        select(PaperTradingAccount)
+        .order_by(
             PaperTradingAccount.created_at.asc(),
             PaperTradingAccount.key.asc(),
         )
+        .execution_options(populate_existing=True)
     )
     accounts = list(result.scalars().all())
     await sync_paper_trading_account_mirrors(
@@ -3096,9 +3100,7 @@ async def delete_paper_trading_account(
     settings: Settings,
 ) -> None:
     await sync_paper_trading_accounts(session, settings=settings)
-    account = await session.scalar(
-        select(PaperTradingAccount).where(PaperTradingAccount.key == account_key).with_for_update()
-    )
+    account = await lock_paper_account(session, account_key=account_key)
     if account is None:
         raise PaperAccountDeleteNotFoundError("Paper account was not found.")
 
@@ -3212,9 +3214,7 @@ async def reset_paper_trading_account_balance(
     settings: Settings,
 ) -> PaperTradingAccount:
     await sync_paper_trading_accounts(session, settings=settings)
-    account = await session.scalar(
-        select(PaperTradingAccount).where(PaperTradingAccount.key == account_key).with_for_update()
-    )
+    account = await lock_paper_account(session, account_key=account_key)
     if account is None:
         raise PaperAccountResetNotFoundError("Paper account was not found.")
     if account.enabled:
@@ -3288,9 +3288,7 @@ async def set_paper_trading_account_enabled(
     now: datetime | None = None,
 ) -> PaperTradingAccount:
     await sync_paper_trading_accounts(session, settings=settings)
-    account = await session.scalar(
-        select(PaperTradingAccount).where(PaperTradingAccount.key == account_key).with_for_update()
-    )
+    account = await lock_paper_account(session, account_key=account_key)
     if account is None:
         raise PaperAccountControlNotFoundError("Paper account was not found.")
 
@@ -3521,44 +3519,42 @@ def paper_retained_status_reason(
     return "existing_exposure_only"
 
 
-async def load_enabled_paper_accounts(
-    session: AsyncSession,
-    *,
-    for_update: bool = False,
-) -> list[PaperTradingAccount]:
-    stmt = (
+async def lock_paper_account(
+    session: AsyncSession, *, account_key: str
+) -> PaperTradingAccount | None:
+    return await session.scalar(
         select(PaperTradingAccount)
-        .where(PaperTradingAccount.enabled.is_(True))
-        .order_by(PaperTradingAccount.key.asc())
+        .where(PaperTradingAccount.key == account_key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if for_update:
-        stmt = stmt.with_for_update()
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
 
 
-async def load_paper_accounts_for_source_copy(
-    session: AsyncSession,
-    *,
-    source_wallet: str,
-    for_update: bool = False,
-) -> list[PaperTradingAccount]:
-    normalized_source_wallet = source_wallet.lower()
+def paper_source_account_filter(source_wallet: str) -> ColumnElement[bool]:
     open_exposure_exists = (
         select(PaperPosition.id)
         .where(
             PaperPosition.account_key == PaperTradingAccount.key,
-            PaperPosition.source_wallet == normalized_source_wallet,
+            PaperPosition.source_wallet == source_wallet.lower(),
         )
         .exists()
     )
+    return or_(PaperTradingAccount.enabled.is_(True), open_exposure_exists)
+
+
+async def lock_paper_accounts_for_source_copy(
+    session: AsyncSession,
+    *,
+    source_wallet: str,
+) -> list[PaperTradingAccount]:
+    # A lock alone leaves older ORM values in a reused session.
     stmt = (
         select(PaperTradingAccount)
-        .where(or_(PaperTradingAccount.enabled.is_(True), open_exposure_exists))
+        .where(paper_source_account_filter(source_wallet))
         .order_by(PaperTradingAccount.key.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if for_update:
-        stmt = stmt.with_for_update()
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
@@ -3727,7 +3723,9 @@ async def apply_open_part(
     account_positions = list(
         (
             await session.scalars(
-                select(PaperPosition).where(PaperPosition.account_key == account.key)
+                select(PaperPosition)
+                .where(PaperPosition.account_key == account.key)
+                .execution_options(populate_existing=True)
             )
         ).all()
     )
@@ -4376,6 +4374,7 @@ async def load_paper_position(
             PaperPosition.coin == coin,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
 
@@ -4389,6 +4388,7 @@ async def load_other_source_paper_positions(
     """Other sources' open positions in one account and coin, the market owner first."""
     result = await session.scalars(
         select(PaperPosition)
+        .execution_options(populate_existing=True)
         .where(
             PaperPosition.account_key == account_key,
             PaperPosition.coin == coin,

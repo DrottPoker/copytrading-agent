@@ -34,10 +34,12 @@ from app.services.copy_types import CopyBatchResult, CopySourceAllocation
 from app.services.market_fees import MarketFeeTerms
 from app.services.paper_execution_simulator import parse_order_book
 from app.services.paper_risk_service import (
-    apply_paper_funding,
+    PaperRiskLoopState,
+    apply_account_fee,
     paper_entry_risk_reason,
     record_paper_equity_snapshots,
     run_paper_liquidations,
+    run_paper_risk_once,
 )
 from app.services.paper_trading_service import (
     apply_close_part,
@@ -462,11 +464,61 @@ async def test_cross_positions_liquidate_only_when_the_account_runs_out(
 
 
 @pytest.mark.asyncio
+async def test_liquidation_refreshes_both_balance_and_inventory_under_lock(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with integration_sessionmaker() as risk:
+        held = position()
+        await seed(risk, held)
+        cached = await risk.get(PaperTradingAccount, ACCOUNT)
+        assert cached is not None
+        async with integration_sessionmaker() as writer:
+            row = await writer.get(PaperTradingAccount, ACCOUNT, with_for_update=True)
+            reduced = await writer.get(PaperPosition, held.id, with_for_update=True)
+            assert row is not None and reduced is not None
+            apply_account_fee(row, Decimal("4"))
+            reduced.size = Decimal("0.5")
+            reduced.notional_usd = Decimal("50")
+            reduced.margin_usd = Decimal("5")
+            await writer.commit()
+
+        assert (
+            await run_paper_liquidations(
+                risk,
+                mark_prices={"BTC": Decimal("85")},
+                max_leverages={"BTC": 40},
+                settings=settings(),
+                now=NOW,
+            )
+            == 1
+        )
+        await risk.commit()
+
+    async with integration_sessionmaker() as reader:
+        saved = await reader.get(PaperTradingAccount, ACCOUNT)
+        assert saved is not None
+        assert saved.cash_balance_usd == 991
+        assert saved.fee_usd == 4
+        assert saved.realized_pnl_usd == -5
+        assert await reader.scalar(select(PaperCopyFill.size)) == Decimal("0.5")
+
+
+@pytest.mark.asyncio
 async def test_funding_is_charged_once_per_position_and_hour(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
     class FundingClient:
+        async def all_mids(self) -> dict[str, str]:
+            return {"BTC": "100"}
+
         async def funding_history(self, *, coin: str, start_time_ms: int) -> list[dict]:
+            # A different worker can write the account while history is in flight.
+            async with integration_sessionmaker() as writer:
+                row = await writer.scalar(select(PaperTradingAccount).with_for_update(nowait=True))
+                assert row is not None
+                if row.fee_usd == 0:
+                    apply_account_fee(row, Decimal("4"))
+                await writer.commit()
             return [
                 {
                     "coin": coin,
@@ -478,22 +530,20 @@ async def test_funding_is_charged_once_per_position_and_hour(
 
     async with integration_sessionmaker() as session:
         await seed(session, position(margin_mode="cross", size=Decimal("2")))
-        first = await apply_paper_funding(
-            session,
+
+    async def risk_after_restart() -> int:
+        result = await run_paper_risk_once(
+            integration_sessionmaker,
             client=FundingClient(),  # type: ignore[arg-type]
-            mark_prices={"BTC": Decimal("100")},
-            settings=settings(),
-            now=NOW,
+            settings=settings(paper_copy_liquidation_enabled=False),
+            state=PaperRiskLoopState(max_leverages_loaded_at=NOW),
+            now=NOW + timedelta(minutes=2),
         )
-        await session.commit()
-        second = await apply_paper_funding(
-            session,
-            client=FundingClient(),  # type: ignore[arg-type]
-            mark_prices={"BTC": Decimal("100")},
-            settings=settings(),
-            now=NOW,
-        )
-        await session.commit()
+        return result.funding_payments
+
+    first = await risk_after_restart()
+    second = await risk_after_restart()
+    async with integration_sessionmaker() as session:
         paper_account = await session.get(PaperTradingAccount, ACCOUNT)
         payments = await session.scalar(select(func.count()).select_from(PaperFundingPayment))
 
@@ -501,7 +551,7 @@ async def test_funding_is_charged_once_per_position_and_hour(
     assert paper_account is not None
     # A long pays 2 * 100 * 0.0001 = 0.02 USD each hour.
     assert paper_account.funding_usd == Decimal("-0.04")
-    assert paper_account.cash_balance_usd == Decimal("999.96")
+    assert paper_account.cash_balance_usd == Decimal("995.96")
 
 
 @pytest.mark.asyncio
@@ -1011,6 +1061,48 @@ async def test_paper_closes_a_copy_its_source_left_after_the_same_grace_period_a
     assert remaining is None
     assert close_row is not None
     assert close_row.source_fill_id == f"reconcile-close:{held.id}"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_does_not_mark_a_replacement_with_an_earlier_flat_observation(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = position()
+    replacement = position(opened_at=NOW)
+
+    async def keep_allocations(*_: object, **__: object) -> dict:
+        return {}
+
+    async def source_states(**_: object) -> dict[str, SourceAccountState]:
+        assert not session.in_transaction()
+        async with integration_sessionmaker() as writer:
+            previous = await writer.get(PaperPosition, original.id, with_for_update=True)
+            assert previous is not None
+            await writer.delete(previous)
+            await writer.flush()
+            writer.add(replacement)
+            await writer.commit()
+        return {"": source_state(holds=False)}
+
+    monkeypatch.setattr(paper_trading_service, "refresh_copy_allocations", keep_allocations)
+    monkeypatch.setattr(
+        paper_trading_service, "load_source_account_states_for_positions", source_states
+    )
+    async with integration_sessionmaker() as session:
+        await seed(session, original)
+        await reconcile_open_paper_positions_for_source(
+            session,
+            source_wallet=SOURCE,
+            settings=settings(),
+            client=MidsClient(),  # type: ignore[arg-type]
+            now=NOW,
+        )
+        assert not session.in_transaction()
+    async with integration_sessionmaker() as reader:
+        remaining = await reader.scalar(select(PaperPosition))
+        assert remaining is not None and remaining.id == replacement.id
+        assert remaining.source_flat_observed_at is None
 
 
 @pytest.mark.asyncio
