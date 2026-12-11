@@ -120,7 +120,7 @@ cover 3,001 tied timestamps, restarts on each page, late data, corrections
 committed out of order, source rotation, separate activation times, both
 parts of a flip and exit retries after input retention. Corrections can
 supersede pending inputs. Completed fills are never reversed automatically.
-Partial IOC remainders remain in section 3.
+Section 3 covers partial IOC remainders.
 
 - Persist a discovery cursor per source using a stable ingestion sequence,
   plus account, activation and event-part completion keys. Use keyset pages,
@@ -139,13 +139,22 @@ Partial IOC remainders remain in section 3.
 
 ### 3. P0 - Make liquidity and exits consistent
 
-**Confirmed.** One book per coin is loaded for a batch. Each call to
+**Original finding.** One book per coin is loaded for a batch. Each call to
 [simulate_ioc_fill](../backend/app/services/paper_execution_simulator.py)
 walks that original book anew. For six distinct simultaneous SOXS close
 events each account recorded six partial fills of 0.6 at the same price and
 limit in one transaction. This is consistent with reusing displayed depth.
 Historical replenishment cannot be determined. Missing books permit a fallback
 execution price. Manual and recovery exits also have distinct pricing paths.
+
+**Implemented in engine 2026-12-11.4.** [Liquidity accounting](../backend/app/services/paper_liquidity.py)
+shares residual levels across transactions and uses exchange milliseconds
+as the available snapshot identity. [PostgreSQL tests](../backend/tests/integration/test_paper_liquidity.py)
+exercise the six-order fixture on two accounts, duplicate delivery, older
+books, residuals, manual intervention, partial flips and hard-stop recovery.
+The summary reports depletion and observed pricing gaps. Live submission
+is unchanged. Historical depth and partial exit intents cannot be rebuilt
+reliably from the old rows. Validate new observations after deployment.
 
 - Track available depth by simulation account, market, side and book sequence.
   Consume it once per level across that account's decisions. Separate paper

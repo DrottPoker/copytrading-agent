@@ -46,6 +46,14 @@ def test_order_book_levels_are_sorted_by_best_price() -> None:
     assert [level.price for level in BOOK.asks] == [Decimal("101"), Decimal("102")]
     assert parse_order_book({"levels": [[], []]}) is None
     assert parse_order_book("broken") is None
+    assert (
+        parse_order_book({"levels": [[{"px": "NaN", "sz": "1"}], [{"px": "1", "sz": "Infinity"}]]})
+        is None
+    )
+    assert (
+        parse_order_book({"levels": [[{"px": "102", "sz": "1"}], [{"px": "101", "sz": "1"}]]})
+        is None
+    )
 
 
 def test_ioc_buy_walks_the_asks_up_to_the_limit() -> None:

@@ -9,6 +9,7 @@ model those mechanics from public Hyperliquid data.
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -31,6 +32,8 @@ class BookLevel:
 class OrderBook:
     bids: tuple[BookLevel, ...]
     asks: tuple[BookLevel, ...]
+    exchange_ms: int | None = None
+    received_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,14 @@ class IocFill:
     filled_size: Decimal
     average_price: Decimal | None
     limit_price: Decimal
+    exchange_ms: int | None = None
+    received_at: datetime | None = None
+    unavailable: bool = False
+    depleted: bool = False
+
+    @property
+    def residual(self) -> Decimal:
+        return self.requested_size - self.filled_size
 
     @property
     def partial(self) -> bool:
@@ -51,7 +62,14 @@ class IocFill:
     def payload(self) -> dict[str, Any]:
         return {
             "requestedSize": str(self.requested_size),
+            "acceptedSize": str(ZERO if self.unavailable else self.requested_size),
             "filledSize": str(self.filled_size),
+            "residualSize": str(self.residual),
+            "canceledSize": str(ZERO if self.unavailable else self.residual),
+            "exchangeTimeMs": self.exchange_ms,
+            "receivedAt": self.received_at.isoformat() if self.received_at else None,
+            "unavailable": self.unavailable,
+            "depleted": self.depleted,
             "averagePrice": str(self.average_price) if self.average_price is not None else None,
             "limitPrice": str(self.limit_price),
             "partial": self.partial,
@@ -70,7 +88,15 @@ def parse_order_book(payload: Any) -> OrderBook | None:
     asks = tuple(sorted(parse_levels(levels[1]), key=lambda level: level.price))
     if not bids and not asks:
         return None
-    return OrderBook(bids=bids, asks=asks)
+    if bids and asks and bids[0].price >= asks[0].price:
+        return None
+    exchange_ms = payload.get("time")
+    return OrderBook(
+        bids=bids,
+        asks=asks,
+        exchange_ms=exchange_ms if type(exchange_ms) is int and exchange_ms > 0 else None,
+        received_at=datetime.now(UTC),
+    )
 
 
 def parse_levels(raw_levels: Any) -> list[BookLevel]:
@@ -85,7 +111,7 @@ def parse_levels(raw_levels: Any) -> list[BookLevel]:
             size = Decimal(str(raw.get("sz")))
         except InvalidOperation, TypeError, ValueError:
             continue
-        if price > ZERO and size > ZERO:
+        if price.is_finite() and size.is_finite() and price > ZERO and size > ZERO:
             levels.append(BookLevel(price=price, size=size))
     return levels
 

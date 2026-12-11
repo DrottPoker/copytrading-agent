@@ -136,13 +136,17 @@ async def close_paper_position_route(
 ) -> PaperTradingSummaryResponse:
     async with HyperliquidClient(settings) as client:
         try:
-            await close_paper_position_manually(
+            result = await close_paper_position_manually(
                 session,
                 position_id=position_id,
                 settings=settings,
                 client=client,
             )
             await session.commit()
+            if result.pending_closes:
+                raise HTTPException(
+                    status_code=409, detail="Close pending. Remaining quantity will be retried."
+                )
         except PaperPositionCloseError as exc:
             await session.rollback()
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -163,13 +167,17 @@ async def close_paper_source_positions_route(
 ) -> PaperTradingSummaryResponse:
     async with HyperliquidClient(settings) as client:
         try:
-            await close_paper_source_positions_manually(
+            result = await close_paper_source_positions_manually(
                 session,
                 source_wallet=source_wallet,
                 settings=settings,
                 client=client,
             )
             await session.commit()
+            if result.pending_closes:
+                raise HTTPException(
+                    status_code=409, detail="Close pending. Remaining quantity will be retried."
+                )
         except PaperPositionCloseError as exc:
             await session.rollback()
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

@@ -600,8 +600,11 @@ with the upstream backend response without logging credentials or request bodies
 
 ### Paper ledger and replay upgrade
 
-The current Alembic head is `f62a8c4de013`. It follows the cash ledger
-migration `e51f8c3a6021`. Verify a pre-upgrade backup and allow time for
+The current Alembic head is `0a37ef51cd24`. It adds simulated book depth
+and exit quantities after replay (`f62a8c4de013`) and the cash ledger
+(`e51f8c3a6021`). No historical partial fill is replayed automatically.
+Inspect old positions separately because later reductions may already
+have closed a historical residual. Verify a pre-upgrade backup and allow time for
 historical scans, index creation and foreign key validation. Keep old writers
 stopped during migration. The ledger backfills the current epoch from the
 starting balance and movements recorded since the latest reset or creation.
@@ -631,6 +634,13 @@ GROUP BY a.key, e.cash_usd;
 SELECT source_wallet, completed, high_water, generation, pending_since,
        last_progress_at, stalled_passes, duplicates, discovered
 FROM paper_recovery_cursors ORDER BY last_attempt_at NULLS FIRST;
+
+SELECT account_key, coin, exchange_ms, received_at, depleted_orders,
+       unpriced_since, unpriced_ms AS completed_gap_ms
+FROM paper_book_depth ORDER BY unpriced_since NULLS LAST;
+
+SELECT account_key, coin, size, manual_close_requested_at
+FROM paper_positions WHERE manual_close_requested_at IS NOT NULL;
 
 SELECT account_key, count(*), min(retry_started_at)
 FROM paper_copy_fills WHERE retry_position_id IS NOT NULL GROUP BY account_key;

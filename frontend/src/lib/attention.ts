@@ -143,6 +143,16 @@ export function buildAttentionItems({
   }
 
   const recovery = summary.recovery;
+  if (recovery?.unpricedBooks) {
+    items.push({
+      title: "Paper order book data unavailable",
+      detail: `${recovery.unpricedBooks} account markets last lacked a usable book. ` +
+        `${Math.floor((recovery.unpricedMs ?? 0) / 1000)} cumulative seconds without pricing. ` +
+        `${recovery.depletedOrders ?? 0} orders encountered depleted depth.`,
+      href: "/trading",
+      tone: "warning",
+    });
+  }
   if (recovery && (recovery.stalledPasses > 0 || recovery.pendingExits > 0)) {
     items.push({
       title: recovery.stalledPasses ? "Paper recovery needs attention" : "Paper exits are waiting for retry",

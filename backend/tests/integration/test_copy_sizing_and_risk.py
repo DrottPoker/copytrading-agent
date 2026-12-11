@@ -33,6 +33,7 @@ from app.services.live_performance_service import (
     thin_live_account_performance_snapshots,
 )
 from app.services.live_trading_constants import LIVE_EXCHANGE_SOURCE
+from app.services.paper_execution_simulator import parse_order_book
 from app.services.paper_trading_service import apply_open_part
 
 pytestmark = pytest.mark.integration
@@ -530,6 +531,12 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
             source_leverages={"HYPE": Decimal("3")},
             market_prices=prices,
             settings=settings,
+            order_book=parse_order_book(
+                {
+                    "time": int(datetime.now(UTC).timestamp() * 1000),
+                    "levels": [[{"px": "99.99", "sz": "1000"}], [{"px": "100", "sz": "1000"}]],
+                }
+            ),
             first_observed_at=datetime.now(UTC),
         )
         await session.flush()
@@ -599,6 +606,12 @@ async def test_paper_sources_share_a_coin_only_on_one_side_in_cross_margin(
             source_leverages={coin: Decimal(leverage)},
             market_prices=prices,
             settings=settings,
+            order_book=parse_order_book(
+                {
+                    "time": int(datetime.now(UTC).timestamp() * 1000),
+                    "levels": [[{"px": "99.99", "sz": "1000"}], [{"px": "100", "sz": "1000"}]],
+                }
+            ),
             first_observed_at=datetime.now(UTC),
             source_account_state=SourceAccountState(
                 dex="",

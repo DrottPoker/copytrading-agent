@@ -1654,16 +1654,33 @@ a skip.
 `paper_execution_simulator.py` holds pure functions for the simulated market,
 and `paper_risk_service.py` applies them to stored paper state.
 
-- Order book fills: with `paper_copy_order_book_fills`, each paper order fills
-  against the Hyperliquid `l2Book` for the coin like a live IOC order. The
-  limit is the execution mid plus or minus `live_trading_limit_slippage_bps`,
-  the order walks the book levels up to that limit, and the fill price is the
-  volume-weighted average. A partial fill keeps the filled part, as a live IOC
-  order does. An order with nothing inside the limit is recorded as the skip
-  `paper_ioc_unfilled`; for an exit that skip is retried by paper recovery, as
-  live retries an IOC exit that found no match. When no book is available,
-  paper falls back to the fixed slippage model. The fill details are stored in
-  `raw_payload.orderBookFill`.
+- With `paper_copy_order_book_fills`, copied orders, dashboard closes,
+  time limits, hard stops and source-flat reconciliation all consume
+  `paper_book_depth`. The source and account locks serialize inventory
+  changes. Each account gets independent bids and asks per coin. Level
+  debits, fills and cash changes commit together. The limit uses the observed
+  mid and `live_trading_limit_slippage_bps`. Price and fees use the actual
+  simulated volume-weighted execution.
+- The [L2 event](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions)
+  supplies exchange time without a sequence number. Equal milliseconds
+  share depth even across workers. An older timestamp cannot replace it.
+  A newer snapshot replaces both sides, which cannot prove actual
+  replenishment. Exchange and receipt ages use
+  `trading_copy_market_price_cache_stale_seconds`, allowing exchange time
+  up to one second ahead. After waiting for locks, refresh expired books
+  once outside the transaction and reload inventory. Recheck at execution.
+- `raw_payload.paper.orderBookFill` records the limit, prices, timestamps
+  and requested, accepted, filled, residual and canceled sizes. Acceptance
+  means the simulation had a usable snapshot. An unavailable book accepts
+  zero. Explicitly disabling book fills selects `modeled_slippage`.
+- Partial source exits reserve only the residual against the position UUID.
+  Recovery retains the financial row and writes a linked IOC attempt. A
+  repeated close ratio cannot multiply the residual. Position deletion
+  invalidates its retries. Dashboard requests stay on the original position.
+  Each recovery turn attempts up to 25 manual and 25 copied exits per source,
+  further capped by the source page limit. Hard stops remain latched until
+  flat and require an explicit restart. Source-flat and time-limit exits
+  recheck their own conditions.
 - Margin mode: paper positions copy the source's cross or isolated margin mode
   from Hyperliquid `clearinghouseState`, defaulting to cross.
 - Funding: with `paper_copy_funding_enabled`, the paper risk loop reads

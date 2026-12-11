@@ -1795,7 +1795,23 @@ class PaperCopyAllocation(Base, UpdatedAtMixin):
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 
+class PaperBookDepth(Base):
+    __tablename__ = "paper_book_depth"
+    account_key: Mapped[str] = mapped_column(
+        ForeignKey("paper_trading_accounts.key"), primary_key=True
+    )
+    coin: Mapped[str] = mapped_column(Text, primary_key=True)
+    exchange_ms: Mapped[int | None] = mapped_column(BigInteger)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bids: Mapped[list[list[str]]] = mapped_column(JSONB, server_default=text("'[]'"))
+    asks: Mapped[list[list[str]]] = mapped_column(JSONB, server_default=text("'[]'"))
+    depleted_orders: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    unpriced_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unpriced_ms: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
 class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
+    manual_close_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __tablename__ = "paper_positions"
     __table_args__ = (
         ForeignKeyConstraint(
@@ -1903,6 +1919,8 @@ class PaperCopyFill(Base, TimestampMixin):
     )
     balance_epoch: Mapped[int | None] = mapped_column(BigInteger)
     activation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_size: Mapped[Decimal | None] = mapped_column(Numeric)
+    retry_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_position_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("paper_positions.id", ondelete="SET NULL")

@@ -67,6 +67,7 @@ PRICES = ExecutionMarketPrices(prices={"BTC": Decimal("100")}, sources={"BTC": "
 def settings(**overrides: object) -> Settings:
     values: dict = {
         "_env_file": None,
+        "paper_copy_order_book_fills": False,
         "paper_copy_slippage_bps": Decimal("0"),
         "paper_copy_latency_ms": 0,
         "paper_copy_fee_rate": Decimal("0"),
@@ -665,14 +666,18 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
 ) -> None:
     thin_book = parse_order_book(
         {
+            "time": int(datetime.now(UTC).timestamp() * 1000) - 1,
             "levels": [
                 [{"px": "99", "sz": "5"}],
                 [{"px": "100", "sz": "0.5"}, {"px": "105", "sz": "9"}],
-            ]
+            ],
         }
     )
     empty_book = parse_order_book(
-        {"levels": [[{"px": "99", "sz": "5"}], [{"px": "110", "sz": "9"}]]}
+        {
+            "time": int(datetime.now(UTC).timestamp() * 1000),
+            "levels": [[{"px": "99", "sz": "5"}], [{"px": "110", "sz": "9"}]],
+        }
     )
     async with integration_sessionmaker() as session:
         await seed(session)
@@ -687,7 +692,7 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
             source_perp_equity=Decimal("10000"),
             source_leverages={"BTC": Decimal("10")},
             market_prices=PRICES,
-            settings=settings(),
+            settings=settings(paper_copy_order_book_fills=True),
             first_observed_at=datetime.now(UTC),
             source_account_state=source_state(holds=True),
             order_book=thin_book,
@@ -710,7 +715,7 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
             source_perp_equity=Decimal("10000"),
             source_leverages={"BTC": Decimal("10")},
             market_prices=PRICES,
-            settings=settings(),
+            settings=settings(paper_copy_order_book_fills=True),
             first_observed_at=datetime.now(UTC),
             source_account_state=source_state(holds=True),
             order_book=empty_book,
@@ -922,8 +927,18 @@ async def test_paper_exits_close_fully_on_a_final_source_close_and_combine_small
 async def test_an_exit_the_book_cannot_fill_is_retried_like_a_live_ioc_exit(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    no_bids = parse_order_book({"levels": [[{"px": "90", "sz": "5"}], [{"px": "101", "sz": "5"}]]})
-    bids = parse_order_book({"levels": [[{"px": "100", "sz": "5"}], [{"px": "101", "sz": "5"}]]})
+    no_bids = parse_order_book(
+        {
+            "time": int(datetime.now(UTC).timestamp() * 1000) - 1,
+            "levels": [[{"px": "90", "sz": "5"}], [{"px": "101", "sz": "5"}]],
+        }
+    )
+    bids = parse_order_book(
+        {
+            "time": int(datetime.now(UTC).timestamp() * 1000),
+            "levels": [[{"px": "100", "sz": "5"}], [{"px": "101", "sz": "5"}]],
+        }
+    )
     async with integration_sessionmaker() as session:
         await seed(session, position(margin_mode="cross", opened_at=datetime.now(UTC)))
         paper_account = await session.get(PaperTradingAccount, ACCOUNT)
@@ -939,7 +954,7 @@ async def test_an_exit_the_book_cannot_fill_is_retried_like_a_live_ioc_exit(
                 source_perp_equity=Decimal("10000"),
                 source_leverages={"BTC": Decimal("10")},
                 market_prices=PRICES,
-                settings=settings(),
+                settings=settings(paper_copy_order_book_fills=True),
                 # Exits are never judged by their age.
                 first_observed_at=None,
                 source_account_state=source_state(holds=True, margin_mode="cross"),
@@ -1025,13 +1040,25 @@ async def test_paper_closes_a_copy_its_source_left_after_the_same_grace_period_a
         paper_trading_service, "load_source_account_states_for_positions", source_states
     )
 
+    class ReconciliationClient(MidsClient):
+        exchange_time = int(datetime.now(UTC).timestamp() * 1000) - 10
+
+        async def l2_book(self, *, coin: str) -> dict:
+            return {
+                "coin": coin,
+                "time": self.exchange_time,
+                "levels": [[{"px": "110", "sz": "0.6"}], [{"px": "111", "sz": "2"}]],
+            }
+
+    client = ReconciliationClient()
+
     async def reconcile(at: datetime) -> tuple[int, PaperPosition | None]:
         async with integration_sessionmaker() as session:
             result = await reconcile_open_paper_positions_for_source(
                 session,
                 source_wallet=SOURCE,
-                settings=settings(),
-                client=MidsClient(),  # type: ignore[arg-type]
+                settings=settings(paper_copy_order_book_fills=True),
+                client=client,  # type: ignore[arg-type]
                 now=at,
             )
         async with integration_sessionmaker() as session:
@@ -1057,6 +1084,11 @@ async def test_paper_closes_a_copy_its_source_left_after_the_same_grace_period_a
     states[""] = source_state(holds=False)
     restarted = NOW + timedelta(minutes=5)
     await reconcile(restarted)
+    reduced, partial = await reconcile(restarted + grace)
+    assert reduced == 1 and partial and partial.size == Decimal("0.4")
+    unchanged, partial = await reconcile(restarted + grace)
+    assert unchanged == 0 and partial and partial.size == Decimal("0.4")
+    client.exchange_time += 1
     closed, remaining = await reconcile(restarted + grace)
     async with integration_sessionmaker() as session:
         close_row = await session.scalar(
@@ -1067,6 +1099,7 @@ async def test_paper_closes_a_copy_its_source_left_after_the_same_grace_period_a
     assert remaining is None
     assert close_row is not None
     assert close_row.source_fill_id == f"reconcile-close:{held.id}"
+    assert close_row.sequence_index == 1 and close_row.size == Decimal("0.4")
 
 
 @pytest.mark.asyncio

@@ -37,6 +37,7 @@ MISSED_SKIP_REASONS = frozenset(
         "invalid_price",
         "execution_price_unavailable",
         "paper_ioc_unfilled",
+        "paper_book_unavailable",
         "source_position_unknown",
         "missing_source_start_position",
         "sizing_inputs_unavailable",
@@ -72,6 +73,8 @@ BLOCKED_SKIP_REASONS = FOLLOWING_STOPPED_SKIP_REASONS | frozenset(
     {
         "preexisting_source_position",
         "opposite_paper_position",
+        "manual_close_pending",
+        "flip_close_pending",
         "paper_market_held_on_opposite_side",
         "paper_shared_market_requires_cross",
         "source_exposure_cap_reached",

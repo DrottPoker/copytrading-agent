@@ -35,6 +35,7 @@ def test_the_policy_covers_copy_rules_scoring_simulation_and_shared_loss_limits(
         "max_realtime_wallets",
         "live_trading_max_daily_loss_pct",
         "live_trading_hard_stop_drawdown_pct",
+        "live_trading_limit_slippage_bps",
     ):
         assert name in COPY_POLICY_SETTING_NAMES
 

@@ -6,6 +6,15 @@ used to live in the README.
 
 ## 2026-12-11
 
+### Paper orders share executable depth
+
+Engine `2026-12-11.4` consumes a book once per account and timestamp.
+Missing books defer exits and prevent new fills in book mode. Partial
+reductions reserve their remaining quantity. Manual closes can continue
+after a partial execution. Hard stops survive a rebound and keep the
+account stopped until explicitly restarted after closing. The dashboard
+reports missing books and pending requests. Live submission is unchanged.
+
 ### Paper replay resumes after interruptions
 
 Engine `2026-12-11.3` stages bounded pages, tracks late changes, retries

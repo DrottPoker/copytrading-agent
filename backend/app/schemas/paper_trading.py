@@ -273,6 +273,9 @@ class PaperClosedTradeRead(CamelModel):
 
 
 class PaperRecoveryHealth(CamelModel):
+    depleted_orders: int = 0
+    unpriced_books: int = 0
+    unpriced_ms: int = 0
     pending_exits: int
     oldest_exit_at: datetime | None
     oldest_pending_at: datetime | None
