@@ -603,12 +603,8 @@ def market_prices_from_meta_and_asset_ctxs(payload: list[Any]) -> dict[str, Deci
         if not isinstance(asset, dict) or not isinstance(context, dict):
             continue
         coin = str(asset.get("name") or "")
-        price = (
-            decimal_or_none(context.get("midPx"))
-            or decimal_or_none(context.get("markPx"))
-            or decimal_or_none(context.get("oraclePx"))
-        )
-        if coin and price is not None and price > ZERO:
+        price = decimal_or_none(context.get("midPx"))
+        if coin and price is not None and price.is_finite() and price > ZERO:
             prices[coin] = price
     return prices
 
@@ -1082,7 +1078,7 @@ def decimal_or_zero(value: Any) -> Decimal:
     return decimal_or_none(value) or ZERO
 
 
-async def load_mark_prices(
+async def load_mid_prices(
     *,
     client: HyperliquidClient,
     coins: Iterable[str],

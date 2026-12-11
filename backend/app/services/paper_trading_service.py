@@ -90,7 +90,7 @@ from app.services.copy_signal_service import (
     is_preexisting_source_add,
     leverage_for_fill,
     load_execution_market_prices,
-    load_mark_prices,
+    load_mid_prices,
     load_source_account_state,
     load_source_account_states,
     part_requires_source_equity,
@@ -128,7 +128,6 @@ from app.services.market_price_cache import MarketPriceCache
 from app.services.paper_execution_simulator import (
     IocFill,
     OrderBook,
-    parse_order_book,
     position_pnl,
 )
 from app.services.paper_experiments import (
@@ -137,8 +136,15 @@ from app.services.paper_experiments import (
     PaperExperimentRules,
     account_experiment_rules,
 )
+from app.services.paper_funding import OBSERVATION_WINDOW, store_quotes
 from app.services.paper_ledger import reconcile_paper_cash
-from app.services.paper_liquidity import consume_paper_book, current_book
+from app.services.paper_liquidity import (
+    consume_paper_book,
+    current_book,
+    effective_leverage,
+    load_paper_order_books,
+    reduce_paper_position,
+)
 from app.services.paper_performance_service import (
     build_paper_account_performance,
     load_paper_round_trips,
@@ -160,18 +166,23 @@ from app.services.paper_risk_service import (
     apply_account_fee,
     apply_account_realized_result,
     clear_paper_account_exit_only,
+    liquidation_markets,
+    missing_mark_reason,
     paper_account_loss_state,
-    paper_entry_equity,
     paper_entry_exposure,
     paper_entry_risk_reason,
+    paper_marked_equity,
     restart_breached_paper_loss_limits,
+    simulated_position,
     trip_paper_account_exit_only,
+    valuation_gap,
 )
 from app.services.realtime_subscription_state_service import (
     RealtimeSubscriptionSnapshot,
     load_realtime_subscription_state,
     realtime_subscription_stale_after_seconds,
 )
+from app.services.risk_quotes import QuoteCache, RiskQuote, fresh_marks
 from app.services.trading_account_service import sync_paper_trading_account_mirrors
 from app.services.trading_core import (
     MinOrderAdjustment as PaperMinOrderAdjustment,
@@ -432,21 +443,18 @@ async def get_paper_trading_summary(
             allocations=allocations,
             source_labels=source_labels,
         )
-    market_prices: dict[str, Decimal] = {}
-    if include_market_prices and client is None:
-        async with HyperliquidClient(resolved_settings) as hyperliquid_client:
-            market_prices = await load_open_position_market_prices(
-                client=hyperliquid_client,
-                positions=positions,
-                price_cache=SUMMARY_MARKET_PRICE_CACHE,
-            )
-    elif include_market_prices and client is not None:
-        market_prices = await load_open_position_market_prices(
-            client=client,
-            positions=positions,
-            price_cache=SUMMARY_MARKET_PRICE_CACHE,
-        )
-
+    quotes: dict[str, RiskQuote] = {}
+    ttl = resolved_settings.trading_copy_market_price_cache_stale_seconds
+    if include_market_prices and positions:
+        coins = {p.coin for p in positions}
+        if client is None:
+            async with HyperliquidClient(resolved_settings) as hyperliquid_client:
+                quotes = await SUMMARY_MARKET_PRICE_CACHE.risk_quotes.fetch(
+                    hyperliquid_client, coins, ttl
+                )
+        else:
+            quotes = await SUMMARY_MARKET_PRICE_CACHE.risk_quotes.fetch(client, coins, ttl)
+    market_prices = fresh_marks(quotes, ttl)
     updated_at = datetime.now(UTC)
     position_fill_counts = await load_paper_position_fill_counts(
         session,
@@ -456,7 +464,9 @@ async def get_paper_trading_summary(
         paper_position_read(
             position,
             mark_price=market_prices.get(position.coin),
-            price_updated_at=updated_at if position.coin in market_prices else None,
+            price_updated_at=quotes[position.coin].received_at
+            if position.coin in market_prices
+            else None,
             source_label=source_labels.get(position.source_wallet.lower()),
             fill_counts=position_fill_counts.get(position.id, (0, 0)),
         )
@@ -535,14 +545,11 @@ async def load_open_position_market_prices(
     client: HyperliquidClient,
     positions: list[PaperPosition],
     price_cache: MarketPriceCache | None = None,
-    max_age_seconds: float = 15.0,
+    max_age_seconds: float = 2.0,
 ) -> dict[str, Decimal]:
-    return await load_mark_prices(
-        client=client,
-        coins=(position.coin for position in positions),
-        price_cache=price_cache,
-        max_age_seconds=max_age_seconds,
-    )
+    cache = price_cache.risk_quotes if price_cache else QuoteCache()
+    quotes = await cache.fetch(client, {p.coin for p in positions}, max_age_seconds)
+    return fresh_marks(quotes, max_age_seconds)
 
 
 @dataclass(frozen=True)
@@ -606,7 +613,7 @@ async def close_paper_position_manually(
     await session.commit()
     coin = snapshot.coin
     if mark_price is None or not mark_price.is_finite() or mark_price <= ZERO:
-        mark_price = (await load_mark_prices(client=client, coins=[coin])).get(coin)
+        mark_price = (await load_mid_prices(client=client, coins=[coin])).get(coin)
     fee_terms = await MARKET_FEE_SCHEDULE.terms_for(client, [coin])
     for attempt in range(2):
         books = await load_paper_order_books(client, coins={coin}, settings=resolved_settings)
@@ -732,7 +739,7 @@ async def close_paper_account_positions_manually(
         return PaperAccountCloseResult(requested=0, closed=CopyBatchResult(), failures=())
 
     # One price snapshot for every coin; a coin missing from it is fetched again per position.
-    market_prices = await load_mark_prices(client=client, coins=(coin for _, coin in targets))
+    market_prices = await load_mid_prices(client=client, coins=(coin for _, coin in targets))
     total = CopyBatchResult()
     failures: list[PaperCloseFailure] = []
     for position_id, coin in targets:
@@ -807,7 +814,7 @@ async def run_paper_hard_stops(
             if account is None:
                 continue
             if account.exit_only_reason != HARD_STOP_RULE:
-                if not detect:
+                if not detect or account.last_marked_at is not None or account.valuation_issue:
                     continue
                 loss_state = await paper_account_loss_state(
                     session,
@@ -1171,15 +1178,18 @@ def paper_account_reads(
                 "ledger_equity_usd": projected + unrealized_pnl
                 if projected is not None and priced
                 else None,
+                "valuation_issue": getattr(account, "valuation_issue", None),
+                "valuation_issue_since": getattr(account, "valuation_issue_since", None),
+                "last_marked_at": getattr(account, "last_marked_at", None),
                 "ledger_blocked_at": account.ledger_blocked_at,
                 "balance_epoch": account.balance_epoch or 1,
                 "equity_usd": account.equity_usd,
                 "realized_pnl_usd": account.realized_pnl_usd,
-                "unrealized_pnl_usd": unrealized_pnl,
-                "total_pnl_usd": total_pnl,
+                "unrealized_pnl_usd": unrealized_pnl if priced else None,
+                "total_pnl_usd": total_pnl if priced else None,
                 "total_pnl_pct": (
                     total_pnl / account.starting_balance_usd
-                    if account.starting_balance_usd > ZERO
+                    if priced and account.starting_balance_usd > ZERO
                     else None
                 ),
                 "open_position_count": len(account_positions),
@@ -1786,16 +1796,23 @@ async def process_paper_copy_fills(
 
     # Network reads finish before the locks below, so they never hold account rows.
     # Entries size against equity and exposure at mark, so every open market needs a price.
-    risk_mark_prices = dict(market_prices.prices)
-    open_coins = set((await session.scalars(select(PaperPosition.coin).distinct())).all())
-    missing_coins = open_coins - set(risk_mark_prices)
-    if missing_coins:
-        await session.commit()
-        risk_mark_prices.update(
-            await load_mark_prices(client=client, coins=missing_coins, price_cache=price_cache)
-        )
-
+    needs_marks = any(
+        part_requires_source_equity(part) for fill in fills for part in plan_source_fill(fill)
+    )
+    open_coins = (
+        set(await session.scalars(select(PaperPosition.coin).distinct())) if needs_marks else set()
+    )
     await session.commit()
+    quote_cache = price_cache.risk_quotes if price_cache else QuoteCache()
+    risk_quotes = (
+        await quote_cache.fetch(
+            client,
+            open_coins | fill_coins,
+            resolved_settings.trading_copy_market_price_cache_stale_seconds,
+        )
+        if needs_marks
+        else {}
+    )
     accounts, order_books = await lock_source_with_books(
         session,
         client=client,
@@ -1815,6 +1832,18 @@ async def process_paper_copy_fills(
         # End the transaction: the source lock must not outlive this source.
         await session.commit()
         return CopyBatchResult(skipped_fills=len(fills))
+    observed_at = datetime.now(UTC)
+    if (
+        risk_quotes
+        and observed_at.minute == 59
+        and observed_at.second >= 60 - OBSERVATION_WINDOW.total_seconds()
+    ):
+        await store_quotes(
+            session,
+            risk_quotes,
+            resolved_settings.trading_copy_market_price_cache_stale_seconds,
+            observed_at,
+        )
     await reconcile_paper_cash(session, accounts)
     source_selected_at = await session.scalar(
         select(WatchedWallet.copy_eligibility_started_at).where(
@@ -1993,7 +2022,7 @@ async def process_paper_copy_fills(
                     retrying=retry_targets is not None,
                     first_observed_at=fill_first_observed_at,
                     order_book=order_books.get(str(fill.get("coin") or "")),
-                    mark_prices=risk_mark_prices,
+                    risk_quotes=risk_quotes,
                     fee_terms=fee_terms,
                 )
                 processed += fill_result.processed_fills
@@ -2311,7 +2340,7 @@ async def reconcile_open_paper_positions_for_source(
     await refresh_copy_allocations(session, settings=settings)
     await session.commit()
     coins = set(coins_by_id.values())
-    market_prices = await load_mark_prices(client=client, coins=coins)
+    market_prices = await load_mid_prices(client=client, coins=coins)
     source_states = await load_source_account_states_for_positions(
         client=client,
         source_wallet=source_wallet,
@@ -2445,34 +2474,6 @@ async def load_source_account_states_for_positions(
             unified_equity_cache=unified_equity_cache,
         )
     return states
-
-
-async def reduce_paper_position(
-    session: AsyncSession,
-    position: PaperPosition,
-    *,
-    close_size: Decimal,
-    realized_pnl: Decimal,
-    fee: Decimal,
-) -> Decimal:
-    if not ZERO < close_size <= position.size:
-        raise ValueError("Invalid reduce-only execution size")
-    position.realized_pnl_usd += realized_pnl
-    position.fee_usd += fee
-    remaining = position.size - close_size
-    if remaining == ZERO:
-        await session.delete(position)
-    else:
-        ratio = remaining / position.size
-        position.size = remaining
-        position.notional_usd *= ratio
-        position.margin_usd *= ratio
-        position.leverage = effective_leverage(
-            notional_usd=position.notional_usd,
-            margin_usd=position.margin_usd,
-            fallback=safe_leverage(position.leverage),
-        )
-    return remaining
 
 
 async def execute_paper_market_close(
@@ -3362,6 +3363,10 @@ async def reset_paper_trading_account_balance(
         account.starting_balance_usd = account_config.starting_balance_usd
         account.config_payload = config_payload
 
+    account.valuation_issue = None
+    account.valuation_issue_since = None
+    account.last_marked_at = None
+    account.last_marked_equity_usd = None
     account.cash_balance_usd = account.starting_balance_usd
     account.equity_usd = account.starting_balance_usd
     account.realized_pnl_usd = ZERO
@@ -3707,6 +3712,7 @@ async def apply_paper_fill_part(
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
     mark_prices: dict[str, Decimal] | None = None,
+    risk_quotes: dict[str, RiskQuote] | None = None,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
     retrying: bool = False,
 ) -> CopyBatchResult:
@@ -3756,6 +3762,7 @@ async def apply_paper_fill_part(
             source_account_state=source_account_state,
             order_book=order_book,
             mark_prices=mark_prices,
+            risk_quotes=risk_quotes,
             fee_terms=fee_terms,
         )
     return await apply_close_part(
@@ -3789,6 +3796,7 @@ async def apply_open_part(
     source_account_state: SourceAccountState | None = None,
     order_book: OrderBook | None = None,
     mark_prices: dict[str, Decimal] | None = None,
+    risk_quotes: dict[str, RiskQuote] | None = None,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
     source_leverage = leverage_for_fill(fill=fill, source_leverages=source_leverages)
@@ -3876,7 +3884,7 @@ async def apply_open_part(
         position=position,
         other_source_positions=other_source_positions,
     )
-    resolved_mark_prices = mark_prices if mark_prices is not None else market_prices.prices
+    resolved_mark_prices = mark_prices or {}
     account_positions = list(
         (
             await session.scalars(
@@ -3887,7 +3895,18 @@ async def apply_open_part(
         ).all()
     )
     # Live sizes against the exchange's account value and position values, both at mark.
-    equity_usd = paper_entry_equity(account, account_positions, resolved_mark_prices)
+    ttl = settings.trading_copy_market_price_cache_stale_seconds
+    required = {p.coin for p in account_positions} | {coin}
+    if risk_quotes is not None:
+        gap = missing_mark_reason(required, risk_quotes, ttl)
+        if gap:
+            valuation_gap(account, gap, datetime.now(UTC))
+            return await skip("paper_valuation_unavailable")
+        resolved_mark_prices = fresh_marks(risk_quotes, ttl)
+    equity_usd = paper_marked_equity(account, account_positions, resolved_mark_prices)
+    if equity_usd is None:
+        valuation_gap(account, "Incomplete mark coverage", datetime.now(UTC))
+        return await skip("paper_valuation_unavailable")
     risk_reason = await paper_entry_risk_reason(
         session,
         account=account,
@@ -3898,7 +3917,20 @@ async def apply_open_part(
     )
     if risk_reason is not None:
         return await skip(risk_reason)
+    if risk_quotes is not None and (gap := missing_mark_reason(required, risk_quotes, ttl)):
+        valuation_gap(account, gap, datetime.now(UTC))
+        return await skip("paper_valuation_unavailable")
 
+    if risk_quotes is not None and settings.paper_copy_liquidation_enabled:
+        due = liquidation_markets(
+            [simulated_position(p, max_leverages={}) for p in account_positions],
+            account.cash_balance_usd,
+            resolved_mark_prices,
+            {c: q.tiers for c, q in risk_quotes.items()},
+        )
+        if due:
+            valuation_gap(account, f"Liquidation pending for {min(due)}", datetime.now(UTC))
+            return await skip("paper_liquidation_pending")
     decision = decide_entry(
         fill=fill,
         part=part,
@@ -4286,31 +4318,6 @@ async def lock_source_with_books(
         books = {coin: book for coin, book in books.items() if coin not in expired}
         books.update(await load_paper_order_books(client, coins=expired, settings=settings))
     return accounts, books
-
-
-async def load_paper_order_books(
-    client: HyperliquidClient,
-    *,
-    coins: set[str],
-    settings: Settings,
-) -> dict[str, OrderBook]:
-    """Fetch before acquiring locks. Unavailable depth never implies an execution."""
-
-    if not settings.paper_copy_order_book_fills:
-        return {}
-
-    async def load(coin: str) -> tuple[str, OrderBook | None]:
-        try:
-            raw = await client.l2_book(coin=coin)
-            if raw.get("coin", coin) != coin:
-                return coin, None
-            return coin, parse_order_book(raw)
-        except Exception as exc:
-            logger.warning("paper order book fetch failed coin=%s error=%s", coin, exc)
-            return coin, None
-
-    results = await asyncio.gather(*(load(coin) for coin in sorted(coin for coin in coins if coin)))
-    return {coin: book for coin, book in results if book is not None}
 
 
 async def load_paper_below_min_close_skips(
@@ -4709,17 +4716,6 @@ def can_retry_existing_paper_fill(fill: PaperCopyFill, part: SourceFillPart) -> 
         (fill.action == "skip" and fill.skipped_reason in RETRIABLE_EXIT_SKIP_REASONS)
         or (fill.action == "reduce" and fill.retry_size is not None)
     )
-
-
-def effective_leverage(
-    *,
-    notional_usd: Decimal,
-    margin_usd: Decimal,
-    fallback: Decimal,
-) -> Decimal:
-    if notional_usd <= ZERO or margin_usd <= ZERO:
-        return safe_leverage(fallback)
-    return safe_leverage(notional_usd / margin_usd)
 
 
 def paper_trading_policy(settings: Settings) -> PaperTradingPolicyRead:

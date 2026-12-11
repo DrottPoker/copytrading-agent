@@ -263,7 +263,7 @@ function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
               <td className="num">
                 <Usd value={account.openNotionalUsd} />
                 <span className="sub">
-                  {account.equityUsd > 0 ? `${formatPercent(account.openNotionalUsd / account.equityUsd)} of equity` : "-"}
+                  {account.equityUsd !== null && account.equityUsd > 0 ? `${formatPercent(account.openNotionalUsd / account.equityUsd)} of equity` : "-"}
                 </span>
               </td>
             </tr>

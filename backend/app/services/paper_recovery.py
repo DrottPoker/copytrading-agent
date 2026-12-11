@@ -1,7 +1,7 @@
 """Bounded, crash-safe discovery of source fills and independent exit retries."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -15,6 +15,8 @@ from app.db.models import (
     PaperCopyAllocation,
     PaperCopyFill,
     PaperFillChange,
+    PaperFundingExposure,
+    PaperFundingHour,
     PaperPosition,
     PaperRecoveryCursor,
     PaperTradingAccount,
@@ -327,7 +329,27 @@ async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
         )
     ).one()
     oldest_ms = summary[1]
+    exposure = PaperFundingExposure
+    hour = PaperFundingHour
+    pending, oldest, missing = (
+        await session.execute(
+            select(
+                func.count(),
+                func.min(exposure.boundary),
+                func.count().filter(hour.oracle.is_(None)),
+            )
+            .select_from(exposure)
+            .outerjoin(hour, (hour.coin == exposure.coin) & (hour.boundary == exposure.boundary))
+            .where(
+                exposure.status == "pending",
+                exposure.boundary <= datetime.now(UTC) - timedelta(minutes=1),
+            )
+        )
+    ).one()
     return PaperRecoveryHealth(
+        pending_funding=pending,
+        oldest_funding_at=oldest,
+        missing_oracles=missing,
         depleted_orders=depleted or 0,
         unpriced_books=unpriced,
         unpriced_ms=int(duration or 0),

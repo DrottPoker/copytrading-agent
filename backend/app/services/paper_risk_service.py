@@ -8,10 +8,9 @@ The risk loop fetches market data before locking rows. It locks accounts in
 key order before positions and refreshes both, as the copy engine does.
 """
 
-import asyncio
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -25,6 +24,8 @@ from app.db.models import (
     AuditLog,
     PaperAccountEquitySnapshot,
     PaperCopyFill,
+    PaperFundingExposure,
+    PaperFundingHour,
     PaperFundingPayment,
     PaperPosition,
     PaperTradingAccount,
@@ -34,16 +35,17 @@ from app.services.copy_policy import copy_policy_stamp
 from app.services.copy_risk_rules import (
     DAILY_LOSS_RULE,
     DRAWDOWN_RULE,
+    HARD_STOP_RULE,
     AccountLossBreach,
     AccountLossState,
     LossLimitWindows,
     account_loss_breach,
+    hard_stop_breached,
     loss_limit_windows,
     loss_state_from_series,
     restart_breached_loss_limits,
     source_loss_limit_usd,
 )
-from app.services.copy_signal_service import dex_from_coin, load_mark_prices
 from app.services.market_fees import (
     MARKET_FEE_SCHEDULE,
     MarketFeeSchedule,
@@ -52,6 +54,7 @@ from app.services.market_fees import (
 )
 from app.services.market_price_cache import MarketPriceCache
 from app.services.paper_execution_simulator import (
+    OrderBook,
     SimulatedPosition,
     cross_liquidation_due,
     funding_payment,
@@ -61,7 +64,14 @@ from app.services.paper_execution_simulator import (
     position_pnl,
 )
 from app.services.paper_experiments import account_experiment_rules
+from app.services.paper_funding import fetch_rates, record_rates, stage_hours, store_quotes
 from app.services.paper_ledger import reconcile_paper_cash
+from app.services.paper_liquidity import (
+    consume_paper_book,
+    load_paper_order_books,
+    reduce_paper_position,
+)
+from app.services.risk_quotes import QuoteCache, RiskQuote, Tiers, fresh_marks
 from app.services.trading_core import EntryExposure, side_sign
 
 logger = logging.getLogger(__name__)
@@ -69,9 +79,6 @@ ZERO = Decimal("0")
 # Same window as the live per-source loss limit.
 PAPER_SOURCE_LOSS_WINDOW = timedelta(days=7)
 PAPER_EQUITY_SNAPSHOT_RETENTION = timedelta(days=35)
-# Missed funding is backfilled at most this far after a worker outage.
-PAPER_FUNDING_LOOKBACK = timedelta(hours=24)
-PAPER_MAX_LEVERAGE_REFRESH = timedelta(hours=1)
 # Equity snapshots keep this market's price, to set net exposure against it.
 BENCHMARK_COIN = "BTC"
 
@@ -130,12 +137,13 @@ async def restart_breached_paper_loss_limits(
             now=now,
             peak_equity_usd=account.peak_equity_usd,
             windows=loss_limit_windows(account),
+            current_value=account.last_marked_equity_usd,
         ),
         settings=settings,
         now=now,
     )
     if any(entry["rule"] == DRAWDOWN_RULE for entry in restarted):
-        # The next snapshot sets the new peak.
+        # The next mark sets the new peak.
         account.peak_equity_usd = None
     if restarted:
         session.add(
@@ -182,6 +190,7 @@ async def paper_account_loss_state(
     now: datetime,
     peak_equity_usd: Decimal | None = None,
     windows: LossLimitWindows | None = None,
+    current_value: Decimal | None = None,
 ) -> AccountLossState | None:
     """Rolling losses and drawdown from marked-to-market paper equity snapshots.
 
@@ -201,6 +210,7 @@ async def paper_account_loss_state(
         now=now,
         windows=windows or LossLimitWindows(),
         stored_peak=peak_equity_usd,
+        current_value=current_value,
     )
 
 
@@ -210,6 +220,7 @@ async def refresh_paper_loss_limits(
     *,
     settings: Settings,
     now: datetime,
+    current_value: Decimal | None = None,
 ) -> AccountLossBreach | None:
     """Bring the account's entry stop in line with its loss limits.
 
@@ -219,18 +230,34 @@ async def refresh_paper_loss_limits(
     moves on or the positions recover. Returns the breach that blocks entries.
     """
 
+    if account.exit_only_reason == HARD_STOP_RULE:
+        return None
+    state = await paper_account_loss_state(
+        session,
+        account_key=account.key,
+        now=now,
+        peak_equity_usd=account.peak_equity_usd,
+        windows=loss_limit_windows(account),
+        current_value=current_value,
+    )
+    if state is not None and hard_stop_breached(state, settings=settings):
+        trip_paper_account_exit_only(
+            session,
+            account,
+            rule=HARD_STOP_RULE,
+            observed=state.drawdown_pct,
+            limit=settings.live_trading_hard_stop_drawdown_pct,
+            now=now,
+        )
+        return AccountLossBreach(
+            HARD_STOP_RULE,
+            "hard stop",
+            state.drawdown_pct,
+            settings.live_trading_hard_stop_drawdown_pct,
+        )
     if account.exit_only_at is not None and account.exit_only_reason != DAILY_LOSS_RULE:
         return None
-    breach = account_loss_breach(
-        await paper_account_loss_state(
-            session,
-            account_key=account.key,
-            now=now,
-            peak_equity_usd=account.peak_equity_usd,
-            windows=loss_limit_windows(account),
-        ),
-        settings=settings,
-    )
+    breach = account_loss_breach(state, settings=settings)
     if breach is None:
         if account.exit_only_at is not None:
             clear_paper_account_exit_only(account)
@@ -261,9 +288,13 @@ async def paper_source_net_loss_usd(
     source_wallet: str,
     now: datetime,
     mark_prices: dict[str, Decimal],
-) -> Decimal:
+) -> Decimal | None:
     """Realized net loss on a source over the rolling window plus its unrealized loss."""
 
+    reset_at = await session.scalar(
+        select(PaperTradingAccount.balance_reset_at).where(PaperTradingAccount.key == account_key)
+    )
+    since = max(now - PAPER_SOURCE_LOSS_WINDOW, reset_at or now - PAPER_SOURCE_LOSS_WINDOW)
     realized = await session.scalar(
         select(
             func.coalesce(func.sum(PaperCopyFill.realized_pnl_usd - PaperCopyFill.fee_usd), ZERO)
@@ -271,7 +302,7 @@ async def paper_source_net_loss_usd(
             PaperCopyFill.account_key == account_key,
             PaperCopyFill.source_wallet == source_wallet,
             PaperCopyFill.action != "skip",
-            PaperCopyFill.filled_at >= now - PAPER_SOURCE_LOSS_WINDOW,
+            PaperCopyFill.filled_at.between(since, now),
         )
     )
     positions = await session.scalars(
@@ -282,6 +313,9 @@ async def paper_source_net_loss_usd(
             PaperPosition.source_wallet == source_wallet,
         )
     )
+    held = positions.all()
+    if any(not mark_prices.get(p.coin) for p in held):
+        return None
     unrealized = sum(
         (
             position_pnl(
@@ -290,12 +324,18 @@ async def paper_source_net_loss_usd(
                 exit_price=mark_prices[position.coin],
                 size=position.size,
             )
-            for position in positions.all()
-            if mark_prices.get(position.coin)
+            for position in held
         ),
         ZERO,
     )
-    return max(-(Decimal(realized or ZERO) + unrealized), ZERO)
+    funding = await session.scalar(
+        select(func.sum(PaperFundingPayment.amount_usd)).where(
+            PaperFundingPayment.account_key == account_key,
+            PaperFundingPayment.source_wallet == source_wallet,
+            PaperFundingPayment.funding_time.between(since, now),
+        )
+    )
+    return max(-(Decimal(realized or ZERO) + unrealized + (funding or ZERO)), ZERO)
 
 
 async def paper_entry_risk_reason(
@@ -314,19 +354,22 @@ async def paper_entry_risk_reason(
     the equity at mark, the account value live measures it against.
     """
 
+    resolved_now = now or datetime.now(UTC)
+    if equity_usd is not None:
+        record_marked_value(account, equity_usd, resolved_now)
     if not settings.paper_copy_loss_limits_enabled:
         return None
-    if account.exit_only_at is not None and account.exit_only_reason != DAILY_LOSS_RULE:
-        return "paper_account_exit_only"
-    resolved_now = now or datetime.now(UTC)
     breach = await refresh_paper_loss_limits(
         session,
         account,
         settings=settings,
         now=resolved_now,
+        current_value=equity_usd,
     )
     if breach is not None:
         return f"paper_{breach.rule}"
+    if account.exit_only_at is not None:
+        return "paper_account_exit_only"
     limit = source_loss_limit_usd(
         equity_usd=max(account.equity_usd if equity_usd is None else equity_usd, ZERO),
         settings=settings,
@@ -339,6 +382,9 @@ async def paper_entry_risk_reason(
             now=resolved_now,
             mark_prices=mark_prices,
         )
+        if loss is None:
+            valuation_gap(account, "Incomplete source valuation", resolved_now)
+            return "paper_valuation_unavailable"
         if loss >= limit:
             return "source_loss_limit"
     return None
@@ -356,30 +402,31 @@ def paper_position_mark_notional(
     return position.size * price
 
 
-def paper_entry_equity(
-    account: PaperTradingAccount,
-    positions: Iterable[PaperPosition],
-    mark_prices: Mapping[str, Decimal],
-) -> Decimal:
-    """Cash plus unrealized PnL at mark, the account value live sizes entries against.
+def record_marked_value(account: PaperTradingAccount, value: Decimal, now: datetime) -> None:
+    account.last_marked_at = now
+    account.last_marked_equity_usd = value
+    account.valuation_issue = None
+    account.valuation_issue_since = None
+    baseline = account.starting_balance_usd if account.drawdown_reset_at is None else ZERO
+    account.peak_equity_usd = max(account.peak_equity_usd or ZERO, baseline, value)
 
-    A position whose market has no price counts at its entry price, adding no PnL.
-    Unlike ``paper_marked_equity`` for snapshots, a missing price never voids the
-    value, since an entry must still be sized.
-    """
 
-    unrealized = ZERO
-    for position in positions:
-        price = mark_prices.get(position.coin)
-        if price is None or price <= ZERO:
-            continue
-        unrealized += position_pnl(
-            side=position.side,
-            entry_price=position.entry_price,
-            exit_price=price,
-            size=position.size,
-        )
-    return account.cash_balance_usd + unrealized
+def valuation_gap(account: PaperTradingAccount, reason: str, now: datetime) -> None:
+    account.valuation_issue = reason
+    account.valuation_issue_since = account.valuation_issue_since or now
+
+
+def missing_mark_reason(coins: set[str], quotes: dict[str, RiskQuote], ttl: float) -> str | None:
+    now = datetime.now(UTC)
+    for coin in sorted(coins):
+        q = quotes.get(coin)
+        if q is None or q.mark is None:
+            return f"Missing mark for {coin}"
+        if not q.fresh(now, ttl):
+            return f"Stale mark for {coin}"
+        if not q.tiers:
+            return f"Missing maintenance tiers for {coin}"
+    return None
 
 
 def paper_entry_exposure(
@@ -423,7 +470,7 @@ def paper_marked_equity(
     unrealized = ZERO
     for position in positions:
         price = mark_prices.get(position.coin)
-        if not price:
+        if price is None or not price.is_finite() or price <= ZERO:
             return None
         unrealized += position_pnl(
             side=position.side,
@@ -440,12 +487,15 @@ async def record_paper_equity_snapshots(
     mark_prices: dict[str, Decimal],
     now: datetime,
     settings: Settings | None = None,
+    retain: bool = True,
+    quotes: dict[str, RiskQuote] | None = None,
 ) -> int:
     """Record marked equity per account; with ``settings``, refresh the loss limits on it."""
 
     # Accounts are updated (peak equity), so lock them in key order like every risk pass.
     accounts = await lock_paper_accounts(session)
-    await reconcile_paper_cash(session, accounts, verify_events=True)
+    if retain:
+        await reconcile_paper_cash(session, accounts, verify_events=True)
     positions = list(
         (
             await session.scalars(select(PaperPosition).execution_options(populate_existing=True))
@@ -455,10 +505,24 @@ async def record_paper_equity_snapshots(
     recorded = 0
     for account in accounts:
         account_positions = [item for item in positions if item.account_key == account.key]
+        if quotes is not None and settings is not None:
+            ttl = settings.trading_copy_market_price_cache_stale_seconds
+            issue = missing_mark_reason({p.coin for p in account_positions}, quotes, ttl)
+            if issue:
+                valuation_gap(account, issue, now)
+                continue
         equity = paper_marked_equity(account, account_positions, mark_prices)
         if equity is None:
+            valuation_gap(account, "Incomplete mark coverage", now)
             continue
         equity = max(equity, ZERO)
+        record_marked_value(account, equity, now)
+        if settings and settings.paper_copy_loss_limits_enabled and account.enabled:
+            await refresh_paper_loss_limits(
+                session, account, settings=settings, now=now, current_value=equity
+            )
+        if not retain:
+            continue
         session.add(
             PaperAccountEquitySnapshot(
                 account_key=account.key,
@@ -483,16 +547,9 @@ async def record_paper_equity_snapshots(
                 recorded_at=now,
             )
         )
-        if account.peak_equity_usd is None or equity > account.peak_equity_usd:
-            account.peak_equity_usd = equity
         recorded += 1
-    if settings is not None and settings.paper_copy_loss_limits_enabled:
-        # The limits read the snapshots just added. A stopped account is left
-        # alone: its start restarts whatever is breached.
-        await session.flush()
-        for account in accounts:
-            if account.enabled:
-                await refresh_paper_loss_limits(session, account, settings=settings, now=now)
+    if not retain:
+        return 0
     await session.execute(
         delete(PaperAccountEquitySnapshot).where(
             PaperAccountEquitySnapshot.recorded_at < now - PAPER_EQUITY_SNAPSHOT_RETENTION
@@ -505,6 +562,7 @@ def simulated_position(
     position: PaperPosition,
     *,
     max_leverages: dict[str, int],
+    tiers: dict[str, Tiers] | None = None,
 ) -> SimulatedPosition:
     return SimulatedPosition(
         key=position.coin,
@@ -513,8 +571,9 @@ def simulated_position(
         entry_price=position.entry_price,
         margin_usd=position.margin_usd,
         margin_mode=position.margin_mode,
-        funding_usd=position.funding_usd,
+        funding_usd=position.funding_usd - position.released_funding_usd,
         max_leverage=max_leverages.get(position.coin),
+        tiers=(tiers or {}).get(position.coin, ()),
     )
 
 
@@ -541,11 +600,32 @@ async def lock_paper_positions(session: AsyncSession) -> list[PaperPosition]:
     return list(result.all())
 
 
+def liquidation_markets(
+    positions: list[SimulatedPosition],
+    cash: Decimal,
+    marks: dict[str, Decimal],
+    tiers: dict[str, Tiers],
+) -> set[str]:
+    held = [replace(p, tiers=tiers.get(p.key, ())) for p in positions]
+    due = {
+        p.key
+        for p in held
+        if p.margin_mode == "isolated"
+        and p.key in marks
+        and isolated_liquidation_due(p, mark_price=marks[p.key])
+    }
+    if cross_liquidation_due(held, cash_balance_usd=cash, mark_prices=marks):
+        due.update(p.key for p in held if p.margin_mode != "isolated")
+    return due
+
+
 async def run_paper_liquidations(
     session: AsyncSession,
     *,
     mark_prices: dict[str, Decimal],
     max_leverages: dict[str, int],
+    tiers: dict[str, Tiers] | None = None,
+    books: dict[str, OrderBook] | None = None,
     settings: Settings,
     now: datetime,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
@@ -563,10 +643,11 @@ async def run_paper_liquidations(
             price = mark_prices.get(position.coin)
             if not price:
                 continue
-            simulated = simulated_position(position, max_leverages=max_leverages)
+            simulated = simulated_position(position, max_leverages=max_leverages, tiers=tiers)
             if isolated_liquidation_due(simulated, mark_price=price):
-                await liquidate_paper_position(
+                filled = await liquidate_paper_position(
                     session,
+                    book=(books or {}).get(position.coin),
                     account=account,
                     position=position,
                     simulated=simulated,
@@ -575,26 +656,33 @@ async def run_paper_liquidations(
                     now=now,
                     fee_terms=fee_terms,
                 )
-                open_positions.remove(position)
-                liquidated += 1
+                if filled:
+                    open_positions.remove(position)
+                liquidated += int(filled)
         cross_positions = [item for item in open_positions if item.margin_mode != "isolated"]
         if cross_positions and cross_liquidation_due(
-            [simulated_position(item, max_leverages=max_leverages) for item in open_positions],
+            [
+                simulated_position(item, max_leverages=max_leverages, tiers=tiers)
+                for item in open_positions
+            ],
             cash_balance_usd=account.cash_balance_usd,
             mark_prices=mark_prices,
         ):
             for position in cross_positions:
-                await liquidate_paper_position(
+                filled = await liquidate_paper_position(
                     session,
+                    book=(books or {}).get(position.coin),
                     account=account,
                     position=position,
-                    simulated=simulated_position(position, max_leverages=max_leverages),
+                    simulated=simulated_position(
+                        position, max_leverages=max_leverages, tiers=tiers
+                    ),
                     mark_price=mark_prices[position.coin],
                     settings=settings,
                     now=now,
                     fee_terms=fee_terms,
                 )
-                liquidated += 1
+                liquidated += int(filled)
     return liquidated
 
 
@@ -604,13 +692,48 @@ async def liquidate_paper_position(
     account: PaperTradingAccount,
     position: PaperPosition,
     simulated: SimulatedPosition,
+    book: OrderBook | None,
     mark_price: Decimal,
     settings: Settings,
     now: datetime,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
-) -> None:
-    notional_usd = position.size * mark_price
-    realized_pnl = liquidation_realized_pnl(simulated, mark_price=mark_price)
+) -> bool:
+    reference = (
+        (book.bids[0].price + book.asks[0].price) / 2
+        if book and book.bids and book.asks
+        else mark_price
+    )
+    execution = await consume_paper_book(
+        session,
+        book,
+        account_key=account.key,
+        coin=position.coin,
+        is_buy=position.side == "short",
+        size=position.size,
+        observed_price=reference,
+        settings=settings,
+    )
+    if execution and execution.residual > ZERO:
+        valuation_gap(account, f"Liquidation awaiting depth for {position.coin}", now)
+    if execution and (execution.unfilled or execution.average_price is None):
+        return False
+    price = (execution.average_price if execution else None) or mark_price
+    size = execution.filled_size if execution else position.size
+    ratio = size / position.size
+    part = replace(
+        simulated,
+        size=size,
+        margin_usd=position.margin_usd * ratio,
+        funding_usd=simulated.funding_usd * ratio,
+    )
+    notional_usd = size * price
+    realized_pnl = liquidation_realized_pnl(part, mark_price=price)
+    source_id = f"liquidation:{position.id}"
+    previous = await session.scalar(
+        select(func.max(PaperCopyFill.sequence_index)).where(
+            PaperCopyFill.account_key == account.key, PaperCopyFill.source_fill_id == source_id
+        )
+    )
     fee = paper_fee_usd(
         notional_usd,
         coin=position.coin,
@@ -623,16 +746,16 @@ async def liquidate_paper_position(
         PaperCopyFill(
             account_key=account.key,
             source_wallet=position.source_wallet,
-            source_fill_id=f"liquidation:{position.id}",
-            sequence_index=0,
+            source_fill_id=source_id,
+            sequence_index=0 if previous is None else previous + 1,
             coin=position.coin,
-            action="liquidation",
+            action="liquidation" if size == position.size else "reduce",
             side=position.side,
-            price=mark_price,
-            size=position.size,
+            price=price,
+            size=size,
             notional_usd=notional_usd,
             leverage=position.leverage,
-            margin_usd=position.margin_usd,
+            margin_usd=part.margin_usd,
             fee_usd=fee,
             realized_pnl_usd=realized_pnl,
             filled_at=now,
@@ -644,13 +767,14 @@ async def liquidate_paper_position(
                     "maintenanceMarginUsd": str(
                         maintenance_margin_usd(simulated, mark_price=mark_price)
                     ),
-                    "fundingUsd": str(position.funding_usd),
+                    "fundingUsd": str(part.funding_usd),
+                    "book": execution.payload() if execution else None,
                 },
                 "paper": {
                     "openedAt": position.opened_at.isoformat(),
                     "durationMs": int((now - position.opened_at).total_seconds() * 1000),
                     "leverage": str(position.leverage),
-                    "marginUsd": str(position.margin_usd),
+                    "marginUsd": str(part.margin_usd),
                 },
             },
             app_version=stamp.app_version,
@@ -665,109 +789,81 @@ async def liquidate_paper_position(
         position.margin_mode,
         realized_pnl,
     )
-    await session.delete(position)
+    remaining = await reduce_paper_position(
+        session, position, close_size=size, realized_pnl=realized_pnl, fee=fee
+    )
+    return remaining == ZERO
 
 
 async def apply_paper_funding(
     session: AsyncSession,
     *,
-    rates_by_coin: Mapping[str, list[tuple[datetime, Decimal]]],
-    mark_prices: dict[str, Decimal],
+    rates: dict[str, dict[datetime, Decimal]],
+    due: dict[str, datetime],
     now: datetime,
 ) -> int:
-    """Charge or credit hourly funding to open paper positions, once per position and hour."""
-
-    accounts = {account.key: account for account in await lock_paper_accounts(session)}
-    positions = await lock_paper_positions(session)
+    """Settle only captured boundary inventory. Rates can arrive after a close."""
+    accounts = {a.key: a for a in await lock_paper_accounts(session)}
+    positions = {p.id: p for p in await lock_paper_positions(session)}
+    await record_rates(session, rates, due, now)
+    exposure = PaperFundingExposure
+    hour = PaperFundingHour
+    rows = await session.execute(
+        select(exposure, hour)
+        .join(hour, (exposure.coin == hour.coin) & (exposure.boundary == hour.boundary))
+        .where(
+            exposure.status == "pending",
+            hour.rate.is_not(None),
+            hour.oracle.is_not(None),
+            hour.boundary <= now,
+        )
+        .order_by(exposure.boundary, exposure.position_id)
+        .with_for_update(of=exposure)
+        .limit(1000)
+    )
     applied = 0
-    for position in positions:
-        account = accounts.get(position.account_key)
-        price = mark_prices.get(position.coin)
-        if account is None or not price:
+    for item, price in rows:
+        account = accounts.get(item.account_key)
+        if account is None or account.balance_epoch != item.epoch:
+            item.status = "superseded"
             continue
-        for funding_time, rate in rates_by_coin.get(position.coin, []):
-            if not position.opened_at < funding_time <= now:
-                continue
-            amount = funding_payment(side=position.side, size=position.size, price=price, rate=rate)
-            inserted = await session.scalar(
-                insert(PaperFundingPayment)
-                .values(
-                    position_id=position.id,
-                    account_key=position.account_key,
-                    source_wallet=position.source_wallet,
-                    coin=position.coin,
-                    side=position.side,
-                    funding_time=funding_time,
-                    funding_rate=rate,
-                    size=position.size,
-                    price=price,
-                    amount_usd=amount,
-                )
-                .on_conflict_do_nothing(constraint="ux_paper_funding_payments_position_time")
-                .returning(PaperFundingPayment.id)
+        if price.oracle is None or price.rate is None:
+            continue
+        amount = funding_payment(
+            side=item.side, size=item.size, price=price.oracle, rate=price.rate
+        )
+        inserted = await session.scalar(
+            insert(PaperFundingPayment)
+            .values(
+                position_id=item.position_id,
+                account_key=item.account_key,
+                source_wallet=item.source_wallet,
+                coin=item.coin,
+                side=item.side,
+                funding_time=item.boundary,
+                funding_rate=price.rate,
+                size=item.size,
+                price=price.oracle,
+                amount_usd=amount,
             )
-            if inserted is None:
-                continue
-            position.funding_usd += amount
-            apply_account_funding(account, amount)
-            applied += 1
+            .on_conflict_do_nothing(constraint="ux_paper_funding_payments_position_time")
+            .returning(PaperFundingPayment.id)
+        )
+        item.status = "settled"
+        if inserted is None:
+            continue
+        current = positions.get(item.position_id)
+        if current is not None:
+            current.funding_usd += amount
+            current.released_funding_usd += amount * (1 - item.retained_fraction)
+        apply_account_funding(account, amount)
+        applied += 1
     return applied
-
-
-async def funding_history(
-    client: HyperliquidClient,
-    *,
-    coin: str,
-    start_time_ms: int,
-) -> list[tuple[datetime, Decimal]]:
-    try:
-        rows = await client.funding_history(coin=coin, start_time_ms=start_time_ms)
-    except Exception as exc:
-        logger.warning("paper funding history fetch failed coin=%s error=%s", coin, exc)
-        return []
-    rates: list[tuple[datetime, Decimal]] = []
-    for row in rows:
-        try:
-            funding_time = datetime.fromtimestamp(int(row["time"]) / 1000, tz=UTC).replace(
-                second=0,
-                microsecond=0,
-            )
-            rate = Decimal(str(row["fundingRate"]))
-        except KeyError, TypeError, ValueError, ArithmeticError:
-            continue
-        rates.append((funding_time, rate))
-    return rates
-
-
-async def load_max_leverages(client: HyperliquidClient, *, dexes: Iterable[str]) -> dict[str, int]:
-    """Maximum leverage per coin from exchange metadata, for maintenance margin."""
-
-    leverages: dict[str, int] = {}
-    for dex in sorted(set(dexes)):
-        try:
-            meta = await client.meta(dex=dex or None)
-        except Exception as exc:
-            logger.warning("paper max leverage fetch failed dex=%s error=%s", dex or "default", exc)
-            continue
-        universe = meta.get("universe")
-        if not isinstance(universe, list):
-            continue
-        for asset in universe:
-            if not isinstance(asset, dict):
-                continue
-            name = asset.get("name")
-            max_leverage = asset.get("maxLeverage")
-            if isinstance(name, str) and isinstance(max_leverage, int) and max_leverage > 0:
-                leverages[name] = max_leverage
-    return leverages
 
 
 @dataclass
 class PaperRiskLoopState:
     last_snapshot_at: datetime | None = None
-    last_funding_hour: datetime | None = None
-    max_leverages: dict[str, int] = field(default_factory=dict)
-    max_leverages_loaded_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -791,78 +887,71 @@ async def run_paper_risk_once(
 
     resolved_now = now or datetime.now(UTC)
     async with sessionmaker() as session:
-        coins = set((await session.scalars(select(PaperPosition.coin).distinct())).all())
-        await session.commit()
-    # The benchmark is priced even without a position in it, for the snapshots.
-    mark_prices = await load_mark_prices(
-        client=client,
-        coins=coins | {BENCHMARK_COIN},
-        price_cache=price_cache,
-    )
-    if coins and (
-        state.max_leverages_loaded_at is None
-        or resolved_now - state.max_leverages_loaded_at >= PAPER_MAX_LEVERAGE_REFRESH
-    ):
-        state.max_leverages = await load_max_leverages(
-            client,
-            dexes={"", *(dex_from_coin(coin) for coin in coins)},
+        accounts = await lock_paper_accounts(session)
+        due = await stage_hours(
+            session, now=resolved_now, enabled=settings.paper_copy_funding_enabled
         )
-        state.max_leverages_loaded_at = resolved_now
+        held = list(await session.scalars(select(PaperPosition)))
+        coins = {p.coin for p in held}
+        preflight = [
+            (
+                a.cash_balance_usd,
+                [simulated_position(p, max_leverages={}) for p in held if p.account_key == a.key],
+            )
+            for a in accounts
+        ]
+        await session.commit()
 
-    liquidated = 0
+    rates = await fetch_rates(client, due)
     if settings.paper_copy_liquidation_enabled and coins:
-        fee_terms = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, coins)
-        async with sessionmaker() as session:
+        fees = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, coins)
+    else:
+        fees = {}
+    ttl = settings.trading_copy_market_price_cache_stale_seconds
+    cache = price_cache.risk_quotes if price_cache else QuoteCache()
+    quotes = await cache.fetch(client, coins | {BENCHMARK_COIN}, ttl)
+    books = {}
+    if settings.paper_copy_liquidation_enabled and settings.paper_copy_order_book_fills:
+        candidates: set[str] = set()
+        tiers = {c: q.tiers for c, q in quotes.items() if q.tiers}
+        marks = {c: v for c, v in fresh_marks(quotes, ttl).items() if c in tiers}
+        for cash, positions in preflight:
+            candidates.update(liquidation_markets(positions, cash, marks, tiers))
+        books = await load_paper_order_books(client, coins=candidates, settings=settings)
+    retain = state.last_snapshot_at is None or resolved_now - state.last_snapshot_at >= timedelta(
+        seconds=settings.paper_copy_equity_snapshot_seconds
+    )
+    async with sessionmaker() as session:
+        await lock_paper_accounts(session)
+        await store_quotes(session, quotes, ttl, datetime.now(UTC))
+        payments = (
+            await apply_paper_funding(session, rates=rates, due=due, now=resolved_now)
+            if settings.paper_copy_funding_enabled
+            else 0
+        )
+        marks = fresh_marks(quotes, ttl)
+        snapshots = await record_paper_equity_snapshots(
+            session,
+            mark_prices=marks,
+            quotes=quotes,
+            now=resolved_now,
+            settings=settings,
+            retain=retain,
+        )
+        liquidated = 0
+        if settings.paper_copy_liquidation_enabled and coins:
+            marks = fresh_marks(quotes, ttl)
             liquidated = await run_paper_liquidations(
                 session,
-                mark_prices=mark_prices,
-                max_leverages=state.max_leverages,
+                mark_prices={c: v for c, v in marks.items() if quotes[c].tiers},
+                max_leverages={c: q.tiers[0][1] for c, q in quotes.items() if q.tiers},
+                tiers={c: q.tiers for c, q in quotes.items()},
                 settings=settings,
                 now=resolved_now,
-                fee_terms=fee_terms,
+                fee_terms=fees,
+                books=books,
             )
-            await session.commit()
-
-    funding_payments = 0
-    current_hour = resolved_now.replace(minute=0, second=0, microsecond=0)
-    # Funding settles on the hour; read it once the hour's rate is published.
-    if (
-        settings.paper_copy_funding_enabled
-        and coins
-        and state.last_funding_hour != current_hour
-        and resolved_now - current_hour >= timedelta(minutes=1)
-    ):
-        # Network requests must finish before the account and position locks.
-        start_ms = int((resolved_now - PAPER_FUNDING_LOOKBACK).timestamp() * 1000)
-        markets = sorted(coins)
-        histories = await asyncio.gather(
-            *(funding_history(client, coin=coin, start_time_ms=start_ms) for coin in markets)
-        )
-        async with sessionmaker() as session:
-            funding_payments = await apply_paper_funding(
-                session,
-                rates_by_coin=dict(zip(markets, histories, strict=True)),
-                mark_prices=mark_prices,
-                now=resolved_now,
-            )
-            await session.commit()
-        state.last_funding_hour = current_hour
-
-    snapshots = 0
-    if state.last_snapshot_at is None or resolved_now - state.last_snapshot_at >= timedelta(
-        seconds=settings.paper_copy_equity_snapshot_seconds
-    ):
-        async with sessionmaker() as session:
-            snapshots = await record_paper_equity_snapshots(
-                session,
-                mark_prices=mark_prices,
-                now=resolved_now,
-                settings=settings,
-            )
-            await session.commit()
+        await session.commit()
+    if retain:
         state.last_snapshot_at = resolved_now
-    return PaperRiskRunResult(
-        liquidated=liquidated,
-        funding_payments=funding_payments,
-        snapshots=snapshots,
-    )
+    return PaperRiskRunResult(liquidated=liquidated, funding_payments=payments, snapshots=snapshots)

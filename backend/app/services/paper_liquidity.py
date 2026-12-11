@@ -1,5 +1,7 @@
 """Spend simulated IOC depth under the same account lock as the resulting fill."""
 
+import asyncio
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -7,15 +9,19 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import PaperBookDepth
+from app.db.models import PaperBookDepth, PaperPosition
+from app.integrations.hyperliquid_client import HyperliquidClient
 from app.services.paper_execution_simulator import (
     BookLevel,
     IocFill,
     OrderBook,
     ioc_limit_price,
+    parse_order_book,
     simulate_ioc_fill,
 )
+from app.services.trading_core import safe_leverage
 
+logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 
 
@@ -112,3 +118,70 @@ async def consume_paper_book(
     return replace(
         result, exchange_ms=state.exchange_ms, received_at=state.received_at, depleted=depleted
     )
+
+
+async def load_paper_order_books(
+    client: HyperliquidClient,
+    *,
+    coins: set[str],
+    settings: Settings,
+) -> dict[str, OrderBook]:
+    """Fetch before acquiring locks. Unavailable depth never implies an execution."""
+
+    if not settings.paper_copy_order_book_fills:
+        return {}
+
+    async def load(coin: str) -> tuple[str, OrderBook | None]:
+        try:
+            raw = await client.l2_book(coin=coin)
+            if raw.get("coin", coin) != coin:
+                return coin, None
+            return coin, parse_order_book(raw)
+        except Exception as exc:
+            logger.warning("paper order book fetch failed coin=%s error=%s", coin, exc)
+            return coin, None
+
+    results = await asyncio.gather(*(load(coin) for coin in sorted(coin for coin in coins if coin)))
+    return {coin: book for coin, book in results if book is not None}
+
+
+async def reduce_paper_position(
+    session: AsyncSession,
+    position: PaperPosition,
+    *,
+    close_size: Decimal,
+    realized_pnl: Decimal,
+    fee: Decimal,
+) -> Decimal:
+    if not ZERO < close_size <= position.size:
+        raise ValueError("Invalid reduce-only execution size")
+    position.realized_pnl_usd += realized_pnl
+    position.fee_usd += fee
+    remaining = position.size - close_size
+    if remaining == ZERO:
+        await session.delete(position)
+    else:
+        ratio = remaining / position.size
+        position.size = remaining
+        position.notional_usd *= ratio
+        position.margin_usd *= ratio
+        position.released_funding_usd += (position.funding_usd - position.released_funding_usd) * (
+            1 - ratio
+        )
+        position.leverage = effective_leverage(
+            notional_usd=position.notional_usd,
+            margin_usd=position.margin_usd,
+            fallback=safe_leverage(position.leverage),
+        )
+    return remaining
+
+
+def effective_leverage(
+    *,
+    notional_usd: Decimal,
+    margin_usd: Decimal,
+    fallback: Decimal,
+) -> Decimal:
+    if notional_usd <= ZERO or margin_usd <= ZERO:
+        return safe_leverage(fallback)
+    return safe_leverage(notional_usd / margin_usd)

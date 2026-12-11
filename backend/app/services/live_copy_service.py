@@ -2898,6 +2898,8 @@ async def apply_live_open_part(
         now=datetime.now(UTC),
     )
     source_loss_limit = source_loss_limit_usd(equity_usd=allocation_equity_usd, settings=settings)
+    if source_loss_usd is None:
+        return await skip("live_source_valuation_unavailable")
     if source_loss_limit is not None and source_loss_usd >= source_loss_limit:
         return await skip(
             "live_source_loss_limit",

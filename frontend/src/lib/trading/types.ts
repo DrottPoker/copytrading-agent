@@ -13,7 +13,7 @@ export type AccountState = "trading" | "stopped" | "exit_only" | "entries_paused
 /** Headline figures for one account, with the same PnL semantics for paper and live. */
 export type AccountSummary = {
   accountType: AccountType;
-  equityUsd: number;
+  equityUsd: number | null;
   /** A paper experiment changes copy rules on purpose, so its results never stand for live. */
   experiment: boolean;
   feeUsd: number;
@@ -31,8 +31,8 @@ export type AccountSummary = {
   stateDetail: string | null;
   stateLabel: string;
   stateTone: Tone;
-  totalPnlUsd: number;
-  unrealizedPnlUsd: number;
+  totalPnlUsd: number | null;
+  unrealizedPnlUsd: number | null;
 };
 
 export type PositionRow = {

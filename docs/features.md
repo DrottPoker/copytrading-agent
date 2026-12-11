@@ -1211,23 +1211,27 @@ What it does:
   allowed and recorded as 0 bps. Exits in both engines bypass the drift guard
   so adverse price movement cannot strand copied exposure.
 - Copies the source's cross or isolated margin mode to the paper position.
-- Applies hourly Hyperliquid funding to open paper positions when
-  `paper_copy_funding_enabled` is enabled. Payments are stored once per
-  position and hour in `paper_funding_payments`, and the account shows total
-  funding next to fees.
-- Liquidates paper positions when `paper_copy_liquidation_enabled` is enabled:
-  an isolated position when its own margin no longer covers maintenance, and
-  all cross positions of an account when the account's cross value no longer
-  covers their combined maintenance. Maintenance margin comes from each coin's
-  maximum leverage in Hyperliquid `meta`. Liquidations appear in closed trades
-  with a `paper liquidation` marker.
+- Uses fresh mark prices for open inventory and checks limits before
+  increasing exposure and on every risk pass. Stale or missing marks and
+  missing margin tiers block increases. Attention shows the reason and age.
+  Equity at mark, unrealized PnL and totals requiring incomplete prices
+  appear unavailable. Reductions can still execute.
+- Captures hourly funding by position size at the boundary, including
+  positions later reduced or closed. The worker retries delayed rates.
+  An oracle from the last 30 seconds before settlement estimates the
+  funding price. Missing observations leave payments pending. Attention
+  shows the count, oldest hour and missing oracle count. The account shows
+  posted funding next to fees. Source loss includes attributed payments.
+- Compares isolated and shared cross equity to tiered maintenance at mark.
+  Forced exits consume the account's remaining depth in book mode.
+  Partial executions reduce the position. The next check reassesses it.
 - Applies the live account loss limits to paper accounts when
   `paper_copy_loss_limits_enabled` is enabled: 10% over a rolling 24 hours, 20%
-  over 7 days, and 25% drawdown from the peak, measured on equity snapshots
-  every `paper_copy_equity_snapshot_seconds`. A breach of the 7 day or
+  over 7 days, and 25% drawdown from the peak, measured at each valid mark check.
+  Chart retention follows `paper_copy_equity_snapshot_seconds`. A breach of the 7 day or
   drawdown limit makes the paper account exit-only until it is started again
   or reset. A breach of the 24 hour limit pauses new entries, shown as Entries
-  paused, and lifts by itself on the entry gate or the next snapshot once the
+  paused, and lifts by itself on the entry gate or the next valid risk pass once the
   loss is back inside the limit. A start restarts only the limits that are
   breached. New entries from a source that has lost more than the
   per-source limit over 7 days are skipped as `source_loss_limit`.

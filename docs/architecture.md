@@ -1243,7 +1243,7 @@ sequenceDiagram
   Worker->>Redis: publish paper_copy event
   Worker->>DB: recover missed paper fills after restart or snapshot
   loop every paper_copy_risk_check_seconds
-    Worker->>HL: meta, fundingHistory, and mids
+    Worker->>HL: metaAndAssetCtxs, fundingHistory and candidate books
     Worker->>DB: equity snapshots, funding, liquidations, and exit-only latch
   end
   UI->>API: GET /paper-trading
@@ -1467,7 +1467,7 @@ The session can retain objects across commits. A row lock alone leaves those
 objects stale. Locked reads of paper accounts and positions use
 `populate_existing` to refresh their values before applying changes.
 The risk loop also fetches funding rates before locking accounts and positions.
-It applies each rate to the inventory read under lock, once per position and hour.
+It settles captured hourly inventory under lock, including positions since closed.
 
 The lock order is the source lock, then account rows, then position rows, and
 every step that takes the source lock ends its transaction before it returns,
@@ -1482,7 +1482,7 @@ row for the coin. An entry is skipped with
 otherwise. The earliest opened position owns the coin's single leverage
 setting: the owner's entries use its source leverage and joining sources use
 the owner's position leverage. In cross margin, liquidation uses maintenance
-margin from the market's maximum leverage, so the setting only changes locked
+margin from the market's leverage tiers, so the setting only changes locked
 margin. The account row lock serializes these checks with the new position
 across sources. Live copy still reserves one source per account and market,
 so this is a deliberate paper-only difference until live attribution supports
@@ -1683,26 +1683,51 @@ and `paper_risk_service.py` applies them to stored paper state.
   recheck their own conditions.
 - Margin mode: paper positions copy the source's cross or isolated margin mode
   from Hyperliquid `clearinghouseState`, defaulting to cross.
-- Funding: with `paper_copy_funding_enabled`, the paper risk loop reads
-  Hyperliquid `fundingHistory` for coins with open paper positions once per
-  hour. Each hourly payment is stored in `paper_funding_payments`, unique per
-  position and funding time, so repeated runs never double count. Longs pay a
-  positive rate and shorts receive it. Funding updates the position, the
-  account cash balance, and the account's `funding_usd`.
-- Liquidation: with `paper_copy_liquidation_enabled`, maintenance margin is
-  half the initial margin at the coin's maximum leverage from Hyperliquid
-  `meta`, defaulting to 20x. An isolated position is liquidated when its margin
-  plus unrealized PnL and funding no longer covers maintenance, and its loss is
-  capped at the margin left after funding. Cross positions share the account: they are liquidated
-  together when cash minus isolated margin plus cross unrealized PnL falls to
-  the cross maintenance requirement. A liquidation is stored as a
-  `paper_copy_fills` row with action `liquidation`.
+- `risk_quotes.py` reads [asset contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals)
+  by DEX. Mids reference execution. Marks value positions. Oracles price
+  funding. `paper_risk_quotes` keeps the latest receipt, exchange time when
+  supplied, asset and collateral identifiers when known, tiers and indicative
+  funding. Depth stays separate. The freshness bound covers request start
+  through use, plus source time when present. Without a source timestamp,
+  exchange-side staleness cannot be measured. A missing mark or tier on a
+  required market blocks increases. Exits can proceed independently.
+- With `paper_copy_funding_enabled`, `paper_freeze_hours` captures the old
+  size for each crossed UTC hour on resize, deletion or a worker sweep.
+  The clock starts on database insertion. The next sweep classifies new
+  hours against the switch. Previously pending settlements survive a pause.
+  A reset supersedes unsettled hours from the previous balance epoch.
+- `paper_funding_hours` pairs published `fundingHistory` rates with the last
+  fresh oracle received within 30 seconds up to the boundary. This estimates
+  the [settlement price](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding).
+  Later quotes cannot fill a gap. After one minute the worker requests missing
+  rates for up to 64 markets per pass with six concurrent requests and
+  retries each missing hour after at least a minute. Unresolved payments
+  stay visible. A unique position and hour key prevents duplicate cash
+  entries even if the rate arrives after a close. Positive rates debit
+  longs and credit shorts. Source loss includes signed funding. Live assigns
+  a payment only if one source's reconstructed signed size matches it.
+- With `paper_copy_liquidation_enabled`, the mark triggers a
+  [liquidation](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations).
+  Maintenance sums each [tier](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/margin-tiers)
+  at half its initial margin rate. Cross positions share maintenance bands
+  per coin and use cash less isolated margin plus cross unrealized PnL.
+  Isolated positions use their own margin plus PnL and remaining funding.
+  The simulator caps isolated losses at funded margin. The worker prefetches
+  books for likely breaches and checks again under lock. A new breach
+  without depth waits for the next pass. Partial executions record a
+  `reduce`, scale remaining margin and funding, and leave the residual for
+  reassessment. Partial reductions preserve cumulative funding in results.
+  Pending hours retain the product of subsequent size reduction ratios so
+  late payments affect only the remaining margin share.
+  A terminal execution records `liquidation`. With books
+  explicitly off, liquidation executes at mark. Exchange backstops, exact
+  liquidation scheduling and separate collateral pools remain approximations.
 - Loss limits: with `paper_copy_loss_limits_enabled`, paper accounts use the
   live limits from `live_trading.json`. Marked-to-market equity is recorded in
   `paper_account_equity_snapshots` every `paper_copy_equity_snapshot_seconds`
   and kept for 35 days, with the long and short notional at mark and the BTC
   mark price, so the dashboard can show the net exposure over time beside the
-  market. The highest snapshot equity since the last reset is
+  market. The highest equity across valid risk passes and entry checks since reset is
   also stored as `paper_trading_accounts.peak_equity_usd`, so the drawdown
   limit measures from the peak like live even after old snapshots are pruned.
   The same snapshots draw the dashboard's equity curve and drawdown. A reset
@@ -1727,7 +1752,7 @@ and `paper_risk_service.py` applies them to stored paper state.
   row. An exit-only paper account still reduces and closes positions but takes
   no new entries or adds until it is started or reset. The reason
   `max_daily_loss` is a pause instead: `refresh_paper_loss_limits` clears it on
-  the entry gate and after each equity snapshot once the 24 hour loss is back
+  the entry gate and on each valid risk pass once the 24 hour loss is back
   inside the limit, and replaces it with a latching rule that is breached. New entries from a
   source are also skipped as `source_loss_limit` when that source's 7 day
   realized net PnL plus current unrealized PnL has lost more than the

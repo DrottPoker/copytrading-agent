@@ -15,6 +15,7 @@ from app.db.models import (
     PaperAccountEquitySnapshot,
     PaperCopyAllocation,
     PaperCopyFill,
+    PaperFundingHour,
     PaperFundingPayment,
     PaperPosition,
     PaperTradingAccount,
@@ -509,8 +510,8 @@ async def test_funding_is_charged_once_per_position_and_hour(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
     class FundingClient:
-        async def all_mids(self) -> dict[str, str]:
-            return {"BTC": "100"}
+        async def meta_and_asset_ctxs(self, *, dex: str | None) -> list:
+            return [{"universe": [{"name": "BTC", "maxLeverage": 20}]}, [{"markPx": "100"}]]
 
         async def funding_history(self, *, coin: str, start_time_ms: int) -> list[dict]:
             # A different worker can write the account while history is in flight.
@@ -530,14 +531,29 @@ async def test_funding_is_charged_once_per_position_and_hour(
             ]
 
     async with integration_sessionmaker() as session:
-        await seed(session, position(margin_mode="cross", size=Decimal("2")))
+        held = position(
+            margin_mode="cross", size=Decimal("2"), funding_through=NOW - timedelta(hours=3)
+        )
+        await seed(
+            session,
+            held,
+            *[
+                PaperFundingHour(
+                    coin="BTC",
+                    boundary=NOW - timedelta(hours=h),
+                    oracle=Decimal("100"),
+                    observed_at=NOW - timedelta(hours=h),
+                )
+                for h in (1, 2)
+            ],
+        )
 
     async def risk_after_restart() -> int:
         result = await run_paper_risk_once(
             integration_sessionmaker,
             client=FundingClient(),  # type: ignore[arg-type]
             settings=settings(paper_copy_liquidation_enabled=False),
-            state=PaperRiskLoopState(max_leverages_loaded_at=NOW),
+            state=PaperRiskLoopState(),
             now=NOW + timedelta(minutes=2),
         )
         return result.funding_payments
@@ -719,6 +735,7 @@ async def test_paper_entries_fill_against_the_order_book_like_an_ioc_order(
             first_observed_at=datetime.now(UTC),
             source_account_state=source_state(holds=True),
             order_book=empty_book,
+            mark_prices=PRICES.prices,
         )
 
     # The 2 BTC target order only finds 0.5 BTC within the 20 bps IOC limit.

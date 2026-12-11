@@ -4,6 +4,17 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-12
+
+### Paper risk and hourly settlement
+
+Engine `2026-12-12` checks marked equity before increases and on risk passes.
+Tiered liquidations spend available depth. Pending funding and price gaps
+appear in Attention. Delayed rates settle against recorded hourly inventory,
+even after a close. Source loss includes attributed funding in both engines.
+Live skips increases when the source's unrealized PnL is unavailable.
+Migration `2b7ec0908c11` begins collecting observations at deployment.
+
 ## 2026-12-11
 
 ### Paper orders share executable depth

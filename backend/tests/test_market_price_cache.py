@@ -6,7 +6,7 @@ import pytest
 from app.core.config import Settings
 from app.services.copy_signal_service import (
     load_execution_market_prices,
-    load_mark_prices,
+    load_mid_prices,
     resolve_market_price,
 )
 from app.services.market_price_cache import MarketPriceCache
@@ -144,7 +144,7 @@ async def test_execution_prices_keep_builder_dex_coin_apart_from_main_dex() -> N
 
 @pytest.mark.asyncio
 async def test_mark_prices_keep_builder_dex_coin_apart_from_main_dex() -> None:
-    prices = await load_mark_prices(
+    prices = await load_mid_prices(
         client=CollidingSymbolMidsClient(),
         coins=["xyz:SPX", "SPX", "abc:BTC"],
     )

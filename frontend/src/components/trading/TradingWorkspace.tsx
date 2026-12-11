@@ -454,13 +454,13 @@ export function TradingWorkspace({
   const equitySeries = useMemo(
     () =>
       performance && view
-        ? buildEquitySeries(performance, { at: summary.updatedAt, equityUsd: view.summary.equityUsd })
+        ? buildEquitySeries(performance, view.summary.equityUsd === null ? null : { at: summary.updatedAt, equityUsd: view.summary.equityUsd })
         : null,
     [performance, summary.updatedAt, view],
   );
   const analytics = useMemo(
     () =>
-      performance && view
+      performance && view && view.summary.equityUsd !== null && view.summary.totalPnlUsd !== null
         ? calculatePaperPerformance(performance, {
             currentEquityUsd: view.summary.equityUsd,
             totalPnlUsd: view.summary.totalPnlUsd,
@@ -642,7 +642,7 @@ export function TradingWorkspace({
               hint="Notional value of open positions, with long minus short as a share of equity"
               value={formatUsd(view.summary.openNotionalUsd)}
               sub={
-                view.summary.equityUsd > 0
+                view.summary.equityUsd !== null && view.summary.equityUsd > 0
                   ? `${formatPercent(view.summary.openNotionalUsd / view.summary.equityUsd)} of equity, net ${formatNetExposure(
                       marketNetExposure(view.marketRows, view.summary.equityUsd),
                     ).toLowerCase()}`

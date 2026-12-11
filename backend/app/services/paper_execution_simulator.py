@@ -8,7 +8,7 @@ model those mechanics from public Hyperliquid data.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -175,10 +175,21 @@ class SimulatedPosition:
     margin_mode: str
     funding_usd: Decimal
     max_leverage: int | None
+    tiers: tuple[tuple[Decimal, int], ...] = ()
 
 
 def maintenance_margin_usd(position: SimulatedPosition, *, mark_price: Decimal) -> Decimal:
-    return position.size * mark_price * maintenance_margin_rate(position.max_leverage)
+    notional = position.size * mark_price
+    if not position.tiers:
+        return notional * maintenance_margin_rate(position.max_leverage)
+    # Integrate each band to preserve continuity at tier boundaries.
+    total = ZERO
+    for i, (lower, leverage) in enumerate(position.tiers):
+        if lower >= notional:
+            break
+        upper = position.tiers[i + 1][0] if i + 1 < len(position.tiers) else notional
+        total += (min(notional, upper) - lower) * maintenance_margin_rate(leverage)
+    return total
 
 
 def isolated_liquidation_due(position: SimulatedPosition, *, mark_price: Decimal) -> bool:
@@ -215,7 +226,11 @@ def cross_liquidation_due(
     if not priced or len(priced) < len(cross):
         return False
     isolated_margin = sum(
-        (position.margin_usd for position in positions if position.margin_mode == "isolated"),
+        (
+            position.margin_usd + position.funding_usd
+            for position in positions
+            if position.margin_mode == "isolated"
+        ),
         ZERO,
     )
     unrealized = sum(
@@ -230,12 +245,14 @@ def cross_liquidation_due(
         ),
         ZERO,
     )
+    grouped: dict[str, SimulatedPosition] = {}
+    for position in priced:
+        previous = grouped.get(position.key)
+        grouped[position.key] = (
+            replace(position, size=position.size + previous.size) if previous else position
+        )
     maintenance = sum(
-        (
-            maintenance_margin_usd(position, mark_price=mark_prices[position.key])
-            for position in priced
-        ),
-        ZERO,
+        (maintenance_margin_usd(p, mark_price=mark_prices[p.key]) for p in grouped.values()), ZERO
     )
     return cash_balance_usd - isolated_margin + unrealized <= maintenance
 

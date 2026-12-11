@@ -44,14 +44,17 @@ class PaperTradingAccountRead(CamelModel):
     ledger_cash_usd: Decimal | None = None
     ledger_equity_usd: Decimal | None = None
     ledger_blocked_at: datetime | None = None
+    valuation_issue: str | None = None
+    valuation_issue_since: datetime | None = None
+    last_marked_at: datetime | None = None
     key: str
     label: str
     starting_balance_usd: Decimal
     cash_balance_usd: Decimal
     equity_usd: Decimal
     realized_pnl_usd: Decimal
-    unrealized_pnl_usd: Decimal = Decimal("0")
-    total_pnl_usd: Decimal = Decimal("0")
+    unrealized_pnl_usd: Decimal | None = None
+    total_pnl_usd: Decimal | None = None
     total_pnl_pct: Decimal | None = None
     open_position_count: int = 0
     open_notional_usd: Decimal = Decimal("0")
@@ -274,6 +277,9 @@ class PaperClosedTradeRead(CamelModel):
 
 class PaperRecoveryHealth(CamelModel):
     depleted_orders: int = 0
+    pending_funding: int = 0
+    missing_oracles: int = 0
+    oldest_funding_at: datetime | None = None
     unpriced_books: int = 0
     unpriced_ms: int = 0
     pending_exits: int

@@ -167,6 +167,13 @@ function DrawdownValue({ pct, usd }: { pct: number | null; usd: number }) {
 
 export function RiskPanel({ view }: { view: AccountView }) {
   const { marketRows, summary } = view;
+  if (summary.equityUsd === null) {
+    return (
+      <Panel title="Risk and exposure" bodyClassName="p-3.5">
+        Waiting for fresh marks on all positions.
+      </Panel>
+    );
+  }
   const exposure = marketNetExposure(marketRows, summary.equityUsd);
   const gross = exposure.longUsd + exposure.shortUsd;
   const longShare = gross > 0 ? exposure.longUsd / gross : 0.5;

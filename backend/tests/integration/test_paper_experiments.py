@@ -101,6 +101,7 @@ async def copy_add(
         source_perp_equity=Decimal("10000"),
         source_leverages={"BTC": Decimal("10")},
         market_prices=PRICES,
+        mark_prices=PRICES.prices,
         settings=settings(),
         first_observed_at=datetime.now(UTC),
         source_account_state=source_state(holds=True),

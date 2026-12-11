@@ -1,0 +1,330 @@
+"""Marked risk and delayed settlement across transactions and restarts."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
+
+import pytest
+from sqlalchemy import func, select
+
+from app.db.models import (
+    PaperAccountEquitySnapshot,
+    PaperCopyFill,
+    PaperFundingExposure,
+    PaperFundingPayment,
+    PaperPosition,
+    PaperTradingAccount,
+    TradingFundingPayment,
+)
+from app.services.copy_risk_rules import HARD_STOP_RULE
+from app.services.live_order_submission import live_source_net_loss_usd
+from app.services.paper_funding import store_quotes
+from app.services.paper_liquidity import reduce_paper_position
+from app.services.paper_risk_service import (
+    PaperRiskLoopState,
+    paper_source_net_loss_usd,
+    run_paper_liquidations,
+    run_paper_risk_once,
+    simulated_position,
+)
+from app.services.risk_quotes import parse_contexts
+
+from . import test_copy_sizing_and_risk as live
+from . import test_paper_simulation as sim
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+class Market:
+    mark = "100"
+    published = False
+
+    async def meta_and_asset_ctxs(self, *, dex):
+        return [
+            {"universe": [{"name": "BTC", "maxLeverage": 20}]},
+            [{"markPx": self.mark, "midPx": "125", "oraclePx": "90"}],
+        ]
+
+    async def funding_history(self, *, coin, start_time_ms):
+        if not self.published:
+            return []
+        return [{"coin": coin, "time": start_time_ms + 40, "fundingRate": "0.0001"}]
+
+
+async def test_mark_drop_and_rebound_between_chart_points(integration_sessionmaker):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position(size=D(10)))
+    market = Market()
+    state = PaperRiskLoopState()
+    for seconds, mark in [(0, "100"), (15, "120"), (30, "60"), (45, "120")]:
+        market.mark = mark
+        result = await run_paper_risk_once(
+            integration_sessionmaker,
+            client=market,
+            settings=sim.settings(
+                paper_copy_liquidation_enabled=False, live_trading_hard_stop_drawdown_pct=D("0.4")
+            ),
+            now=sim.NOW + timedelta(seconds=seconds),
+            state=state,
+        )
+        assert result.snapshots == int(seconds == 0)
+    async with integration_sessionmaker() as session:
+        account = await session.get(PaperTradingAccount, sim.ACCOUNT)
+        assert account.peak_equity_usd == 1200
+        assert account.exit_only_reason == HARD_STOP_RULE
+        assert account.exit_only_at == sim.NOW + timedelta(seconds=30)
+        assert await session.scalar(select(PaperAccountEquitySnapshot.equity_usd)) == 1000
+
+
+async def test_missing_dex_mark_blocks_increase_until_repriced(integration_sessionmaker):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position(coin="xyz:ABC"))
+        account = await session.get(PaperTradingAccount, sim.ACCOUNT)
+        now = datetime.now(UTC)
+        old = now - timedelta(seconds=30)
+        quotes = parse_contexts(
+            await Market().meta_and_asset_ctxs(dex=None),
+            dex="",
+            dex_index=None,
+            received_at=now,
+            requested_at=now,
+        )
+        quotes.update(
+            parse_contexts(
+                [{"universe": [{"name": "xyz:ABC", "maxLeverage": 10}]}, [{"markPx": "99"}]],
+                dex="xyz",
+                dex_index=1,
+                received_at=old,
+                requested_at=old,
+            )
+        )
+        await sim.apply_open_part(
+            session,
+            account=account,
+            allocation=sim.allocation(),
+            fill=sim.source_fill("stale"),
+            part=sim.open_part(),
+            source_perp_equity=D(10000),
+            source_leverages={"BTC": D(10)},
+            market_prices=sim.PRICES,
+            settings=sim.settings(),
+            first_observed_at=now,
+            source_account_state=sim.source_state(holds=True),
+            risk_quotes=quotes,
+        )
+        await session.flush()
+        assert account.valuation_issue == "Stale mark for xyz:ABC"
+        assert (
+            await session.scalar(select(PaperCopyFill.skipped_reason))
+            == "paper_valuation_unavailable"
+        )
+        assert (
+            await sim.record_paper_equity_snapshots(session, mark_prices={}, now=now, retain=False)
+            == 0
+        )
+        assert account.last_marked_at is None
+        await sim.record_paper_equity_snapshots(
+            session, mark_prices={"xyz:ABC": D(99)}, now=now, retain=False
+        )
+        assert account.valuation_issue is None
+        assert account.last_marked_at == now
+
+
+@pytest.mark.parametrize("captured", [True, False])
+async def test_late_rate_after_resize_and_close_requires_boundary_oracle(
+    integration_sessionmaker, captured
+):
+    market = Market()
+    async with integration_sessionmaker() as session:
+        boundary = (
+            (await session.scalar(select(func.clock_timestamp())))
+            .astimezone(UTC)
+            .replace(minute=0, second=0, microsecond=0)
+        )
+        held = sim.position(size=D(2), funding_through=boundary - timedelta(minutes=40))
+        await sim.seed(session, held)
+        stamp = boundary + timedelta(seconds=-5 if captured else 1)
+        quotes = parse_contexts(
+            await market.meta_and_asset_ctxs(dex=None),
+            dex="",
+            dex_index=None,
+            received_at=stamp,
+            requested_at=stamp,
+        )
+        await store_quotes(session, quotes, 2, stamp)
+        for size in (3, 1):
+            held.size = D(size)
+            await session.flush()
+        await session.delete(held)
+        await session.commit()
+    for minute in [2, 3, 4, 6]:
+        market.published = minute > 2
+        result = await run_paper_risk_once(
+            integration_sessionmaker,
+            client=market,
+            settings=sim.settings(paper_copy_funding_enabled=minute != 3),
+            state=PaperRiskLoopState(),
+            now=boundary + timedelta(minutes=minute),
+        )
+        assert result.funding_payments == int(minute == 4 and captured)
+    async with integration_sessionmaker() as session:
+        exposure = await session.scalar(
+            select(PaperFundingExposure).where(PaperFundingExposure.boundary == boundary)
+        )
+        assert exposure.size == 2
+        assert exposure.status == ("settled" if captured else "pending")
+        assert await session.scalar(select(func.count()).select_from(PaperFundingPayment)) == int(
+            captured
+        )
+        loss = await paper_source_net_loss_usd(
+            session,
+            account_key=sim.ACCOUNT,
+            source_wallet=sim.SOURCE,
+            mark_prices={},
+            now=boundary + timedelta(minutes=7),
+        )
+        assert loss == (D("0.018") if captured else 0)
+        assert (await session.get(PaperTradingAccount, sim.ACCOUNT)).cash_balance_usd == 1000 - loss
+
+
+async def test_liquidation_spends_only_remaining_depth_at_book_price(integration_sessionmaker):
+    stamp = int(datetime.now(UTC).timestamp() * 1000)
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position())
+        for event, expected in [(stamp, 0), (stamp, 0), (stamp + 1, 1)]:
+            book = sim.parse_order_book(
+                {
+                    "time": event,
+                    "levels": [[{"px": "91", "sz": "0.6"}], [{"px": "91.1", "sz": "1"}]],
+                }
+            )
+            count = await run_paper_liquidations(
+                session,
+                mark_prices={"BTC": D(90)},
+                max_leverages={"BTC": 20},
+                settings=sim.settings(paper_copy_order_book_fills=True),
+                now=sim.NOW,
+                books={"BTC": book},
+            )
+            await session.commit()
+            assert count == expected
+        assert await session.scalar(select(PaperPosition)) is None
+        fills = (
+            await session.scalars(select(PaperCopyFill).order_by(PaperCopyFill.sequence_index))
+        ).all()
+        assert [(f.action, f.price, f.size) for f in fills] == [
+            ("reduce", 91, D("0.6")),
+            ("liquidation", 91, D("0.4")),
+        ]
+        assert (await session.get(PaperTradingAccount, sim.ACCOUNT)).cash_balance_usd == 991
+
+
+async def test_live_loss_only_includes_uniquely_matched_funding(integration_sessionmaker):
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        session.add(live.live_account())
+        await session.flush()
+        item = live.fill(
+            fill_id="opening", realized="0", fee="0", filled_at=now - timedelta(hours=2)
+        )
+        item.action = "open"
+        session.add_all(
+            [
+                item,
+                live.fill(
+                    fill_id="closing", realized="0", fee="0", filled_at=now - timedelta(minutes=5)
+                ),
+            ]
+        )
+        for size in (1, 2, -1):
+            session.add(
+                TradingFundingPayment(
+                    account_key=live.ACCOUNT_KEY,
+                    exchange_event_id=str(size),
+                    coin="BTC",
+                    amount_usd=D("-3"),
+                    position_size=D(size),
+                    occurred_at=now - timedelta(hours=1),
+                    raw_payload={},
+                )
+            )
+        await session.flush()
+        assert (
+            await live_source_net_loss_usd(
+                session, account_key=live.ACCOUNT_KEY, source_wallet=live.SOURCE, now=now
+            )
+            == 3
+        )
+
+
+async def test_late_funding_uses_retained_share_for_margin_only(integration_sessionmaker):
+    market = Market()
+    market.published = True
+    async with integration_sessionmaker() as session:
+        boundary = (
+            (await session.scalar(select(func.clock_timestamp())))
+            .astimezone(UTC)
+            .replace(minute=0, second=0, microsecond=0)
+        )
+        held = sim.position(size=D(4), funding_through=boundary - timedelta(minutes=40))
+        await sim.seed(session, held)
+        stamp = boundary - timedelta(seconds=5)
+        quotes = parse_contexts(
+            await market.meta_and_asset_ctxs(dex=None),
+            dex="",
+            dex_index=None,
+            received_at=stamp,
+            requested_at=stamp,
+        )
+        await store_quotes(session, quotes, 2, stamp)
+        await reduce_paper_position(session, held, close_size=D(2), realized_pnl=D(0), fee=D(0))
+        await session.flush()
+        held.size += D(2)
+        await session.commit()
+    await run_paper_risk_once(
+        integration_sessionmaker,
+        client=market,
+        settings=sim.settings(paper_copy_liquidation_enabled=False),
+        state=PaperRiskLoopState(),
+        now=boundary + timedelta(minutes=2),
+    )
+    async with integration_sessionmaker() as session:
+        held = await session.scalar(select(PaperPosition))
+        assert held.funding_usd == D("-0.036")
+        assert simulated_position(held, max_leverages={}).funding_usd == D("-0.018")
+        await reduce_paper_position(session, held, close_size=D(2), realized_pnl=D(0), fee=D(0))
+        assert held.funding_usd == D("-0.036")
+        assert simulated_position(held, max_leverages={}).funding_usd == D("-0.009")
+
+
+async def test_entry_checks_current_loss_before_the_next_snapshot(integration_sessionmaker):
+    async with integration_sessionmaker() as session:
+        await sim.seed(
+            session,
+            sim.position(size=D(10)),
+            PaperAccountEquitySnapshot(
+                account_key=sim.ACCOUNT, recorded_at=sim.NOW - timedelta(days=1), equity_usd=D(1000)
+            ),
+        )
+        account = await session.get(PaperTradingAccount, sim.ACCOUNT)
+        assert (
+            await paper_source_net_loss_usd(
+                session,
+                account_key=sim.ACCOUNT,
+                source_wallet=sim.SOURCE,
+                mark_prices={},
+                now=sim.NOW,
+            )
+            is None
+        )
+        reason = await sim.paper_entry_risk_reason(
+            session,
+            account=account,
+            source_wallet=sim.SOURCE,
+            mark_prices={"BTC": D(55)},
+            equity_usd=D(550),
+            now=sim.NOW,
+            settings=sim.settings(live_trading_hard_stop_drawdown_pct=D("0.4")),
+        )
+        assert reason == "paper_hard_stop_drawdown"
+        assert account.exit_only_reason == HARD_STOP_RULE
+        assert account.peak_equity_usd == 1000
