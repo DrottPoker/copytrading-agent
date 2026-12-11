@@ -87,9 +87,9 @@ async def get_analytics(
 
     accounts = list(
         await session.scalars(
-            select(PaperTradingAccount).order_by(
-                PaperTradingAccount.created_at.asc(), PaperTradingAccount.key.asc()
-            )
+            select(PaperTradingAccount)
+            .where(PaperTradingAccount.archived_at.is_(None))
+            .order_by(PaperTradingAccount.created_at.asc(), PaperTradingAccount.key.asc())
         )
     )
     account = next((item for item in accounts if item.key == account_key), None)

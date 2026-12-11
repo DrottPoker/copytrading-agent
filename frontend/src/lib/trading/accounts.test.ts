@@ -37,6 +37,14 @@ describe("paper account summary", () => {
     expect(summary.stateLabel).toBe("Trading");
   });
 
+  it("keeps a ledger block visible through a stop or a loss pause", () => {
+    const ledgerBlockedAt = "2026-12-11T00:00:00Z";
+    const blocked = paperAccount({ ledgerBlockedAt, exitOnlyAt: ledgerBlockedAt, exitOnlyReason: "max_daily_loss" });
+    expect(paperAccountSummary(blocked).state).toBe("exit_only");
+    expect(paperAccountSummary({ ...blocked, enabled: false }).state).toBe("stopped");
+    expect(paperAccountSummary(blocked).stateDetail).toContain("Cash requires reconciliation");
+  });
+
   it("reports a stopped loss limit as exit only", () => {
     const summary = paperAccountSummary(
       paperAccount({ enabled: true, exitOnlyAt: "2026-01-01T00:00:00Z", exitOnlyReason: "daily loss limit" }),

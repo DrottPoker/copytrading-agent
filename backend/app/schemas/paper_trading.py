@@ -40,6 +40,10 @@ class PaperTradingAccountCreateRequest(CamelModel):
 
 
 class PaperTradingAccountRead(CamelModel):
+    balance_epoch: int = 1
+    ledger_cash_usd: Decimal | None = None
+    ledger_equity_usd: Decimal | None = None
+    ledger_blocked_at: datetime | None = None
     key: str
     label: str
     starting_balance_usd: Decimal
@@ -268,7 +272,17 @@ class PaperClosedTradeRead(CamelModel):
     created_at: datetime
 
 
+class PaperRecoveryHealth(CamelModel):
+    pending_exits: int
+    oldest_exit_at: datetime | None
+    oldest_pending_at: datetime | None
+    replay_age_seconds: int | None
+    duplicate_rate: Decimal
+    stalled_passes: int
+
+
 class PaperTradingSummaryResponse(CamelModel):
+    recovery: PaperRecoveryHealth | None = None
     policy: PaperTradingPolicyRead
     accounts: list[PaperTradingAccountRead]
     allocations: list[PaperCopyAllocationRead]

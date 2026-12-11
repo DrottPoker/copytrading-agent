@@ -4,15 +4,18 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import PaperTradingAccountConfig, Settings
 from app.db.models import (
     PaperCopyFill,
+    PaperFundingPayment,
     PaperPosition,
+    PaperRecoveryCursor,
     PaperTradingAccount,
     WalletFill,
     WatchedWallet,
@@ -25,7 +28,14 @@ from app.services.copy_signal_service import (
     SourceFillPart,
     plan_source_fill,
 )
-from app.services.copy_types import CopySourceAllocation
+from app.services.copy_types import CopyBatchResult, CopySourceAllocation
+from app.services.paper_recovery import (
+    begin_turn,
+    pending_exits,
+    recovery_health,
+    recovery_sources,
+    stage_page,
+)
 from app.services.paper_risk_service import apply_account_fee, apply_account_funding
 from app.services.paper_trading_service import (
     PaperFillScope,
@@ -33,6 +43,7 @@ from app.services.paper_trading_service import (
     lock_paper_source_mutation,
     paper_fill_copy_scope,
     process_paper_copy_fills,
+    process_paper_copy_recovery,
     reset_paper_trading_account_balance,
     set_paper_trading_account_enabled,
     sync_paper_trading_accounts,
@@ -357,7 +368,8 @@ async def test_locked_account_preserves_another_sources_committed_fee(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["funding", "pause", "reset", "duplicate", "deselection", "exit"]
+    "change",
+    ["funding", "pause", "reset", "duplicate", "deselection", "exit", "drift", "drift_exit"],
 )
 async def test_batch_checks_committed_changes_after_pricing(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
@@ -368,7 +380,7 @@ async def test_batch_checks_committed_changes_after_pricing(
     config = settings(paper_copy_fee_rate=Decimal("0.01"))
     fill = source_fill("concurrent", at=AFTER)
     inventory = []
-    if change == "exit":
+    if change in {"exit", "drift_exit"}:
         inventory.append(position(opened_at=STARTED_AT))
         fill = source_fill("exit", at=AFTER, direction="Close Long", start_position="1")
     else:
@@ -407,7 +419,23 @@ async def test_batch_checks_committed_changes_after_pricing(
             async with integration_sessionmaker() as writer:
                 row = await writer.get(PaperTradingAccount, ACCOUNT, with_for_update=True)
                 assert row is not None
-                if change == "funding":
+                if change in {"drift", "drift_exit"}:
+                    row.cash_balance_usd -= Decimal("2")
+                elif change == "funding":
+                    writer.add(
+                        PaperFundingPayment(
+                            position_id=uuid4(),
+                            account_key=ACCOUNT,
+                            source_wallet=SOURCE,
+                            coin="ETH",
+                            side="long",
+                            funding_time=AFTER,
+                            funding_rate=Decimal("0.001"),
+                            size=200,
+                            price=100,
+                            amount_usd=-20,
+                        )
+                    )
                     apply_account_funding(row, Decimal("-20"))
                 elif change == "pause":
                     row.exit_only_at = AFTER
@@ -447,11 +475,14 @@ async def test_batch_checks_committed_changes_after_pricing(
             assert records[0].notional_usd == base / 10
             assert saved.fee_usd == base / 1000
             assert saved.cash_balance_usd == base - saved.fee_usd
-        elif change == "exit":
+        elif change in {"exit", "drift_exit"}:
             assert not positions
             assert [record.action for record in records] == ["close"]
             assert saved.fee_usd == 1
-            assert saved.cash_balance_usd == 999
+            assert saved.cash_balance_usd == (997 if change == "drift_exit" else 999)
+        elif change == "drift":
+            assert not positions and saved.ledger_blocked_at is not None
+            assert [record.skipped_reason for record in records] == ["paper_cash_mismatch"]
         else:
             assert not positions
             assert saved.cash_balance_usd == 1000
@@ -538,3 +569,265 @@ async def test_a_new_account_and_a_configured_start_get_a_copy_start(
     assert created_at is not None
     assert unchanged == created_at
     assert started_at > created_at
+
+
+@pytest.fixture
+def replay_market(copy_market: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    observations: list[str] = []
+
+    async def watch(*_: object, source_wallet: str, **__: object) -> CopyBatchResult:
+        observations.append(source_wallet)
+        return CopyBatchResult()
+
+    monkeypatch.setattr(paper_trading_service, "reconcile_open_paper_positions_for_source", watch)
+    monkeypatch.setattr(paper_trading_service, "MARKET_FEE_SCHEDULE", NoFees())
+    return observations
+
+
+async def replay(session: AsyncSession, limit: int = 1000) -> CopyBatchResult:
+    return await process_paper_copy_recovery(
+        session,
+        source_wallet=SOURCE,
+        settings=settings(),
+        client=object(),
+        fill_limit_per_source=limit,
+    )  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_replay_progresses_through_3001_ties_restarts_and_late_corrections(
+    integration_sessionmaker: async_sessionmaker[AsyncSession], replay_market: list[str]
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            position(opened_at=BEFORE - timedelta(days=365)),
+            *(stored_fill(source_fill(str(i), at=AFTER)) for i in range(3001, 0, -1)),
+        )
+    for offset in range(0, 3001, 1000):
+        async with integration_sessionmaker() as session:
+            await begin_turn(session, SOURCE)
+            page = await stage_page(session, SOURCE, 1000)
+            assert page is not None
+            assert [int(f["externalFillId"]) for f in page.fills] == list(
+                range(offset + 1, min(offset + 1001, 3002))
+            )
+            if offset == 0:
+                session.add(stored_fill(source_fill("late", at=AFTER - timedelta(minutes=1))))
+                await session.commit()
+            # Simulate a crash after the durable handoff and again before commit.
+            await paper_trading_service.acknowledge_page(session, page, 0)
+            await session.rollback()
+        async with integration_sessionmaker() as session:
+            await replay(session)
+            cursor = await session.get(PaperRecoveryCursor, SOURCE, populate_existing=True)
+            assert cursor and cursor.pending is None
+            assert await session.scalar(select(func.count()).select_from(PaperCopyFill)) == min(
+                offset + 1000, 3001
+            )
+    async with integration_sessionmaker() as session:
+        await replay(session)
+        assert await session.scalar(select(func.count()).select_from(PaperCopyFill)) == 3002
+        await session.execute(
+            update(WalletFill).where(WalletFill.external_fill_id == "2").values(size=10)
+        )
+        await session.commit()
+        await replay(session)
+        cursor = await session.get(PaperRecoveryCursor, SOURCE, populate_existing=True)
+        assert cursor and cursor.discovered == 3003 and cursor.duplicates == 1
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(PaperCopyFill)
+                .where(PaperCopyFill.skipped_reason == "recovery_entry_expired")
+            )
+            == 3002
+        )
+        assert await stage_page(session, SOURCE, 1000) is None
+    assert replay_market == [SOURCE] * 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_during_retry", [False, True])
+async def test_replay_scopes_flip_parts_and_retries_only_the_original_exit_after_retention(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    replace_during_retry: bool,
+    replay_market: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flip = source_fill("flip", at=AFTER, direction="Long > Short", start_position="1")
+    flip["size"] = "2"
+    async with integration_sessionmaker() as session:
+        await seed(
+            session,
+            position(opened_at=STARTED_AT),
+            stored_fill(flip),
+            account(key="late_start", copy_started_at=AFTER + timedelta(days=1)),
+        )
+        with monkeypatch.context() as patch:
+
+            async def missing(**_: object) -> ExecutionMarketPrices:
+                return ExecutionMarketPrices(prices={}, sources={})
+
+            patch.setattr(paper_trading_service, "load_execution_market_prices", missing)
+            await replay(session)
+        exits, targets = await pending_exits(session, SOURCE, 10)
+        assert len(exits) == len(targets) == 1
+        health = await recovery_health(session)
+        assert health.pending_exits == 1 and health.oldest_exit_at is not None
+        rows = list(
+            await session.scalars(select(PaperCopyFill).order_by(PaperCopyFill.sequence_index))
+        )
+        assert [row.account_key for row in rows] == [ACCOUNT, ACCOUNT]
+        assert [row.skipped_reason for row in rows] == [
+            "execution_price_unavailable",
+            "recovery_entry_expired",
+        ]
+        await session.execute(delete(WalletFill))
+        await session.commit()
+    async with integration_sessionmaker() as session:
+        if replace_during_retry:
+
+            async def replace_position(*_: object, **__: object) -> dict:
+                async with integration_sessionmaker() as writer:
+                    await writer.execute(delete(PaperPosition))
+                    writer.add(position(opened_at=AFTER + timedelta(minutes=1)))
+                    await writer.commit()
+                return {}
+
+            monkeypatch.setattr(paper_trading_service, "load_paper_order_books", replace_position)
+        await replay(session)
+        assert await pending_exits(session, SOURCE, 10) == ([], {})
+        if replace_during_retry:
+            assert await session.scalar(select(PaperPosition.size)) == 1
+            assert list(await session.scalars(select(PaperCopyFill.action))) == ["skip", "skip"]
+            return
+        assert await session.scalar(select(PaperPosition)) is None
+        rows = list(
+            await session.scalars(select(PaperCopyFill).order_by(PaperCopyFill.sequence_index))
+        )
+        assert [row.action for row in rows] == ["flip_close", "skip"]
+        assert all(row.activation_at == STARTED_AT and row.balance_epoch == 1 for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_recovery_rotates_even_when_pages_fail_and_still_checks_flatness(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    replay_market: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sources = [SOURCE, "0x" + "8" * 40, "0x" + "9" * 40]
+    async with integration_sessionmaker() as session:
+        held = [position(opened_at=BEFORE) for _ in sources]
+        for row, source in zip(held, sources, strict=True):
+            row.source_wallet = source
+        await seed(session, *held, stored_fill(source_fill("crash", at=AFTER)))
+
+        async def fail(*_: object, **__: object) -> None:
+            raise RuntimeError("interrupted pricing")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(paper_trading_service, "load_paper_order_books", fail)
+            with pytest.raises(RuntimeError, match="interrupted pricing"):
+                await replay(session)
+        health = await recovery_health(session)
+        assert health.stalled_passes == 1 and health.oldest_pending_at is not None
+        assert health.replay_age_seconds is not None
+        for expected in sources[1:]:
+            assert await recovery_sources(session, max_sources=1) == [expected]
+            await begin_turn(session, expected)
+        assert await recovery_sources(session, max_sources=1) == [SOURCE]
+        assert replay_market == [SOURCE]
+        await replay(session)
+        assert await session.scalar(select(func.count()).select_from(PaperCopyFill)) == 1
+
+
+@pytest.mark.asyncio
+async def test_changes_during_pricing_are_deferred_and_exits_cannot_hit_replacements(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    replay_market: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = position(opened_at=STARTED_AT)
+    close = source_fill("corrected", at=AFTER, direction="Close Long", start_position="1")
+    async with integration_sessionmaker() as session:
+        await seed(session, original, stored_fill(close))
+
+        async def change(*_: object, **__: object) -> dict:
+            async with integration_sessionmaker() as writer:
+                await writer.execute(update(WalletFill).values(size=Decimal("0.5")))
+                await writer.execute(delete(PaperPosition))
+                writer.add(position(opened_at=AFTER + timedelta(seconds=30)))
+                await writer.commit()
+            return {}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(paper_trading_service, "load_paper_order_books", change)
+            await replay(session)
+        assert await session.scalar(select(PaperCopyFill)) is None
+        await replay(session)
+        result = await session.scalar(select(PaperCopyFill))
+        assert result and result.skipped_reason == "recovery_exit_predates_position"
+        assert await session.scalar(select(PaperPosition.size)) == 1
+
+
+@pytest.mark.asyncio
+async def test_replay_ties_sort_by_close_size_then_numeric_id_across_pages(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    fills = [
+        source_fill("1", at=AFTER),
+        source_fill("10", at=AFTER, direction="Close Long", start_position="2"),
+        source_fill("2", at=AFTER, direction="Close Long", start_position="2"),
+        source_fill("last", at=AFTER, direction="Close Long", start_position="3"),
+    ]
+    async with integration_sessionmaker() as session:
+        await seed(session, *(stored_fill(fill) for fill in fills))
+        await begin_turn(session, SOURCE)
+        for expected in ["last", "2", "10", "1"]:
+            page = await stage_page(session, SOURCE, 1)
+            assert page and page.fills[0]["externalFillId"] == expected
+            await paper_trading_service.acknowledge_page(session, page, 0)
+            await session.commit()
+        assert await stage_page(session, SOURCE, 1) is None
+
+
+@pytest.mark.asyncio
+async def test_replay_observes_an_earlier_revision_committed_after_a_later_one(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed(session, *(stored_fill(source_fill(i, at=AFTER)) for i in ("1", "2")))
+        await begin_turn(session, SOURCE)
+        initial = await stage_page(session, SOURCE, 10)
+        assert initial
+        await paper_trading_service.acknowledge_page(session, initial, 0)
+        await session.commit()
+        async with (
+            asyncio.timeout(15),
+            integration_sessionmaker() as first,
+            integration_sessionmaker() as second,
+        ):
+            # Inserts already serialize on watched_wallets. Corrections can commit out of order.
+            await first.execute(
+                update(WalletFill).where(WalletFill.external_fill_id == "1").values(size=2)
+            )
+            blocker = await first.scalar(text("select pg_backend_pid()"))
+            await second.execute(
+                update(WalletFill).where(WalletFill.external_fill_id == "2").values(size=3)
+            )
+            await second.commit()
+            async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+                task = group.create_task(stage_page(session, SOURCE, 10))
+                # Wait until PostgreSQL confirms the reader is waiting on the ingestion fence.
+                while not await second.scalar(
+                    text(
+                        "select exists(select from pg_locks where locktype='advisory' "
+                        "and not granted and :blocker=any(pg_blocking_pids(pid)))"
+                    ),
+                    {"blocker": blocker},
+                ):
+                    await asyncio.sleep(0.01)
+                await first.commit()
+            page = task.result()
+            assert page and [item["externalFillId"] for item in page.fills] == ["1", "2"]

@@ -40,6 +40,15 @@ WALLET_DATA_DEPENDENCIES = (
         protection_predicate="status in ('pending', 'processing')",
         protection_reason="pending_live_copy_work",
     ),
+    WalletDataDependency("paper_fill_changes", "source_wallet", "owned", delete_order=125),
+    WalletDataDependency(
+        "paper_recovery_cursors",
+        "source_wallet",
+        "owned",
+        delete_order=126,
+        protection_predicate="pending is not null or high_water is not null",
+        protection_reason="pending_paper_recovery",
+    ),
     WalletDataDependency("wallet_fills", "wallet_address", "owned", delete_order=130),
     WalletDataDependency(
         "wallet_positions",

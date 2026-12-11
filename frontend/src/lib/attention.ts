@@ -142,7 +142,26 @@ export function buildAttentionItems({
     }
   }
 
+  const recovery = summary.recovery;
+  if (recovery && (recovery.stalledPasses > 0 || recovery.pendingExits > 0)) {
+    items.push({
+      title: recovery.stalledPasses ? "Paper recovery needs attention" : "Paper exits are waiting for retry",
+      detail: `${recovery.pendingExits} pending exits. ${recovery.stalledPasses} consecutive failed passes on the most affected source.` +
+        (recovery.oldestExitAt ? ` Oldest exit pending since ${recovery.oldestExitAt}.` : ""),
+      href: "/trading",
+      tone: "warning",
+    });
+  }
+
   for (const account of summary.accounts) {
+    if (account.ledgerBlockedAt) {
+      items.push({
+        detail: `Recorded cash ${account.cashBalanceUsd} USD. Ledger cash ${account.ledgerCashUsd ?? "unavailable"} USD. New entries are blocked. Positions can still close.`,
+        href: `/trading?account=${encodeURIComponent(account.key)}`,
+        title: `${account.label} cash needs reconciliation`,
+        tone: "negative",
+      });
+    }
     if (account.exitOnlyAt) {
       items.push({
         detail: account.exitOnlyReason

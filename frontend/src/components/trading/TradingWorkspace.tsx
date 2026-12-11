@@ -261,10 +261,10 @@ export function TradingWorkspace({
         },
         delete: {
           body: isPaper
-            ? "This deletes the paper account with its positions, fills, allocations, and history. It cannot be undone."
+            ? "Archive this stopped paper account. Its identity, ledger and trading history will be kept."
             : "The live account is archived. Its trading history is kept.",
-          confirmLabel: isPaper ? "Delete account" : "Archive account",
-          title: isPaper ? `Delete ${option.label}?` : `Archive ${option.label}?`,
+          confirmLabel: "Archive account",
+          title: `Archive ${option.label}?`,
           tone: "danger",
         },
         reset: {
@@ -297,7 +297,7 @@ export function TradingWorkspace({
       setActionError(null);
       try {
         if (kind === "delete") {
-          await mutate(`${base}/${key}`, "DELETE", `${isPaper ? "Delete" : "Archive"} account failed`, false);
+          await mutate(`${base}/${key}`, "DELETE", "Archive account failed", false);
           setSelectedKey(null);
         } else if (kind === "reconcile") {
           await mutate(`/trading/accounts/${key}/reconcile`, "POST", "Reconcile account failed", false);
@@ -810,8 +810,9 @@ function AccountHeader({
   const running = accountRunning(option);
   const exitOnlyLive = !isPaper && option.live.status === "exit_only";
   // A loss limit stopped or paused entries while the account is still switched on.
-  const exitOnlyPaper = isPaper && running && Boolean(option.paper.exitOnlyAt);
-  const liveArchivable = isPaper || option.live.status === "disabled";
+  const cashBlocked = isPaper && Boolean(option.paper.ledgerBlockedAt);
+  const exitOnlyPaper = isPaper && running && !cashBlocked && Boolean(option.paper.exitOnlyAt);
+  const archivable = isPaper ? !running && positionCount === 0 : option.live.status === "disabled";
   const busy = action !== null;
   const spinner = (kind: AccountAction) => (action === kind ? <Spinner /> : null);
 
@@ -823,9 +824,13 @@ function AccountHeader({
     ...(!isPaper ? [{ label: "Reconcile with exchange now", onSelect: () => onAction("reconcile") }] : []),
     {
       danger: true,
-      disabled: !liveArchivable,
-      hint: liveArchivable ? undefined : "Disable the live account after a fresh flat reconciliation before archiving it.",
-      label: isPaper ? "Delete account" : "Archive account",
+      disabled: !archivable,
+      hint: archivable
+        ? undefined
+        : isPaper
+          ? "Stop the account and close all positions first."
+          : "Disable the live account after a fresh flat reconciliation before archiving it.",
+      label: "Archive account",
       onSelect: () => onAction("delete"),
     },
   ];
@@ -903,9 +908,13 @@ function AccountHeader({
           <button
             type="button"
             className={buttonClass({ size: "sm", variant: "primary" })}
-            disabled={busy || (!isPaper && !liveTradingEnabled)}
+            disabled={busy || cashBlocked || (!isPaper && !liveTradingEnabled)}
             onClick={() => onAction("start")}
-            title={!isPaper && !liveTradingEnabled ? "Set LIVE_TRADING_ENABLED=true before starting a live account" : undefined}
+            title={cashBlocked
+              ? "Reconcile the cash discrepancy before starting this account"
+              : !isPaper && !liveTradingEnabled
+                ? "Set LIVE_TRADING_ENABLED=true before starting a live account"
+                : undefined}
           >
             {spinner("start") ?? <Play className="h-3 w-3" aria-hidden="true" />}
             Start trading
@@ -966,7 +975,7 @@ function accountRunning(option: AccountOption) {
 function actionTitle(kind: AccountAction) {
   const titles: Record<AccountAction, string> = {
     "close-all-and-stop": "Close all and stop",
-    delete: "Delete account",
+    delete: "Archive account",
     disable: "Disable account",
     reconcile: "Reconcile account",
     reset: "Reset balance",

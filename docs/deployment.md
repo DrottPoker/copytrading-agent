@@ -598,7 +598,56 @@ write the same `request_id` to the frontend container log. The dashboard shows
 that identifier with failed mutations. Use it to correlate a browser error
 with the upstream backend response without logging credentials or request bodies.
 
-The Alembic head for this update is `e6a8c0d2f4b5`. The chain includes the
+### Paper ledger and replay upgrade
+
+The current Alembic head is `f62a8c4de013`. It follows the cash ledger
+migration `e51f8c3a6021`. Verify a pre-upgrade backup and allow time for
+historical scans, index creation and foreign key validation. Keep old writers
+stopped during migration. The ledger backfills the current epoch from the
+starting balance and movements recorded since the latest reset or creation.
+Older raw history stays available. Unmatched paper rows move to
+`paper_quarantine`. Orphan generic paper mirrors are archived in place and
+their original rows are also copied into quarantine. Their keys stay reserved.
+
+After upgrading, inspect the following read-only checks. Compare the
+quarantine counts to the pre-upgrade orphan inventory and investigate each
+cash discrepancy by event key. The worker blocks new entries on a mismatch
+over USD 0.01 and during projection inconsistencies. Existing positions can
+still close. Keep live entries off during validation. Never use a reset or an
+inferred adjustment to conceal an unexplained difference.
+
+```sql
+SELECT relation, count(*) FROM paper_quarantine GROUP BY relation;
+
+SELECT a.key, a.balance_epoch, a.ledger_blocked_at,
+       a.cash_balance_usd - e.cash_usd AS cash_difference,
+       e.cash_usd - sum(j.amount_usd) AS projection_difference
+FROM paper_trading_accounts a
+LEFT JOIN paper_cash_epochs e ON (e.account_id, e.epoch) = (a.account_id, a.balance_epoch)
+LEFT JOIN paper_cash_events j ON (j.account_id, j.epoch) = (e.account_id, e.epoch)
+WHERE a.archived_at IS NULL
+GROUP BY a.key, e.cash_usd;
+
+SELECT source_wallet, completed, high_water, generation, pending_since,
+       last_progress_at, stalled_passes, duplicates, discovered
+FROM paper_recovery_cursors ORDER BY last_attempt_at NULLS FIRST;
+
+SELECT account_key, count(*), min(retry_started_at)
+FROM paper_copy_fills WHERE retry_position_id IS NOT NULL GROUP BY account_key;
+```
+
+Check successive turns for progress on sources with a backlog. A missing
+projection or a missing sum also needs investigation. The replay change
+index grows with newly inserted and corrected wallet fills and follows their
+retention. Monitor database size, processing latency and ingestion contention.
+Rollback with account history requires a coordinated restore of the
+pre-upgrade backup and matching code. Preserve subsequent movements for
+review before any restore. A schema downgrade refuses to discard recorded
+paper balances or outstanding staged work.
+
+### Earlier schema changes
+
+The earlier Alembic head was `e6a8c0d2f4b5`. The chain includes the
 funding-payment ledger, external account cash-flow ledger, cash-flow-adjusted
 performance snapshots, append-only live order attempts, and unified durable
 `live_copy_work` queue. It also adds transactional wallet fill revisions,

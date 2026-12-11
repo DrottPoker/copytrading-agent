@@ -849,6 +849,8 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
         enabled=True,
         exit_only_at=None,
         exit_only_reason=None,
+        balance_epoch=1,
+        ledger_blocked_at=None,
         app_version="2026-12-03 abc1234",
         policy_fingerprint="9ce3f4509f8f",
         policy_started_at=datetime(2026, 12, 3, tzinfo=UTC),
@@ -867,7 +869,17 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
     [read] = paper_trading_service.paper_account_reads(
         accounts=[account],  # type: ignore[list-item]
         positions=[position],
+        ledger={"paper": Decimal("1012")},
     )
+    assert read["ledger_cash_usd"] == Decimal("1012")
+    assert read["ledger_equity_usd"] is None
+    position["mark_price"] = Decimal("100")
+    [priced] = paper_trading_service.paper_account_reads(
+        accounts=[account],  # type: ignore[list-item]
+        positions=[position],
+        ledger={"paper": Decimal("1012")},
+    )
+    assert priced["ledger_equity_usd"] == Decimal("1019")
 
     # 20 realized - 5 fees - 3 funding + 7 unrealized, matching cash 1012 + 7 - 1000.
     assert read["total_pnl_usd"] == Decimal("19")

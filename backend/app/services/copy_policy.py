@@ -32,7 +32,7 @@ from app.services.paper_experiments import PaperExperimentRules, experiment_rule
 # or how a wallet is scored, so results before and after the change get
 # different fingerprints. The value is the date of the change, with .2, .3 for
 # later changes that day.
-COPY_ENGINE_VERSION = "2026-12-11"
+COPY_ENGINE_VERSION = "2026-12-11.3"
 
 POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_", "scoring_")
 # Rules outside the prefixes: the realtime slot count and the loss limits paper
@@ -176,7 +176,7 @@ async def record_copy_policy(
             PaperTradingAccount.experiment_rules,
             PaperTradingAccount.policy_fingerprint,
             PaperTradingAccount.app_version,
-        )
+        ).where(PaperTradingAccount.archived_at.is_(None))
     )
     for row in rows:
         # Experiment rules never change after an account is created.
@@ -205,7 +205,9 @@ async def record_copy_policy(
         return stamp
     accounts = await session.scalars(
         select(PaperTradingAccount)
-        .where(PaperTradingAccount.key.in_(sorted(wanted)))
+        .where(
+            PaperTradingAccount.key.in_(sorted(wanted)), PaperTradingAccount.archived_at.is_(None)
+        )
         .order_by(PaperTradingAccount.key.asc())
         .with_for_update()
     )

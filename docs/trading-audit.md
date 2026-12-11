@@ -63,8 +63,18 @@ writers now leave 994 in cash and 6 in fees in the reproduction. Tests also
 cover a pause, a reset and restart, a source leaving the pool, a duplicate
 fill, concurrent funding, liquidation and replacement during reconciliation.
 The [transaction boundaries](architecture.md#paper-copy-simulation) changed.
-Mark quality and completeness still need the work in section 4. Items 3 and
-4 below remain open. No historical balances have been adjusted.
+Mark quality and completeness still need the work in section 4.
+
+**Implemented in engine 2026-12-11.2.** Items 3 and 4 now have a shadow cash
+ledger, account-local entry blocking, immutable identities, new epochs on
+reset, archival and orphan quarantine. The service keeps the original cash
+reader while comparing it with the projected balance. An isolated upgrade
+from the audited schema preserved a deliberate USD 1 mismatch and separated
+41,248 synthetic orphan funding payments. The migration cannot reconstruct
+unrecorded historical events or prove which writer caused an earlier loss.
+No historical balances have been adjusted. The
+[deployment checks](deployment.md#paper-ledger-and-replay-upgrade) remain
+necessary before relying on any production results.
 
 1. Load only immutable keys for preflight. End that transaction before I/O.
    In a fresh short transaction lock source then accounts in stable order,
@@ -84,7 +94,7 @@ Mark quality and completeness still need the work in section 4. Items 3 and
    cent, stop new exposure on the affected account and keep exits available.
    Require exact decimal equality at ledger precision in tests. Investigate
    existing discrepancies per event before any audited correction.
-4. `delete_paper_trading_account` omits funding. The schema only cascades
+4. At audit time `delete_paper_trading_account` omitted funding. The schema only cascaded
    equity snapshots. Three retired keys still had 41,248 funding rows, 39
    allocations and three generic account mirrors. Key creation checks the
    paper table alone. `load_paper_source_performance_rows` joins by key and
@@ -95,14 +105,22 @@ Mark quality and completeness still need the work in section 4. Items 3 and
 
 ### 2. P0 - Guarantee progress in recovery
 
-**Confirmed code path and production-sized example.** The paper recovery
-anchor is the oldest open position minus five minutes, otherwise the latest
-processed source time minus five minutes. `load_wallet_fills_for_paper_copy_recovery`
-orders ascending and limits to 1,000. The worker requests one page. An
-unchanged anchor returns that page on every pass. A source with 1,879 rows
+**Confirmed at 16ed04e.** The paper recovery anchor was the oldest open
+position minus five minutes, otherwise the latest processed source time
+minus five minutes. The worker only requested the first 1,000 rows. An
+unchanged anchor returned that page on every pass. A source with 1,879 rows
 had its first page end on November 30 while data extended through December 11.
 The remaining 879 rows are outside this replay page. Realtime, eligibility
 and the flat watcher are separate, so this does not establish 879 lost orders.
+
+**Implemented in engine 2026-12-11.3.** [Replay](../backend/app/services/paper_recovery.py)
+stores each page before pricing and clears it in the decision transaction.
+[PostgreSQL regression tests](../backend/tests/integration/test_paper_copy_activation.py)
+cover 3,001 tied timestamps, restarts on each page, late data, corrections
+committed out of order, source rotation, separate activation times, both
+parts of a flip and exit retries after input retention. Corrections can
+supersede pending inputs. Completed fills are never reversed automatically.
+Partial IOC remainders remain in section 3.
 
 - Persist a discovery cursor per source using a stable ingestion sequence,
   plus account, activation and event-part completion keys. Use keyset pages,

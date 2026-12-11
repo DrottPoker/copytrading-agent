@@ -1286,11 +1286,15 @@ What it does:
 - Runs paper-copy recovery on trading-worker start, WebSocket snapshots, and the
   configured periodic recovery interval. Snapshot recovery runs after the
   missed fills of the downtime are imported, so it replays them too.
-  Recovery focuses on sources with open paper positions and current monitored
-  allocation sources. For open-exposure sources, it replays fills from the oldest
-  open paper position with a small overlap and relies on copied fill IDs to avoid
-  duplicate paper fills. Recovery cannot open stale entries beyond the shared
-  max entry age guard.
+  Recovery rotates through active sources, open exposure and unfinished
+  pages. A source cursor survives restarts and notices late inserts and
+  corrections. Pending exits keep their original position identity. Recovery
+  checks the configured maximum entry age again before opening exposure.
+- Journals paper fees, funding and realized movements in the transaction
+  that records the execution. A cash discrepancy over one cent blocks new
+  exposure on that account. The dashboard shows cash alerts, pending exits
+  and replay failures. Archive keeps history and reserves the key. Reset
+  starts a new accounting epoch. Both require a stopped, flat account.
 - Uses a `paper_copy_recovery` job lock so startup, snapshot, and periodic
   recovery cannot run over each other.
 - Serializes paper-copy mutations per source wallet with a Postgres advisory

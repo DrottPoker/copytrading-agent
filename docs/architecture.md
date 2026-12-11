@@ -1415,13 +1415,37 @@ Paper copy state is durable in Postgres. Trading worker restarts keep existing
 `paper_positions` and `paper_copy_fills`, retain source wallets with open paper
 positions in the copy allocation set, and run recovery after worker start,
 WebSocket snapshots, and the configured periodic recovery interval. Recovery
-focuses on sources with open paper positions and current monitored allocation
-sources instead of scanning every historical paper-fill source. For open
-entries, recovery obeys the same max entry age guard as realtime copy. For close
-and reduce fills, recovery can still catch up older source exits. For
-open-exposure sources, recovery scans fills from the oldest open paper position
-with overlap, then the copied-fill uniqueness constraint prevents duplicate
-simulation.
+rotates through sources with active allocations, open positions or unfinished
+work. The oldest attempted source runs first, with open exposure first on ties.
+Each turn tries up to 25 pending exits before one discovery page of up to
+1,000 inputs by default. Exit retries, page processing and source-flat checks
+can proceed independently when another step fails.
+
+The first window starts five minutes before the earlier of the oldest open
+position and the effective copy start. Existing rows have revision zero.
+An insert or correction registers the newest ingestion revision in
+`paper_fill_changes`. A short per-source ingestion lock waits for writers
+before reading the high-water mark. Later revisions enter the next window,
+including fills older than the last source timestamp. Pages follow source
+time, market, close priority, start position and numeric then textual fill ID.
+The same key breaks ties across pages. A source cursor and its pending inputs
+commit together before pricing. Only the matching generation can be cleared
+with the decisions. Account key, source, fill ID and part index enforce
+idempotency across restarts. New decisions also record the balance epoch
+and effective activation time. Historical decisions keep their original values.
+
+Recovery checks entry age again at decision time using the configured maximum.
+The live queue retains its own admission policy. Old exits remain eligible for
+the original position. A retryable skip stores its input and position ID.
+Closing that position clears the retry link even after wallet fill retention.
+A replacement cannot inherit the retry. Partial IOC fills still require the
+separate remainder work described in the trading audit.
+
+The paper summary reports pending exits, oldest waiting times, age of the
+oldest staged source event, the ratio of fully duplicate inputs to discovered
+inputs and the largest consecutive page failure count. Dashboard alerts
+identify waiting exits and stalled sources.
+
 - Live-copy recovery uses its per-account/source baseline and per-fill state
   ledger instead of rewinding from the oldest open live position. Completed
   dispositions are excluded before the recovery limit, while overlap for owned
@@ -1552,11 +1576,21 @@ Each close takes the source lock before the account lock, like the copy engine;
 closing every position in one transaction held the account lock while waiting
 for the next source's lock and deadlocked with a copy of that source. A
 position that cannot close, for example without a price, stays open and is
-named in a 409 response while the other closes are kept. Account deletion
-removes local database state for the selected account. Paper deletion removes
-paper positions, fills, allocations, and account history. Live deletion removes
-local live account, order, fill, and position snapshots only, requires the
-account to be stopped first, and does not close exchange positions.
+named in a 409 response while the other closes are kept. Archive requires a stopped, flat paper account.
+It hides the account and its generic mirror and disables allocations. The key
+and UUID stay reserved. Funding, decisions and cash movements remain auditable.
+A reset requires the same flat state and opens a new balance epoch.
+
+Paper cash events are append-only. PostgreSQL journals signed fees, realized
+movements and funding when the source row is inserted, in the same transaction.
+The account summary compares stored cash to a separate projection in
+`ledgerCashUsd`. `ledgerEquityUsd` includes unrealized PnL only when all marks
+are present. The worker checks cash before entries and independently sums
+events on snapshot passes. Differences above USD 0.01 block entries on that
+account and appear in dashboard alerts. Restarting cannot clear the block.
+Exits remain available. A full matching check clears the alert. Manual cash
+movements require a reference, actor, reason and expected epoch.
+Live archival requires a disabled and reconciled flat account.
 The summary also exposes `poolRank` and `sourceStatusReason`. `poolRank` is the
 source wallet's score rank in the wallet pool, while `sourceStatusReason`
 explains why a source is retained or waiting without relying on monitor-slot
