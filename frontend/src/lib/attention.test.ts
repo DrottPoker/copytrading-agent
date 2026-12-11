@@ -78,6 +78,19 @@ describe("buildAttentionItems", () => {
     expect(items[0].detail).toContain("Positions can still close");
   });
 
+  it("reports stalled recovery and pending exits", () => {
+    const items = buildAttentionItems({
+      ops: ops(),
+      summary: paperSummary({
+        recovery: { pendingExits: 2, oldestExitAt: null, oldestPendingAt: null,
+          duplicateRate: "0", replayAgeSeconds: 30, stalledPasses: 3 },
+      }),
+      tradingAccounts: tradingAccounts(),
+    });
+    expect(items[0].title).toBe("Paper recovery needs attention");
+    expect(items[0].detail).toContain("2 pending exits");
+  });
+
   it("lists problems before warnings", () => {
     const items = buildAttentionItems({
       ops: ops({

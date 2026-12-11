@@ -272,7 +272,17 @@ class PaperClosedTradeRead(CamelModel):
     created_at: datetime
 
 
+class PaperRecoveryHealth(CamelModel):
+    pending_exits: int
+    oldest_exit_at: datetime | None
+    oldest_pending_at: datetime | None
+    replay_age_seconds: int | None
+    duplicate_rate: Decimal
+    stalled_passes: int
+
+
 class PaperTradingSummaryResponse(CamelModel):
+    recovery: PaperRecoveryHealth | None = None
     policy: PaperTradingPolicyRead
     accounts: list[PaperTradingAccountRead]
     allocations: list[PaperCopyAllocationRead]

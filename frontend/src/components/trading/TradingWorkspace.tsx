@@ -810,7 +810,8 @@ function AccountHeader({
   const running = accountRunning(option);
   const exitOnlyLive = !isPaper && option.live.status === "exit_only";
   // A loss limit stopped or paused entries while the account is still switched on.
-  const exitOnlyPaper = isPaper && running && Boolean(option.paper.exitOnlyAt);
+  const cashBlocked = isPaper && Boolean(option.paper.ledgerBlockedAt);
+  const exitOnlyPaper = isPaper && running && !cashBlocked && Boolean(option.paper.exitOnlyAt);
   const archivable = isPaper ? !running && positionCount === 0 : option.live.status === "disabled";
   const busy = action !== null;
   const spinner = (kind: AccountAction) => (action === kind ? <Spinner /> : null);
@@ -824,7 +825,11 @@ function AccountHeader({
     {
       danger: true,
       disabled: !archivable,
-      hint: archivable ? undefined : isPaper ? "Stop the account and close all positions first." : "Disable the live account after a fresh flat reconciliation before archiving it.",
+      hint: archivable
+        ? undefined
+        : isPaper
+          ? "Stop the account and close all positions first."
+          : "Disable the live account after a fresh flat reconciliation before archiving it.",
       label: "Archive account",
       onSelect: () => onAction("delete"),
     },
@@ -903,9 +908,13 @@ function AccountHeader({
           <button
             type="button"
             className={buttonClass({ size: "sm", variant: "primary" })}
-            disabled={busy || (!isPaper && !liveTradingEnabled)}
+            disabled={busy || cashBlocked || (!isPaper && !liveTradingEnabled)}
             onClick={() => onAction("start")}
-            title={!isPaper && !liveTradingEnabled ? "Set LIVE_TRADING_ENABLED=true before starting a live account" : undefined}
+            title={cashBlocked
+              ? "Reconcile the cash discrepancy before starting this account"
+              : !isPaper && !liveTradingEnabled
+                ? "Set LIVE_TRADING_ENABLED=true before starting a live account"
+                : undefined}
           >
             {spinner("start") ?? <Play className="h-3 w-3" aria-hidden="true" />}
             Start trading

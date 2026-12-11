@@ -232,6 +232,14 @@ export type PaperClosedTrade = {
 };
 
 export type PaperTradingSummaryResponse = {
+  recovery?: {
+    pendingExits: number;
+    oldestExitAt: string | null;
+    oldestPendingAt: string | null;
+    replayAgeSeconds: number | null;
+    duplicateRate: string;
+    stalledPasses: number;
+  } | null;
   policy: PaperTradingPolicy;
   accounts: PaperTradingAccount[];
   allocations: PaperCopyAllocation[];

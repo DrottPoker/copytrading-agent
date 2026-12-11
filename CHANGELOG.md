@@ -6,6 +6,20 @@ used to live in the README.
 
 ## 2026-12-11
 
+### Paper replay resumes after interruptions
+
+Engine `2026-12-11.3` stages bounded pages, tracks late changes, retries
+unfilled exits against their original position and rejects expired replay
+entries. The dashboard reports stalled recovery and pending exits. The parity
+registry identifies the extra replay age check and the paper cash check.
+
+### Paper cash is checked independently
+
+Engine `2026-12-11.2` records signed cash events by immutable account ID and
+reset epoch. A discrepancy above USD 0.01 blocks new entries for the affected
+account. Archive replaces destructive account deletion. Earlier cash balances
+stay unchanged. See the [upgrade notes](docs/deployment.md#paper-ledger-and-replay-upgrade).
+
 ### Paper accounts keep concurrent balance changes
 
 The paper engine reloads account and position values under lock before

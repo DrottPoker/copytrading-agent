@@ -1862,6 +1862,18 @@ class PaperCopyFill(Base, TimestampMixin):
             deferrable=True,
             initially="DEFERRED",
         ),
+        Index(
+            "ix_paper_retry_position",
+            "retry_position_id",
+            postgresql_where=text("retry_position_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_paper_retry_source",
+            "source_wallet",
+            "created_at",
+            "id",
+            postgresql_where=text("retry_position_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "action in ("
             "'open', 'add', 'reduce', 'close', 'flip_close', 'flip_open', 'skip', 'liquidation'"
@@ -1888,6 +1900,12 @@ class PaperCopyFill(Base, TimestampMixin):
 
     id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    balance_epoch: Mapped[int | None] = mapped_column(BigInteger)
+    activation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_position_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("paper_positions.id", ondelete="SET NULL")
     )
     account_key: Mapped[str] = mapped_column(Text, nullable=False)
     source_wallet: Mapped[str] = mapped_column(Text, nullable=False)
@@ -1978,3 +1996,32 @@ class PaperCashEvent(Base, TimestampMixin):
     kind: Mapped[str] = mapped_column(Text, primary_key=True)
     amount_usd: Mapped[Decimal] = mapped_column(Numeric)
     reason: Mapped[str | None] = mapped_column(Text)
+
+
+class PaperFillChange(Base):
+    __tablename__ = "paper_fill_changes"
+    __table_args__ = (Index("ix_paper_change_revision", "source_wallet", "revision"),)
+    fill_id: Mapped[UUID] = mapped_column(
+        ForeignKey("wallet_fills.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_wallet: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(
+        BigInteger, server_default=text("nextval('paper_fill_changes_revision_seq')")
+    )
+
+
+class PaperRecoveryCursor(Base):
+    __tablename__ = "paper_recovery_cursors"
+    source_wallet: Mapped[str] = mapped_column(Text, primary_key=True)
+    completed: Mapped[int] = mapped_column(BigInteger, server_default=text("-1"))
+    window_start_ms: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    high_water: Mapped[int | None] = mapped_column(BigInteger)
+    after_key: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
+    pending: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+    generation: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_progress_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    discovered: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    duplicates: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    stalled_passes: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))

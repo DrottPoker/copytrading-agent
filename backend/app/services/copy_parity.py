@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-11.2"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-11.3"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -36,6 +36,15 @@ class ParityGap:
 
 
 PARITY_GAPS: tuple[ParityGap, ...] = (
+    ParityGap(
+        key="paper_replay_entry_age",
+        title="Paper replay rechecks entry age",
+        detail=(
+            "Paper checks the age again at recovery. Live uses its durable execution queue "
+            "and judges admission by first observation."
+        ),
+        since_engine_version="2026-12-11.3",
+    ),
     ParityGap(
         key="paper_cash_reconciliation",
         title="Paper checks cash against its own ledger",

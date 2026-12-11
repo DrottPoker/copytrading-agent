@@ -1415,13 +1415,37 @@ Paper copy state is durable in Postgres. Trading worker restarts keep existing
 `paper_positions` and `paper_copy_fills`, retain source wallets with open paper
 positions in the copy allocation set, and run recovery after worker start,
 WebSocket snapshots, and the configured periodic recovery interval. Recovery
-focuses on sources with open paper positions and current monitored allocation
-sources instead of scanning every historical paper-fill source. For open
-entries, recovery obeys the same max entry age guard as realtime copy. For close
-and reduce fills, recovery can still catch up older source exits. For
-open-exposure sources, recovery scans fills from the oldest open paper position
-with overlap, then the copied-fill uniqueness constraint prevents duplicate
-simulation.
+rotates through sources with active allocations, open positions or unfinished
+work. The oldest attempted source runs first, with open exposure first on ties.
+Each turn tries up to 25 pending exits before one discovery page of up to
+1,000 inputs by default. Exit retries, page processing and source-flat checks
+can proceed independently when another step fails.
+
+The first window starts five minutes before the earlier of the oldest open
+position and the effective copy start. Existing rows have revision zero.
+An insert or correction registers the newest ingestion revision in
+`paper_fill_changes`. A short per-source ingestion lock waits for writers
+before reading the high-water mark. Later revisions enter the next window,
+including fills older than the last source timestamp. Pages follow source
+time, market, close priority, start position and numeric then textual fill ID.
+The same key breaks ties across pages. A source cursor and its pending inputs
+commit together before pricing. Only the matching generation can be cleared
+with the decisions. Account key, source, fill ID and part index enforce
+idempotency across restarts. New decisions also record the balance epoch
+and effective activation time. Historical decisions keep their original values.
+
+Recovery checks entry age again at decision time using the configured maximum.
+The live queue retains its own admission policy. Old exits remain eligible for
+the original position. A retryable skip stores its input and position ID.
+Closing that position clears the retry link even after wallet fill retention.
+A replacement cannot inherit the retry. Partial IOC fills still require the
+separate remainder work described in the trading audit.
+
+The paper summary reports pending exits, oldest waiting times, age of the
+oldest staged source event, the ratio of fully duplicate inputs to discovered
+inputs and the largest consecutive page failure count. Dashboard alerts
+identify waiting exits and stalled sources.
+
 - Live-copy recovery uses its per-account/source baseline and per-fill state
   ledger instead of rewinding from the oldest open live position. Completed
   dispositions are excluded before the recovery limit, while overlap for owned

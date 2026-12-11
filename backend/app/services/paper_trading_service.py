@@ -99,10 +99,9 @@ from app.services.copy_signal_service import (
     resolve_source_current_position,
     side_from_fill_direction,
     sorted_source_fills,
-    source_fill_from_wallet_fill,
+    source_fill_age_exceeds_entry_limit,
     source_state_available_for_reconciliation,
     timestamp_ms,
-    unique_strings,
 )
 from app.services.copy_types import (
     CopyAllocationCache,
@@ -146,6 +145,17 @@ from app.services.paper_performance_service import (
     load_paper_source_performance_rows,
     paper_stats_since,
 )
+from app.services.paper_recovery import (
+    ReplayPage,
+    acknowledge_page,
+    begin_turn,
+    pending_exits,
+    record_stall,
+    recovery_health,
+    recovery_sources,
+    stage_page,
+    superseded_inputs,
+)
 from app.services.paper_risk_service import (
     apply_account_fee,
     apply_account_realized_result,
@@ -183,7 +193,7 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 POSITION_EPSILON = Decimal("0.00000001")
 BPS_DENOMINATOR = Decimal("10000")
-PAPER_COPY_RECOVERY_OVERLAP_MS = 5 * 60 * 1000
+
 PAPER_COPY_SOURCE_LOCK_NAMESPACE = "paper_copy_source"
 MONITORING_MIN_SNAPSHOT_GAP_SECONDS = 60
 POSITION_ADD_FILL_ACTIONS = frozenset({"add"})
@@ -452,6 +462,7 @@ async def get_paper_trading_summary(
         for position in positions
     ]
     return PaperTradingSummaryResponse(
+        recovery=await recovery_health(session),
         policy=paper_trading_policy(resolved_settings),
         accounts=paper_account_reads(accounts=accounts, positions=position_rows, ledger=ledger),
         allocations=paper_allocation_reads(
@@ -1751,6 +1762,8 @@ async def process_paper_copy_fills(
     allocation_cache: CopyAllocationCache | None = None,
     source_state_cache: SourceStateCache | None = None,
     first_observed_at_by_fill_id: Mapping[str, datetime] | None = None,
+    recovery_page: ReplayPage | None = None,
+    retry_targets: Mapping[tuple[str, str, int], UUID] | None = None,
     fee_schedule: MarketFeeSchedule | None = None,
 ) -> CopyBatchResult:
     resolved_settings = settings or get_settings()
@@ -1773,6 +1786,8 @@ async def process_paper_copy_fills(
                 allocation_cache=allocation_cache,
                 source_state_cache=source_state_cache,
                 first_observed_at_by_fill_id=first_observed_at_by_fill_id,
+                recovery_page=recovery_page,
+                retry_targets=retry_targets,
                 fee_schedule=fee_schedule,
             )
 
@@ -1783,11 +1798,26 @@ async def process_paper_copy_fills(
         cache=allocation_cache,
     )
     allocation = allocations.get(normalized_source_wallet)
+    if allocation is None and (recovery_page or retry_targets):
+        # A deselected source can still own exits. Deny any fresh exposure.
+        allocation = CopySourceAllocation(
+            source_wallet=normalized_source_wallet,
+            source_label=None,
+            rank=0,
+            pool_rank=None,
+            score=None,
+            allocation_pct=ZERO,
+            active=False,
+            has_realtime_slot=False,
+            status_reason="existing_exposure_only",
+        )
     if allocation is None or not await session.scalar(
         select(PaperTradingAccount.key)
         .where(paper_source_account_filter(normalized_source_wallet))
         .limit(1)
     ):
+        if recovery_page:
+            await acknowledge_page(session, recovery_page, 0)
         await session.commit()
         return CopyBatchResult(skipped_fills=len(fills))
 
@@ -1844,6 +1874,8 @@ async def process_paper_copy_fills(
         source_wallet=normalized_source_wallet,
     )
     if not accounts:
+        if recovery_page:
+            await acknowledge_page(session, recovery_page, 0)
         # End the transaction: the source lock must not outlive this source.
         await session.commit()
         return CopyBatchResult(skipped_fills=len(fills))
@@ -1863,8 +1895,34 @@ async def process_paper_copy_fills(
     fee_usd = ZERO
     accounts_updated: set[str] = set()
 
+    completed: set[tuple[str, str, int]] = set()
+    duplicates = 0
+    changed = await superseded_inputs(session, recovery_page) if recovery_page else set()
+    if recovery_page:
+        results = await session.execute(
+            select(
+                PaperCopyFill.account_key,
+                PaperCopyFill.source_fill_id,
+                PaperCopyFill.sequence_index,
+            ).where(
+                PaperCopyFill.source_wallet == normalized_source_wallet,
+                PaperCopyFill.source_fill_id.in_([item["externalFillId"] for item in fills]),
+            )
+        )
+        completed = {(key, external, index) for key, external, index in results}
     for fill in sorted_source_fills(fills):
+        fill = dict(fill, _selected_at=source_selected_at)
         parts = plan_source_fill(fill)
+        external_id = str(fill.get("externalFillId") or "")
+        if external_id in changed:
+            continue
+        if recovery_page and all(
+            (account.key, external_id, index) in completed
+            for account in accounts
+            for index in ([part.sequence_index for part in parts] if parts else [0])
+        ):
+            duplicates += 1
+            continue
         if not parts:
             skip_result = await record_skip_for_accounts(
                 session,
@@ -1898,11 +1956,64 @@ async def process_paper_copy_fills(
                 source_selected_at=source_selected_at,
             )
             for part in parts:
+                decision_key = (account.key, external_id, part.sequence_index)
+                if decision_key in completed:
+                    continue
+                if retry_targets is not None:
+                    target = retry_targets.get(decision_key)
+                    if target is None or part_requires_source_equity(part):
+                        continue
+                    pending = await load_paper_copy_fill(
+                        session,
+                        account_key=account.key,
+                        source_wallet=normalized_source_wallet,
+                        source_fill_id=external_id,
+                        sequence_index=part.sequence_index,
+                    )
+                    if pending is None or pending.retry_position_id != target:
+                        continue
                 if not scope.admits(part):
                     # From before the account copied this source: no decision
                     # and no record, as live leaves such fills out of its scope.
                     skipped += 1
                     continue
+                if (
+                    recovery_page
+                    and part_requires_source_equity(part)
+                    and source_fill_age_exceeds_entry_limit(fill, settings=resolved_settings)
+                ):
+                    fill_result = await record_skip(
+                        session,
+                        account=account,
+                        allocation=allocation,
+                        fill=fill,
+                        part=part,
+                        source_perp_equity=source_perp_equity,
+                        reason="recovery_entry_expired",
+                        settings=resolved_settings,
+                    )
+                    skipped += fill_result.skipped_fills
+                    continue
+                if recovery_page and not part_requires_source_equity(part):
+                    owned = await load_paper_position(
+                        session,
+                        account_key=account.key,
+                        source_wallet=normalized_source_wallet,
+                        coin=str(fill.get("coin") or ""),
+                    )
+                    if owned is not None and owned.opened_at > fill_datetime(fill):
+                        fill_result = await record_skip(
+                            session,
+                            account=account,
+                            allocation=allocation,
+                            fill=fill,
+                            part=part,
+                            source_perp_equity=source_perp_equity,
+                            reason="recovery_exit_predates_position",
+                            settings=resolved_settings,
+                        )
+                        skipped += fill_result.skipped_fills
+                        continue
                 if not account.enabled and part_requires_source_equity(part):
                     fill_result = await record_skip(
                         session,
@@ -1954,6 +2065,8 @@ async def process_paper_copy_fills(
                 if fill_result.accounts_updated > 0:
                     accounts_updated.add(account.key)
 
+    if recovery_page:
+        await acknowledge_page(session, recovery_page, duplicates)
     await session.commit()
     return CopyBatchResult(
         processed_fills=processed,
@@ -2117,69 +2230,63 @@ async def process_paper_copy_recovery(
         source_wallets = [source_wallet.lower()]
     else:
         await refresh_copy_allocations(session, settings=resolved_settings)
-        source_wallets = await load_paper_copy_recovery_sources(
+        source_wallets = await recovery_sources(
             session,
             max_sources=max_sources,
         )
 
+    await session.commit()
     total = CopyBatchResult()
     for wallet in source_wallets:
-        result = await process_paper_copy_recovery_for_source(
-            session,
-            source_wallet=wallet,
-            settings=resolved_settings,
-            client=client,
-            price_cache=price_cache,
-            fill_limit=fill_limit_per_source,
-        )
-        total = combine_batch_results(total, result)
+        await begin_turn(session, wallet)
+        failure: Exception | None = None
+        try:
+            retries, targets = await pending_exits(session, wallet, min(25, fill_limit_per_source))
+            if retries:
+                exits = await process_paper_copy_fills(
+                    session,
+                    source_wallet=wallet,
+                    fills=retries,
+                    settings=resolved_settings,
+                    client=client,
+                    price_cache=price_cache,
+                    retry_targets=targets,
+                )
+                total = combine_batch_results(total, exits)
+        except Exception as exc:
+            await session.rollback()
+            logger.exception("Paper exit retry failed for source=%s", wallet)
+            failure = exc
+
+        try:
+            result = await process_paper_copy_recovery_for_source(
+                session,
+                source_wallet=wallet,
+                settings=resolved_settings,
+                client=client,
+                fill_limit=fill_limit_per_source,
+                price_cache=price_cache,
+            )
+            total = combine_batch_results(total, result)
+        except Exception as exc:
+            await session.rollback()
+            logger.exception("Paper replay failed for source=%s", wallet)
+            await record_stall(session, wallet)
+            failure = exc
+
+        # A failed page must not suppress the independent flatness watcher.
+        try:
+            result = await reconcile_open_paper_positions_for_source(
+                session, source_wallet=wallet, settings=resolved_settings, client=client
+            )
+            total = combine_batch_results(total, result)
+        except Exception as exc:
+            await session.rollback()
+            logger.exception("Paper flatness check failed for source=%s", wallet)
+            failure = exc
+        if source_wallet and failure:
+            raise failure
     return total
-
-
-async def load_paper_copy_recovery_sources(
-    session: AsyncSession,
-    *,
-    max_sources: int,
-) -> list[str]:
-    position_result = await session.execute(
-        select(
-            PaperPosition.source_wallet,
-            func.max(WalletScore.score).label("score"),
-        )
-        .outerjoin(WalletScore, WalletScore.wallet_address == PaperPosition.source_wallet)
-        .where(PaperPosition.source_wallet != "")
-        .group_by(PaperPosition.source_wallet)
-        .order_by(
-            func.max(WalletScore.score).desc().nulls_last(),
-            PaperPosition.source_wallet.asc(),
-        )
-        .limit(max_sources)
-    )
-    sources = [str(row.source_wallet).lower() for row in position_result.all() if row.source_wallet]
-    remaining = max(max_sources - len(sources), 0)
-    if remaining <= 0:
-        return unique_strings(sources)
-
-    allocation_result = await session.execute(
-        select(
-            PaperCopyAllocation.source_wallet,
-            func.min(PaperCopyAllocation.rank).label("first_rank"),
-        )
-        .where(
-            PaperCopyAllocation.active.is_(True),
-            PaperCopyAllocation.source_wallet != "",
-        )
-        .group_by(PaperCopyAllocation.source_wallet)
-        .order_by(
-            func.min(PaperCopyAllocation.rank).asc(),
-            PaperCopyAllocation.source_wallet.asc(),
-        )
-        .limit(remaining)
-    )
-    sources.extend(
-        str(row.source_wallet).lower() for row in allocation_result.all() if row.source_wallet
-    )
-    return unique_strings(sources)
 
 
 async def process_paper_copy_recovery_for_source(
@@ -2191,79 +2298,22 @@ async def process_paper_copy_recovery_for_source(
     fill_limit: int,
     price_cache: MarketPriceCache | None = None,
 ) -> CopyBatchResult:
-    start_time_ms = await paper_copy_recovery_start_time_ms(
-        session,
-        source_wallet=source_wallet,
-    )
-    if start_time_ms is None:
+    page = await stage_page(session, source_wallet, fill_limit)
+    if page is None:
         return CopyBatchResult()
-
-    fills = await load_wallet_fills_for_paper_copy_recovery(
+    return await process_paper_copy_fills(
         session,
         source_wallet=source_wallet,
-        start_time_ms=start_time_ms,
-        limit=fill_limit,
-    )
-    replay_result = CopyBatchResult()
-    if fills:
-        replay_result = await process_paper_copy_fills(
-            session,
-            source_wallet=source_wallet,
-            fills=fills,
-            settings=settings,
-            client=client,
-            price_cache=price_cache,
-        )
-    reconcile_result = await reconcile_open_paper_positions_for_source(
-        session,
-        source_wallet=source_wallet,
+        fills=page.fills,
         settings=settings,
         client=client,
+        price_cache=price_cache,
+        recovery_page=page,
+        first_observed_at_by_fill_id={
+            item["externalFillId"]: datetime.fromisoformat(item["observedAt"])
+            for item in page.fills
+        },
     )
-    return combine_batch_results(replay_result, reconcile_result)
-
-
-async def paper_copy_recovery_start_time_ms(
-    session: AsyncSession,
-    *,
-    source_wallet: str,
-) -> int | None:
-    latest_processed_ms = await session.scalar(
-        select(func.max(PaperCopyFill.filled_at)).where(
-            PaperCopyFill.source_wallet == source_wallet
-        )
-    )
-    earliest_opened_at = await session.scalar(
-        select(func.min(PaperPosition.opened_at)).where(
-            PaperPosition.source_wallet == source_wallet
-        )
-    )
-    if latest_processed_ms is None and earliest_opened_at is None:
-        return None
-
-    anchor = earliest_opened_at if earliest_opened_at is not None else latest_processed_ms
-    if anchor is None:
-        return None
-    return max(0, int(anchor.timestamp() * 1000) - PAPER_COPY_RECOVERY_OVERLAP_MS)
-
-
-async def load_wallet_fills_for_paper_copy_recovery(
-    session: AsyncSession,
-    *,
-    source_wallet: str,
-    start_time_ms: int,
-    limit: int,
-) -> list[dict[str, Any]]:
-    result = await session.execute(
-        select(WalletFill)
-        .where(
-            WalletFill.wallet_address == source_wallet,
-            WalletFill.timestamp_ms >= start_time_ms,
-        )
-        .order_by(WalletFill.timestamp_ms.asc(), WalletFill.external_fill_id.asc())
-        .limit(limit)
-    )
-    return [source_fill_from_wallet_fill(fill) for fill in result.scalars().all()]
 
 
 async def reconcile_open_paper_positions_for_source(
@@ -3642,6 +3692,9 @@ async def apply_paper_fill_part(
     if existing_fill is not None:
         if not can_retry_existing_paper_fill(existing_fill, part):
             return CopyBatchResult()
+        if existing_fill.retry_position_id is None:
+            return CopyBatchResult()
+        fill = dict(fill, _retry_started_at=existing_fill.retry_started_at)
         await session.delete(existing_fill)
         await session.flush()
 
@@ -4339,6 +4392,16 @@ async def record_skip(
             **(skipped_fill.raw_payload or {}),
             "requestedCloseSize": str(requested_close_size),
         }
+    if reason in RETRIABLE_EXIT_SKIP_REASONS and part.action in {"close", "flip_close", "reduce"}:
+        position = await load_paper_position(
+            session,
+            account_key=account.key,
+            source_wallet=allocation.source_wallet,
+            coin=str(fill.get("coin") or ""),
+        )
+        if position is not None and position.side == part.side:
+            skipped_fill.retry_position_id = position.id
+            skipped_fill.retry_started_at = fill.get("_retry_started_at") or datetime.now(UTC)
     session.add(skipped_fill)
     return CopyBatchResult(skipped_fills=1, skip_reasons={reason: 1})
 
@@ -4376,6 +4439,8 @@ def paper_copy_fill(
         account_key=account.key,
         source_wallet=allocation.source_wallet,
         source_fill_id=str(fill.get("externalFillId") or ""),
+        balance_epoch=account.balance_epoch,
+        activation_at=paper_copy_activation(account, source_selected_at=fill.get("_selected_at")),
         sequence_index=part.sequence_index,
         coin=str(fill.get("coin") or ""),
         action=action,
@@ -4549,7 +4614,9 @@ async def load_paper_copy_fill(
     sequence_index: int,
 ) -> PaperCopyFill | None:
     return await session.scalar(
-        select(PaperCopyFill).where(
+        select(PaperCopyFill)
+        .execution_options(populate_existing=True)
+        .where(
             PaperCopyFill.account_key == account_key,
             PaperCopyFill.source_wallet == source_wallet,
             PaperCopyFill.source_fill_id == source_fill_id,
