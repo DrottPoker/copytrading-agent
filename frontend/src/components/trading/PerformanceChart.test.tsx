@@ -119,20 +119,24 @@ describe("PerformanceChart", () => {
     const width = Number(chart.getAttribute("viewBox")?.split(" ")[2]);
     chart.getBoundingClientRect = () => ({ left: 0, width }) as DOMRect;
 
-    let positionsWithPolicy = 0;
-    for (let x = 0; x <= width; x += 1) {
+    const marker = within(chart).getByText(/Copy policy a1b2/, { selector: "title" }).parentElement?.querySelector("line");
+    const center = Number(marker?.getAttribute("x1"));
+    expect(center).toBeGreaterThan(13);
+    expect(center).toBeLessThan(width - 13);
+
+    // Sample the nearest whole pixels inside and outside both edges of the hover area.
+    const left = Math.ceil(center - 12);
+    const right = Math.floor(center + 12);
+    for (const x of [left - 1, left, Math.round(center), right, right + 1, left]) {
       fireEvent.pointerMove(chart, { clientX: x });
       const policy = screen.queryByText(/Copy policy a1b2, engine 2026-12-03, from /);
-      if (policy) {
-        positionsWithPolicy += 1;
-        // The policy stands in the floating box, never in the header above the chart.
-        expect(policy.closest("[aria-hidden]")).not.toBeNull();
+      if (x >= left && x <= right) {
+        expect(policy).toBeInTheDocument();
+        expect(policy?.closest("[aria-hidden]")).toBeInTheDocument();
+      } else {
+        expect(policy).toBeNull();
       }
     }
-
-    // The line is one pixel wide; the pointer may be 12 pixels to either side of it.
-    expect(positionsWithPolicy).toBeGreaterThanOrEqual(24);
-    expect(positionsWithPolicy).toBeLessThanOrEqual(26);
 
     fireEvent.pointerLeave(chart);
     expect(screen.queryByText(/Copy policy a1b2, engine 2026-12-03, from /)).toBeNull();
