@@ -14,6 +14,7 @@ from app.db.models import (
     LiveCopyFillState,
     TradingAccount,
     TradingFill,
+    TradingFundingPayment,
     TradingOrder,
     TradingOrderDispatch,
     TradingPosition,
@@ -617,13 +618,84 @@ async def load_live_copy_exposure(
 LIVE_SOURCE_LOSS_WINDOW = timedelta(days=7)
 
 
+async def attributed_live_funding(
+    session: AsyncSession, *, account_key: str, source_wallet: str, now: datetime
+) -> Decimal:
+    """Assign settled cash only when one source explains the full signed inventory."""
+    payments = list(
+        await session.scalars(
+            select(TradingFundingPayment)
+            .where(
+                TradingFundingPayment.account_key == account_key,
+                TradingFundingPayment.occurred_at.between(now - LIVE_SOURCE_LOSS_WINDOW, now),
+            )
+            .order_by(TradingFundingPayment.occurred_at)
+        )
+    )
+    if not payments:
+        return ZERO
+    # Collapse older fills into opening balances before replaying the window.
+    replay_at = func.greatest(
+        TradingFill.filled_at, payments[0].occurred_at - timedelta(microseconds=1)
+    )
+    groups = (
+        TradingFill.coin,
+        TradingFill.side,
+        TradingFill.source_wallet,
+        TradingFill.action,
+        replay_at,
+    )
+    fills = iter(
+        await session.execute(
+            select(
+                TradingFill.coin,
+                TradingFill.side,
+                TradingFill.source_wallet,
+                TradingFill.action,
+                func.sum(TradingFill.size).label("size"),
+                replay_at.label("filled_at"),
+            )
+            .where(
+                TradingFill.account_key == account_key,
+                TradingFill.account_type == "live",
+                TradingFill.coin.in_({p.coin for p in payments}),
+                TradingFill.filled_at <= payments[-1].occurred_at,
+            )
+            .group_by(*groups)
+            .order_by(replay_at)
+        )
+    )
+    current = next(fills, None)
+    inventory: dict[str, dict[tuple[str, str], Decimal]] = {}
+    total = ZERO
+    for payment in payments:
+        while current is not None and current.filled_at < payment.occurred_at:
+            market = inventory.setdefault(current.coin, {})
+            key = (current.source_wallet, current.side)
+            delta = (
+                current.size if current.action in {"open", "add", "flip_open"} else -current.size
+            )
+            market[key] = market.get(key, ZERO) + delta
+            if market[key] == ZERO:
+                del market[key]
+            current = next(fills, None)
+        held = inventory.get(payment.coin, {})
+        if len(held) != 1 or not payment.position_size:
+            continue
+        (owner, side), size = next(iter(held.items()))
+        signed = size if side == "long" else -size
+        if size > ZERO and owner == source_wallet and signed == payment.position_size:
+            total += payment.amount_usd
+    return total
+
+
 async def live_source_net_loss_usd(
     session: AsyncSession,
     *,
     account_key: str,
     source_wallet: str,
     now: datetime,
-) -> Decimal:
+) -> Decimal | None:
     """Realized net loss over the rolling window plus current unrealized loss."""
 
     realized = await session.scalar(
@@ -644,11 +716,16 @@ async def live_source_net_loss_usd(
             TradingPosition.size > POSITION_EPSILON,
         )
     )
-    unrealized = sum(
-        (live_position_unrealized_pnl(position) or ZERO for position in position_result.all()),
-        ZERO,
+    unrealized = ZERO
+    for position in position_result.all():
+        value = live_position_unrealized_pnl(position)
+        if value is None or not value.is_finite():
+            return None
+        unrealized += value
+    funding = await attributed_live_funding(
+        session, account_key=account_key, source_wallet=source_wallet, now=now
     )
-    return max(-((decimal_or_none(realized) or ZERO) + unrealized), ZERO)
+    return max(-((decimal_or_none(realized) or ZERO) + unrealized + funding), ZERO)
 
 
 def live_copy_allocation_equity(

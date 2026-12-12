@@ -143,6 +143,15 @@ export function buildAttentionItems({
   }
 
   const recovery = summary.recovery;
+  if (recovery?.pendingFunding) {
+    items.push({
+      title: "Paper funding awaiting settlement",
+      detail: `${recovery.pendingFunding} payments pending. ${recovery.missingOracles ?? 0} lack a boundary oracle.` +
+        (recovery.oldestFundingAt ? ` Oldest boundary ${recovery.oldestFundingAt}.` : ""),
+      href: "/trading",
+      tone: "warning",
+    });
+  }
   if (recovery?.unpricedBooks) {
     items.push({
       title: "Paper order book data unavailable",
@@ -164,6 +173,18 @@ export function buildAttentionItems({
   }
 
   for (const account of summary.accounts) {
+    if (account.valuationIssue) {
+      const elapsed = account.valuationIssueSince
+        ? (Date.parse(summary.updatedAt) - Date.parse(account.valuationIssueSince)) / 1000
+        : null;
+      const age = elapsed !== null && Number.isFinite(elapsed) ? ` for ${formatSeconds(Math.max(0, elapsed))}` : "";
+      items.push({
+        title: `${account.label} needs fresh marks`,
+        detail: `${account.valuationIssue}${age}. Increases require a complete valuation. Positions can still close.`,
+        href: `/trading?account=${encodeURIComponent(account.key)}`,
+        tone: "warning",
+      });
+    }
     if (account.ledgerBlockedAt) {
       items.push({
         detail: `Recorded cash ${account.cashBalanceUsd} USD. Ledger cash ${account.ledgerCashUsd ?? "unavailable"} USD. New entries are blocked. Positions can still close.`,

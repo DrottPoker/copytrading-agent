@@ -65,6 +65,21 @@ describe("buildAttentionItems", () => {
     expect(buildAttentionItems({ ops: ops(), summary: paperSummary(), tradingAccounts: tradingAccounts() })).toEqual([]);
   });
 
+  it("reports the duration of a mark gap and missing funding inputs", () => {
+    const items = buildAttentionItems({
+      ops: ops(),
+      summary: paperSummary({
+        updatedAt: "2026-12-12T00:00:25Z",
+        accounts: [paperAccount({ valuationIssue: "Stale mark for BTC", valuationIssueSince: "2026-12-12T00:00:00Z" })],
+        recovery: { pendingExits: 0, oldestExitAt: null, oldestPendingAt: null,
+          duplicateRate: "0", replayAgeSeconds: null, stalledPasses: 0, pendingFunding: 3, missingOracles: 2 },
+      }),
+      tradingAccounts: tradingAccounts(),
+    });
+    expect(items.some(({ detail }) => detail.includes("Stale mark for BTC for 25s"))).toBe(true);
+    expect(items.some(({ detail }) => detail.includes("2 lack a boundary oracle"))).toBe(true);
+  });
+
   it("flags a ledger mismatch without a loss limit breach", () => {
     const items = buildAttentionItems({
       ops: ops(),

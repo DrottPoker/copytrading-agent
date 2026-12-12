@@ -1630,6 +1630,10 @@ class PaperTradingAccount(Base, TimestampMixin, UpdatedAtMixin):
     balance_epoch: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ledger_blocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    valuation_issue: Mapped[str | None] = mapped_column(Text)
+    valuation_issue_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_marked_equity_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    last_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     label: Mapped[str] = mapped_column(Text, nullable=False)
     starting_balance_usd: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
@@ -1795,6 +1799,53 @@ class PaperCopyAllocation(Base, UpdatedAtMixin):
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 
+class PaperRiskQuote(Base):
+    __tablename__ = "paper_risk_quotes"
+    coin: Mapped[str] = mapped_column(Text, primary_key=True)
+    dex: Mapped[str] = mapped_column(Text)
+    asset_id: Mapped[int | None] = mapped_column(Integer)
+    collateral_token: Mapped[int | None] = mapped_column(Integer)
+    mid: Mapped[Decimal | None] = mapped_column(Numeric)
+    mark: Mapped[Decimal | None] = mapped_column(Numeric)
+    oracle: Mapped[Decimal | None] = mapped_column(Numeric)
+    funding_rate: Mapped[Decimal | None] = mapped_column(Numeric)
+    source_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    tiers: Mapped[list[list[str]]] = mapped_column(JSONB)
+
+
+class PaperFundingHour(Base):
+    __tablename__ = "paper_funding_hours"
+    coin: Mapped[str] = mapped_column(Text, primary_key=True)
+    boundary: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    oracle: Mapped[Decimal | None] = mapped_column(Numeric)
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rate: Mapped[Decimal | None] = mapped_column(Numeric)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PaperFundingExposure(Base):
+    __tablename__ = "paper_funding_exposures"
+    __table_args__ = (
+        Index(
+            "ix_paper_due_market",
+            "coin",
+            "boundary",
+            postgresql_where=text("status IN ('pending','captured')"),
+        ),
+    )
+    position_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    boundary: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    account_key: Mapped[str] = mapped_column(ForeignKey("paper_trading_accounts.key"))
+    epoch: Mapped[int] = mapped_column(BigInteger)
+    source_wallet: Mapped[str] = mapped_column(Text)
+    coin: Mapped[str] = mapped_column(Text)
+    side: Mapped[str] = mapped_column(Text)
+    size: Mapped[Decimal] = mapped_column(Numeric)
+    retained_fraction: Mapped[Decimal] = mapped_column(Numeric, server_default=text("1"))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'captured'"))
+
+
 class PaperBookDepth(Base):
     __tablename__ = "paper_book_depth"
     account_key: Mapped[str] = mapped_column(
@@ -1813,6 +1864,10 @@ class PaperBookDepth(Base):
 class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
     manual_close_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __tablename__ = "paper_positions"
+    released_funding_usd: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
+    funding_through: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
     __table_args__ = (
         ForeignKeyConstraint(
             ["account_key"],

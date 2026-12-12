@@ -92,10 +92,10 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
   const fees = decimal(account.feeUsd);
   const funding = decimal(account.fundingUsd);
   const netRealized = grossRealized - fees + funding;
-  const unrealized = decimal(account.unrealizedPnlUsd);
+  const unrealized = toNumber(account.unrealizedPnlUsd);
   const startingBalance = decimal(account.startingBalanceUsd);
-  const totalPnl = toNumber(account.totalPnlUsd) ?? netRealized + unrealized;
-  const state = account.ledgerBlockedAt
+  const totalPnl = unrealized === null ? null : toNumber(account.totalPnlUsd) ?? netRealized + unrealized;
+  const state = account.ledgerBlockedAt || account.valuationIssue
     ? account.enabled ? "exit_only" : "stopped"
     : paperEntriesPaused(account)
       ? "entries_paused"
@@ -106,7 +106,7 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
           : "stopped";
   return {
     accountType: "paper",
-    equityUsd: decimal(account.equityUsd) + unrealized,
+    equityUsd: unrealized === null ? null : decimal(account.equityUsd) + unrealized,
     experiment: Boolean(account.experiment),
     feeUsd: fees,
     fundingUsd: funding,
@@ -118,10 +118,12 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
     openNotionalUsd: decimal(account.openNotionalUsd),
     openPositionCount: account.openPositionCount,
     returnLabel: "Return on starting balance",
-    returnPct: toNumber(account.totalPnlPct) ?? (startingBalance > 0 ? totalPnl / startingBalance : null),
+    returnPct: toNumber(account.totalPnlPct) ?? (startingBalance > 0 && totalPnl !== null ? totalPnl / startingBalance : null),
     state,
     stateDetail: account.ledgerBlockedAt
       ? "Cash requires reconciliation. New entries are blocked and positions can still close."
+      : account.valuationIssue
+        ? `${account.valuationIssue}. Position increases require fresh marks.`
       : paperEntriesPaused(account)
         ? "Paused by the loss limit over a rolling 24 hours. Entries resume by themselves when the loss is back inside it."
         : account.exitOnlyAt

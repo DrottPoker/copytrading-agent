@@ -180,33 +180,19 @@ reliably from the old rows. Validate new observations after deployment.
 
 ### 4. P0 - Separate price types and run risk on current inventory
 
-**Confirmed.** [load_mark_prices](../backend/app/services/copy_signal_service.py)
-uses cached mids and `allMids`. The same values feed paper liquidation and
-funding. Hyperliquid uses the [mark for liquidation](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations)
-and the [oracle price for funding](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding).
-The simulator also simplifies [maintenance tiers](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/margin-tiers)
-and liquidation execution.
+**Implemented locally in engine `2026-12-12`.** See the
+[market simulation](architecture.md#paper-risk-and-market-simulation)
+and [regression cases](../backend/tests/integration/test_marked_risk.py).
+Execution references, marks, book fills and funding observations have
+separate roles. Loss checks use current inventory on each entry and risk
+pass. The chart keeps its own cadence. Funding uses frozen hourly inventory,
+including closed positions. A late rate can settle once. An absent oracle
+remains visible and unresolved. Live funding requires unique attribution.
 
-- Store exchange asset ID, dex, collateral, mid, mark, oracle, funding rate,
-  depth, source timestamp and receipt timestamp separately. Use the book
-  for executable prices, mark for risk and oracle at the settlement boundary
-  for funding. Validate isolated, cross and tier transitions against fixtures.
-- [apply_paper_funding](../backend/app/services/paper_risk_service.py)
-  fetches history while holding account and position locks, applies the
-  current size and price to past hours, and only sees positions still open.
-  Fetch data before locking. Reconstruct inventory at each hour from actual
-  simulated executions, including positions since closed. Track a watermark
-  per market. Retry missing rates. Make each settlement idempotent and
-  include attributed funding in both engines' source loss controls.
-- Entry equity silently treats missing prices as zero unrealized PnL while
-  snapshot creation skips the account. Loss checks read the last snapshot,
-  normally five minutes apart. Separate risk sampling from chart retention.
-  Compute marked loss before each entry and on risk updates. Persist the
-  peak and latch immediately. Reject increases on incomplete or stale
-  valuations. Continue reducing exposure. Record reason and age in the UI.
-- Test a price gap and recovery between snapshots, a rate arriving late,
-  size changing twice across an hour, closed inventory, stale DEX data and
-  an unavailable oracle. No fabricated zero, double payment or stale entry.
+Before comparing strategies, check pending hours, receipt ages and missing
+DEX metadata on the VPS. Compare sampled funding and tier transitions with
+observed exchange events. The bounded pre-hour oracle is an estimate.
+Do not infer exchange liquidation priority or fills from observed depth.
 
 ### 5. P0 - Bound sizing error and validate collateral
 

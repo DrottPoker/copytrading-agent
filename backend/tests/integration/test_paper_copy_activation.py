@@ -29,6 +29,7 @@ from app.services.copy_signal_service import (
     plan_source_fill,
 )
 from app.services.copy_types import CopyBatchResult, CopySourceAllocation
+from app.services.paper_execution_simulator import parse_order_book
 from app.services.paper_recovery import (
     begin_turn,
     pending_exits,
@@ -259,7 +260,7 @@ async def test_a_copy_opened_after_the_fill_does_not_claim_it(
 
 def deep_books(*, sell: bool = False) -> dict[str, object]:
     return {
-        coin: paper_trading_service.parse_order_book(
+        coin: parse_order_book(
             {
                 "time": int(datetime.now(UTC).timestamp() * 1000),
                 "levels": [
@@ -311,6 +312,22 @@ def copy_market(monkeypatch: pytest.MonkeyPatch) -> None:
     async def order_books(*_: object, **__: object) -> dict[str, object]:
         return deep_books()
 
+    async def risk_quotes(*_: object, **__: object) -> dict:
+        from app.services.risk_quotes import parse_contexts
+
+        now = datetime.now(UTC)
+        return parse_contexts(
+            [
+                {"universe": [{"name": coin, "maxLeverage": 20} for coin in ("BTC", "ETH")]},
+                [{"markPx": "100"}, {"markPx": "100"}],
+            ],
+            dex="",
+            dex_index=0,
+            received_at=now,
+            requested_at=now,
+        )
+
+    monkeypatch.setattr(paper_trading_service.QuoteCache, "fetch", risk_quotes)
     monkeypatch.setattr(paper_trading_service, "copy_allocations", allocations)
     monkeypatch.setattr(paper_trading_service, "load_source_account_states", source_states)
     monkeypatch.setattr(paper_trading_service, "load_execution_market_prices", market_prices)

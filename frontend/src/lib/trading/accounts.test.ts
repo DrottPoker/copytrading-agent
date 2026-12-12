@@ -26,6 +26,16 @@ import { buildPerformanceTimeline, calculatePerformance } from "./performance";
 import type { ClosedTradeRow } from "./types";
 
 describe("paper account summary", () => {
+  it("keeps unpriced equity and returns unknown", () => {
+    const summary = paperAccountSummary(paperAccount({
+      valuationIssue: "Stale mark for BTC", unrealizedPnlUsd: null, totalPnlUsd: null, totalPnlPct: null,
+    }));
+    expect(summary.equityUsd).toBeNull();
+    expect(summary.returnPct).toBeNull();
+    expect(summary.totalPnlUsd).toBeNull();
+    expect(summary.state).toBe("exit_only");
+  });
+
   it("nets fees and funding out of realized PnL", () => {
     const summary = paperAccountSummary(paperAccount());
 

@@ -38,6 +38,7 @@ MISSED_SKIP_REASONS = frozenset(
         "execution_price_unavailable",
         "paper_ioc_unfilled",
         "paper_book_unavailable",
+        "paper_valuation_unavailable",
         "source_position_unknown",
         "missing_source_start_position",
         "sizing_inputs_unavailable",
@@ -63,6 +64,8 @@ FOLLOWING_STOPPED_SKIP_REASONS = frozenset(
         "paper_max_daily_loss",
         "paper_max_weekly_loss",
         "paper_max_drawdown",
+        "paper_hard_stop_drawdown",
+        "paper_liquidation_pending",
     }
 )
 

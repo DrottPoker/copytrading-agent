@@ -600,7 +600,24 @@ with the upstream backend response without logging credentials or request bodies
 
 ### Paper ledger and replay upgrade
 
-The current Alembic head is `0a37ef51cd24`. It adds simulated book depth
+The current Alembic head is `2b7ec0908c11`. Stop old writers and take a
+verified backup before upgrading. Existing positions begin tracking hourly
+exposure at migration time. Previous boundary sizes and oracle observations
+are unknown and remain untouched. Check the following after a risk pass
+and again after the first complete UTC hour plus the rate publication delay.
+
+```sql
+SELECT coin, dex, source_at, received_at, mark, oracle FROM paper_risk_quotes;
+SELECT status, count(*), min(boundary) FROM paper_funding_exposures GROUP BY status;
+SELECT key, last_marked_at, valuation_issue, valuation_issue_since
+FROM paper_trading_accounts WHERE archived_at IS NULL;
+```
+
+Investigate missing oracles before comparing returns. Never substitute a
+later price. Downgrade drops observations and refuses unsettled exposures.
+Use a consistent backup for rollback after processing begins.
+
+Revision `0a37ef51cd24` adds simulated book depth
 and exit quantities after replay (`f62a8c4de013`) and the cash ledger
 (`e51f8c3a6021`). No historical partial fill is replayed automatically.
 Inspect old positions separately because later reductions may already

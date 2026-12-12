@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.services.risk_quotes import QuoteCache
+
 ZERO = Decimal("0")
 
 
@@ -24,6 +26,7 @@ class MarketPriceCacheResult:
 
 class MarketPriceCache:
     def __init__(self) -> None:
+        self.risk_quotes = QuoteCache()
         self._prices: dict[str, CachedMarketPrice] = {}
         self._requested_dexes: set[str] = {""}
         self._lock = asyncio.Lock()

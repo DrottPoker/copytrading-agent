@@ -530,6 +530,7 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
             source_perp_equity=Decimal("1000000"),
             source_leverages={"HYPE": Decimal("3")},
             market_prices=prices,
+            mark_prices=prices.prices,
             settings=settings,
             order_book=parse_order_book(
                 {
@@ -605,6 +606,7 @@ async def test_paper_sources_share_a_coin_only_on_one_side_in_cross_margin(
             source_perp_equity=Decimal("1000000"),
             source_leverages={coin: Decimal(leverage)},
             market_prices=prices,
+            mark_prices=prices.prices,
             settings=settings,
             order_book=parse_order_book(
                 {

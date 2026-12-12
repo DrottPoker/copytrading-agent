@@ -194,6 +194,7 @@ async def loss_state_from_series(
     now: datetime,
     windows: LossLimitWindows,
     stored_peak: Decimal | None = None,
+    current_value: Decimal | None = None,
 ) -> AccountLossState | None:
     """Rolling losses and drawdown of one account's performance series.
 
@@ -204,9 +205,11 @@ async def loss_state_from_series(
     for a series whose old rows are pruned. Returns None for an empty series.
     """
 
-    latest = await session.scalar(
-        select(value_column).where(*scope).order_by(recorded_at_column.desc()).limit(1)
-    )
+    latest = current_value
+    if latest is None:
+        latest = await session.scalar(
+            select(value_column).where(*scope).order_by(recorded_at_column.desc()).limit(1)
+        )
     if latest is None:
         return None
     current = Decimal(latest)

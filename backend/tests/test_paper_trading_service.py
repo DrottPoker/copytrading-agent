@@ -882,8 +882,9 @@ def test_paper_account_total_pnl_is_net_of_fees_and_includes_funding() -> None:
     assert priced["ledger_equity_usd"] == Decimal("1019")
 
     # 20 realized - 5 fees - 3 funding + 7 unrealized, matching cash 1012 + 7 - 1000.
-    assert read["total_pnl_usd"] == Decimal("19")
-    assert read["total_pnl_pct"] == Decimal("0.019")
+    assert read["total_pnl_usd"] is None and read["unrealized_pnl_usd"] is None
+    assert priced["total_pnl_usd"] == Decimal("19")
+    assert priced["total_pnl_pct"] == Decimal("0.019")
     assert read["app_version"] == "2026-12-03 abc1234"
     assert read["policy_fingerprint"] == "9ce3f4509f8f"
     assert read["policy_started_at"] == datetime(2026, 12, 3, tzinfo=UTC)
