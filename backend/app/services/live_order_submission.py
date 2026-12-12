@@ -81,6 +81,7 @@ from app.services.live_execution_state import (
     record_live_order_exchange_result,
     record_live_order_status_lookup,
     trade_intent_from_order,
+    update_executed_sizing,
 )
 from app.services.live_fill_reconciliation import (
     apply_order_status_response,
@@ -119,6 +120,7 @@ from app.services.trading_core import (
     entry_sizing_limits,
     margin_from_notional,
     side_sign,
+    trade_intent_payload,
 )
 from app.services.trading_safety_service import (
     record_audit_log,
@@ -781,7 +783,11 @@ async def validate_live_copy_entry_capacity_gate(
         account_equity_usd=allocation_equity_usd,
         exposure=exposure,
     )
-    incoming_notional = max(decimal_or_none(intent.notional_usd) or ZERO, ZERO)
+    incoming_notional = max(
+        decimal_or_none(intent.notional_usd) or ZERO,
+        intent.size * max(intent.limit_price, intent.observed_price or ZERO),
+        ZERO,
+    )
     if incoming_notional > room + POSITION_EPSILON:
         raise LiveCopyEntryLifecycleDeferred("live_allocation_capacity_changed")
 
@@ -806,6 +812,11 @@ def live_copy_capacity_order_reservation(
     requested_notional = max(decimal_or_none(order.requested_notional_usd) or ZERO, ZERO)
     if requested_size <= POSITION_EPSILON:
         return requested_notional
+    raw = (order.raw_payload or {}).get("tradeIntent")
+    if isinstance(raw, dict):
+        observed = decimal_or_none(raw.get("observedPrice"))
+        if observed is not None and observed.is_finite():
+            requested_notional = max(requested_notional, requested_size * observed)
     return requested_notional * min(outstanding_size / requested_size, Decimal("1"))
 
 
@@ -1518,6 +1529,7 @@ def is_retryable_live_copy_skip(order: TradingOrder) -> bool:
         "skip:live_source_margin_mode_missing",
         "skip:source_account_margin_summary_missing",
         "skip:source_account_mode_unavailable",
+        "skip:source_market_metadata_unavailable",
         "skip:source_account_state_fetch_failed",
         "skip:source_account_state_missing",
         "skip:source_perp_equity_missing",
@@ -1548,10 +1560,11 @@ def reset_live_order_for_retry(order: TradingOrder, *, intent: TradeIntent) -> N
     order.raw_payload = merge_raw_payload(
         order.raw_payload,
         {
+            "tradeIntent": trade_intent_payload(intent),
             "retry": {
                 "reason": retry_reason,
                 "requestedAt": datetime.now(UTC).isoformat(),
-            }
+            },
         },
     )
 
@@ -1631,3 +1644,4 @@ def apply_live_order_result(
             order.average_fill_price = result.average_fill_price
         if order.average_fill_price is not None and order.filled_size > ZERO:
             order.filled_notional_usd = order.average_fill_price * order.filled_size
+            update_executed_sizing(order)

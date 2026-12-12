@@ -205,6 +205,9 @@ def test_mainnet_account_start_uses_single_live_trading_flag() -> None:
 
 def test_apply_live_order_result_updates_submitted_wire_values() -> None:
     order = live_order(status="submitted")
+    order.raw_payload = {
+        "tradeIntent": {"sizing": {"accountEquityUsd": "1000", "targetOrderUsd": "4"}}
+    }
 
     apply_live_order_result(
         order,
@@ -228,6 +231,9 @@ def test_apply_live_order_result_updates_submitted_wire_values() -> None:
     assert order.margin_usd == Decimal("10.228800")
     assert order.filled_size == Decimal("0.16")
     assert order.filled_notional_usd == Decimal("10.2288")
+    sizing = order.raw_payload["tradeIntent"]["sizing"]
+    assert Decimal(sizing["executedExcessUsd"]) == Decimal("6.2288")
+    assert Decimal(sizing["executedMarginFraction"]) == Decimal("0.0102288")
     assert order.status == "filled"
 
 

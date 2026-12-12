@@ -6,6 +6,15 @@ used to live in the README.
 
 ## 2026-12-12
 
+### Verified copy sizing and optional delayed openings
+
+Engine `2026-12-12.2` checks source mode, USDC collateral and market
+precision for new exposure. Paper and live now share order normalization
+and a final capacity check. Orders record target and executed exposure.
+The optional `wait_for_minimum` paper rule accumulates consecutive small
+openings. Migration `15cf8e710da2` stores active deadlines. Existing
+accounts keep their opening policy.
+
 ### Paper risk and hourly settlement
 
 Engine `2026-12-12` checks marked equity before increases and on risk passes.

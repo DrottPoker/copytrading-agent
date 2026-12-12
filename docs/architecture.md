@@ -272,16 +272,16 @@ work.
   pairs only grow through entries on already eligible pairs, and the realtime
   wallet refresh still synchronizes every lane each subscription refresh, so a
   skipped repeat never admits an entry or blocks an exit.
-- Source account state is cached per source wallet and perp dex. Pure entries
-  on coins whose leverage and margin mode the cached state already holds reuse
-  state younger than `trading_copy_source_state_cache_max_age_seconds`. Exits,
-  flips, and coins the source did not hold yet always read fresh state, so close
-  sizing and new margin settings never depend on an older snapshot. Several perp
-  dexes are fetched concurrently. A state's age counts from its request start,
-  and a slower fetch never replaces a newer state.
+- The source cache stores per-wallet, per-DEX clearinghouse snapshots. Only
+  pure entry batches with known leverage and margin mode can reuse snapshots
+  younger than `trading_copy_source_state_cache_max_age_seconds`. Each entry
+  batch rechecks wallet mode, market precision, collateral and any unified
+  balance. Mode and spot reads are shared across DEXes within that batch.
+  A change in known mode or token forces a new clearinghouse read. Reuse
+  never extends the original snapshot lifetime. Exits fetch fresh positions.
 - The `source-state-warmup` loop refetches the state of active sources with
   open positions every `trading_copy_source_state_refresh_seconds` at
-  background priority, so a later add usually skips the lookup. Sources that
+  background priority. Unified entries can reuse these positions. Sources that
   are no longer copied are dropped from the cache.
 - The live trading client caches the Hyperliquid SDK exchange per account,
   because creating one loads market metadata over HTTP. After one hour a
@@ -1286,9 +1286,9 @@ Paper and live share one decision module, `copy_decision.py`, described in
 budget (10% each for the default ten sources, a 100% budget). The target position is allocation /
 source perp equity times the source position after the fill, taken from the
 fill's `startPosition` plus its size. Orders are placed at the source fill, and
-each entry buys only the gap to the target: an opening is always at least one
-minimum order, later adds round to the nearest minimum step, and an add never
-buys more than its own proportional fill plus one minimum order. Exposure caps
+each entry targets the gap. The default opening rounds up to the minimum.
+The planner limits adds to the proportional fill plus one minimum before
+exchange lot rounding and the minimum buffer. Exposure caps
 apply to notional, not margin, and to entries only: 3x the source allocation
 per source, 3x account equity in total, 1.5x account equity net in the entry's
 direction (long minus short for a long entry), and 0.5x account equity per coin
@@ -1301,9 +1301,11 @@ Exits keep the proportional close ratio.
 Valid source perp equity is required for opens and adds only. Reduce, close, and
 flip-close parts are processed against existing paper positions even when the
 current Hyperliquid source state reports zero or unavailable perp equity after
-the source has exited. If a source wallet reports zero per-dex perp equity and
-Hyperliquid `userAbstraction` reports a unified account, source sizing uses
-unified USDC from `spotClearinghouseState`.
+the source has exited. An entry needs verified DEX metadata and USDC collateral
+(token 0). Standard sources use the per-DEX account value. Unified sources
+use the single USDC total from `spotClearinghouseState` regardless of perp
+value. Portfolio margin and other unverified modes cannot increase exposure.
+
 When current drawdown scoring is enabled, paper allocation only selects top
 score wallets whose latest `wallet_scores.current_drawdown_status` is `ok`.
 The trading worker reads source per-coin leverage from Hyperliquid `clearinghouseState`
@@ -1316,9 +1318,23 @@ WebSocket `allMids` subscription so later fills can use cached prices.
 For isolated HIP-3 positions, Hyperliquid `marginSummary.accountValue` can equal
 isolated position equity and move with `totalMarginUsed`, so it should not be
 read as a stable wallet cash balance.
-Rounding never pushes an order past an exposure cap. The default minimum is
-10 USD to match Hyperliquid's live perp minimum order value. Paper execution
-starts the
+Both engines use `order_precision.py` to normalize the limit, size and
+minimum plus buffer before checking all four exposure limits again. Live
+checks remaining capacity with reservations before dispatch. Both engines
+value new orders at the higher of limit and observed mid. Live rejects
+SDK precision changes. A retry needs the original sizing record and the
+same source mode, DEX, token and lot size. Reduce-only exchange rounding
+and missing-data retries are documented in `PARITY_GAPS`.
+
+`tradeIntent.sizing` stores the proportional order and position targets,
+normalized order notional, positive excess, estimated taker fee and margin
+as a share of equity. Paper execution, live responses and reconciled fills
+record executed notional, excess and margin share. The share estimates
+initial margin. Losses can exceed that amount. Exchange fees and realized
+results come from the fills. See the exchange
+[price and size rules](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size).
+
+Paper execution starts the
 configured latency while source account state is fetched in parallel, then
 prices from live mids when enabled. Opens and adds are skipped when their
 adverse observed drift exceeds the configured max drift limit. Favorable price
@@ -1777,6 +1793,14 @@ changes; SQL NULL keeps the account on the live rules.
   `copy_policies` row, which `record_copy_policy` registers next to the shared
   policy. Paper fills, liquidations, and performance segments use the
   account's own fingerprint.
+- `wait_for_minimum` stores the cumulative source quantity and reference
+  price in the skipped fill's `pendingEntry`. A partial unique index allows
+  one active deadline per account, source and coin. Under the account lock,
+  a consecutive add consumes the previous attempt. It keeps the earliest
+  expiry and checks drift against the lowest long or highest short source
+  price. A new opening requires a flat start. Only the residual leg of a
+  flip starts a new sequence. The first fill starts the configured entry
+  age window, with a 60 second fallback when the age gate is off.
 - Late join: `entry_precheck` and `decide_entry` take `join_preexisting` and
   `follow_fill_only`, both off for live. A joined entry and every later add of
   a position with `paper_positions.joined_preexisting` are sized by

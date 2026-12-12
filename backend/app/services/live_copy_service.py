@@ -57,7 +57,6 @@ from app.services.copy_signal_service import (
     SourceAccountState,
     SourceFillPart,
     SourceStateCache,
-    UnifiedEquityCache,
     build_execution_context,
     decimal_or_zero,
     is_preexisting_source_add,
@@ -142,6 +141,7 @@ from app.services.live_trading_errors import (
     LiveTradingServiceError,
 )
 from app.services.market_price_cache import MarketPriceCache, dex_from_coin
+from app.services.order_precision import normalize_perp_entry
 from app.services.paper_trading_service import copy_allocations, refresh_copy_allocations
 from app.services.source_fill_ordering import (
     decimal_or_none as source_order_decimal_or_none,
@@ -198,6 +198,7 @@ LIVE_COPY_RETRYABLE_SKIP_REASONS = frozenset(
         "live_source_attribution_ambiguous",
         "live_source_margin_mode_missing",
         "source_account_margin_summary_missing",
+        "source_market_metadata_unavailable",
         "source_account_mode_unavailable",
         "source_account_state_fetch_failed",
         "source_account_state_missing",
@@ -807,7 +808,7 @@ async def process_live_copy_fills(
         else:
             source_perp_equity = source_account_state.perp_equity
             source_leverages = source_account_state.leverage_by_coin
-            source_state_skip_reason = source_account_state.skip_reason
+            source_state_skip_reason = source_account_state.entry_block(str(fill.get("coin") or ""))
 
         for account in accounts:
             market_lane = (account.key, str(fill.get("coin") or ""))
@@ -987,6 +988,16 @@ async def process_live_copy_fills(
                     deferred_reasons.add(reason)
                     account_fill_deferred = True
                     continue
+                elif (
+                    source_state_skip_reason
+                    in {"source_account_mode_unsupported", "source_collateral_unsupported"}
+                    and part_requires_source_equity(part)
+                    and not terminal_entry
+                ):
+                    await mark_live_copy_fill_terminal_skip(
+                        session, fill_state=fill_state, reason=source_state_skip_reason
+                    )
+                    fill_result = live_skip(source_state_skip_reason)
                 elif (
                     source_state_skip_reason is not None
                     and part_requires_source_equity(part)
@@ -2202,13 +2213,12 @@ async def load_live_source_states_for_open_positions(
     await session.commit()
 
     source_states: dict[str, SourceAccountState] = {}
-    unified_equity_cache: UnifiedEquityCache = {}
     for dex in sorted({dex_from_coin(position.coin) for position in positions}):
         source_states[dex] = await load_source_account_state(
             client=info_client,
             source_wallet=source_wallet,
             dex=dex,
-            unified_equity_cache=unified_equity_cache,
+            require_equity=False,
         )
     return source_states
 
@@ -2695,6 +2705,21 @@ async def apply_live_open_part(
     )
     if persisted_intent is not None:
         persisted_order, intent = persisted_intent
+        audit = intent.sizing_audit
+        if source_account_state is None or source_account_state.entry_block(coin):
+            raise LiveCopyPartTerminal("live_source_market_changed")
+        if not audit or (
+            audit.get("accountMode"),
+            audit.get("dex"),
+            audit.get("collateralToken"),
+            audit.get("sizeDecimals"),
+        ) != (
+            source_account_state.account_mode,
+            source_account_state.dex,
+            source_account_state.collateral_token,
+            source_account_state.size_decimals.get(coin),
+        ):
+            raise LiveCopyPartTerminal("live_source_market_changed")
         try:
             await ensure_live_entry_intent_is_fresh(
                 session,
@@ -2731,10 +2756,39 @@ async def apply_live_open_part(
                 requested_size=intent.size,
             )
         if persisted_order.status == "rejected":
+            price = execution_context.execution_price
+            size = intent.notional_usd / price
+            try:
+                wire = normalize_perp_entry(
+                    size=size,
+                    price=price,
+                    is_buy=intent.is_buy,
+                    digits=audit["sizeDecimals"],
+                    minimum=live_min_order_notional_usd(settings),
+                    buffer=settings.live_trading_min_order_notional_buffer_usd,
+                )
+            except (ArithmeticError, ValueError) as exc:
+                raise LiveCopyPartTerminal("live_invalid_order_precision") from exc
+            size, price, notional = wire.size, wire.limit_price, wire.notional_usd
+            audit = {
+                **audit,
+                "wireNotionalUsd": str(notional),
+                "wireExcessUsd": str(max(notional - Decimal(audit["targetOrderUsd"]), ZERO)),
+                "wireMarginFraction": str(
+                    margin_from_notional(notional, intent.leverage)
+                    / Decimal(audit["accountEquityUsd"])
+                ),
+                "estimatedFeeUsd": str(
+                    notional * Decimal(audit["estimatedFeeUsd"]) / intent.notional_usd
+                ),
+            }
             intent = replace(
                 intent,
-                size=intent.notional_usd / execution_context.execution_price,
-                limit_price=execution_context.execution_price,
+                size=size,
+                notional_usd=notional,
+                margin_usd=margin_from_notional(notional, intent.leverage),
+                sizing_audit=audit,
+                limit_price=price,
                 source_price=execution_context.source_price,
                 observed_price=execution_context.observed_price,
                 price_drift_bps=execution_context.price_drift_bps,
@@ -2930,6 +2984,7 @@ async def apply_live_open_part(
         exposure=exposure,
         settings=settings,
         min_order_notional_usd=live_min_order_notional_usd(settings),
+        source_state=source_account_state,
         slippage_bps=settings.live_trading_limit_slippage_bps,
         latency_ms=0,
     )
@@ -2989,6 +3044,7 @@ async def apply_live_open_part(
         allocation_usd=decision.allocation_usd,
         source_perp_equity_usd=source_perp_equity,
         source_exposure_pct=decision.source_exposure_pct,
+        sizing_audit=decision.sizing_audit,
     )
     return await submit_live_copy_intent(
         session,

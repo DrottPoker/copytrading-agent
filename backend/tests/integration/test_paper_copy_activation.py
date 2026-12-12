@@ -288,6 +288,9 @@ def copy_market(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     source_state = SourceAccountState(
         dex="",
+        account_mode="default",
+        collateral_token=0,
+        size_decimals={"BTC": 5, "ETH": 4},
         perp_equity=Decimal("10000"),
         leverage_by_coin={"BTC": Decimal("10"), "ETH": Decimal("10")},
         positions_by_coin={

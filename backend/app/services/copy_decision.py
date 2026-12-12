@@ -7,7 +7,7 @@ would have done. Reasons are engine-neutral; each engine maps them to its own
 stored reason names.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -25,9 +25,12 @@ from app.services.copy_signal_service import (
     source_fill_age_exceeds_entry_limit,
     source_state_available_for_reconciliation,
 )
+from app.services.market_fees import paper_fee_usd
+from app.services.order_precision import normalize_perp_entry
 from app.services.trading_core import (
     EntryExposure,
     EntrySizingDecision,
+    entry_exposure_room,
     entry_sizing_limits,
     margin_from_notional,
     plan_entry_sizing,
@@ -82,6 +85,7 @@ class EntryDecision:
     # Set when the entry opens a copy of a position the source held before it
     # was copied, which only a paper experiment does.
     joined: bool = False
+    sizing_audit: dict[str, Any] | None = None
 
     @property
     def approved(self) -> bool:
@@ -215,6 +219,7 @@ def decide_entry(
     latency_ms: int | None = None,
     join_preexisting: bool = False,
     follow_fill_only: bool = False,
+    source_state: SourceAccountState | None,
 ) -> EntryDecision:
     """Decide whether to copy an entry part and size it against a target position.
 
@@ -254,6 +259,17 @@ def decide_entry(
     if position is not None and part.start_position is None:
         return EntryDecision(reason=SOURCE_POSITION_UNKNOWN, execution_context=execution_context)
 
+    coin = str(fill.get("coin") or "")
+    if source_state is None:
+        return EntryDecision(
+            reason="source_account_state_missing", execution_context=execution_context
+        )
+    if reason := source_state.entry_block(coin):
+        return EntryDecision(reason=reason, execution_context=execution_context)
+    digits = source_state.size_decimals[coin]
+    min_order_notional_usd = max(
+        min_order_notional_usd, settings.live_trading_min_order_notional_usd
+    )
     price = execution_context.execution_price
     equity_usd = max(account_equity_usd, ZERO)
     allocation_usd = equity_usd * allocation_pct
@@ -287,13 +303,62 @@ def decide_entry(
             allocation_usd=allocation_usd,
             source_exposure_pct=source_exposure_pct,
         )
-    notional_usd = sizing.notional_usd
+    room, cap_reason = entry_exposure_room(
+        limits=entry_sizing_limits(settings),
+        allocation_usd=allocation_usd,
+        account_equity_usd=equity_usd,
+        exposure=exposure,
+    )
+    # A sell can execute above its limit. Reserve at least the observed mid.
+    size = min(sizing.notional_usd / price, room / execution_context.observed_price)
+    try:
+        wire = normalize_perp_entry(
+            size=size,
+            price=price,
+            is_buy=part.side == "long",
+            digits=digits,
+            minimum=min_order_notional_usd,
+            buffer=settings.live_trading_min_order_notional_buffer_usd,
+        )
+    except ValueError, ArithmeticError:
+        return EntryDecision(
+            reason="invalid_order_precision", execution_context=execution_context, sizing=sizing
+        )
+    if max(wire.notional_usd, wire.size * execution_context.observed_price) > room:
+        return EntryDecision(
+            reason=cap_reason,
+            execution_context=execution_context,
+            sizing=replace(sizing, capped=True),
+            allocation_usd=allocation_usd,
+            source_exposure_pct=source_exposure_pct,
+        )
+    size = wire.size
+    notional_usd = wire.notional_usd
+    execution_context = replace(execution_context, execution_price=wire.limit_price)
+    audit = {
+        "accountMode": source_state.account_mode,
+        "dex": source_state.dex,
+        "collateralToken": source_state.collateral_token,
+        "sizeDecimals": digits,
+        "targetPositionUsd": str(sizing.target_notional_usd),
+        "targetOrderUsd": str(sizing.desired_notional_usd),
+        "accountEquityUsd": str(equity_usd),
+        "wireNotionalUsd": str(notional_usd),
+        "wireExcessUsd": str(max(notional_usd - sizing.desired_notional_usd, ZERO)),
+        "estimatedFeeUsd": str(
+            paper_fee_usd(
+                notional_usd, coin=coin, fee_terms=source_state.fee_terms, settings=settings
+            )
+        ),
+        "wireMarginFraction": str(margin_from_notional(notional_usd, source_leverage) / equity_usd),
+    }
     return EntryDecision(
         reason=None,
         execution_context=execution_context,
         sizing=sizing,
         action="add" if position is not None and part.action == "open" else part.action,
-        size=notional_usd / price,
+        size=size,
+        sizing_audit=audit,
         notional_usd=notional_usd,
         margin_usd=margin_from_notional(notional_usd, source_leverage),
         allocation_usd=allocation_usd,

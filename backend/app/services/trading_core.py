@@ -72,6 +72,7 @@ class TradeIntent:
     source_exposure_pct: Decimal | None
     created_at: datetime
     margin_mode: MarginMode = "cross"
+    sizing_audit: dict[str, Any] | None = None
 
 
 def build_client_order_id(
@@ -117,6 +118,7 @@ def build_copy_trade_intent(
     allocation_usd: Decimal | None,
     source_perp_equity_usd: Decimal | None,
     source_exposure_pct: Decimal | None,
+    sizing_audit: dict[str, Any] | None = None,
     created_at: datetime | None = None,
     margin_mode: MarginMode = "cross",
 ) -> TradeIntent:
@@ -154,6 +156,7 @@ def build_copy_trade_intent(
         source_perp_equity_usd=source_perp_equity_usd,
         source_exposure_pct=source_exposure_pct,
         created_at=created_at or datetime.now(UTC),
+        sizing_audit=sizing_audit,
         margin_mode=margin_mode,
     )
 
@@ -441,5 +444,20 @@ def trade_intent_payload(intent: TradeIntent | None) -> dict[str, Any] | None:
         "sourceExposurePct": (
             str(intent.source_exposure_pct) if intent.source_exposure_pct is not None else None
         ),
+        **({"sizing": intent.sizing_audit} if intent.sizing_audit is not None else {}),
         "createdAt": intent.created_at.isoformat(),
+    }
+
+
+def executed_sizing(
+    audit: dict[str, Any] | None, notional: Decimal, margin: Decimal
+) -> dict[str, Any] | None:
+    if not audit:
+        return None
+    equity = Decimal(audit["accountEquityUsd"])
+    return {
+        **audit,
+        "executedNotionalUsd": str(notional),
+        "executedExcessUsd": str(max(notional - Decimal(audit["targetOrderUsd"]), Decimal(0))),
+        "executedMarginFraction": str(margin / equity) if equity > 0 else None,
     }

@@ -5,6 +5,7 @@
 export type PaperExperimentRules = {
   /** An add to a position the source held before it was copied opens a copy sized by the add alone. */
   joinPreexistingOnAdd: boolean;
+  waitForMinimum?: boolean;
   /** Copies close at market once their source has been reduce only this many hours; null leaves it to the source. */
   retainedSourceMaxHoldHours: string | null;
 };

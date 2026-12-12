@@ -35,6 +35,7 @@ MISSED_SKIP_REASONS = frozenset(
         "source_fill_too_old",
         "price_drift_too_high",
         "invalid_price",
+        "invalid_order_precision",
         "execution_price_unavailable",
         "paper_ioc_unfilled",
         "paper_book_unavailable",
@@ -49,6 +50,7 @@ MISSED_SKIP_REASONS = frozenset(
         "source_account_state_fetch_failed",
         "source_account_margin_summary_missing",
         "source_account_mode_unavailable",
+        "source_market_metadata_unavailable",
     }
 )
 
@@ -74,6 +76,8 @@ FOLLOWING_STOPPED_SKIP_REASONS = frozenset(
 # markets another copied position holds.
 BLOCKED_SKIP_REASONS = FOLLOWING_STOPPED_SKIP_REASONS | frozenset(
     {
+        "source_collateral_unsupported",
+        "source_account_mode_unsupported",
         "preexisting_source_position",
         "opposite_paper_position",
         "manual_close_pending",
@@ -98,6 +102,7 @@ NOTHING_TO_COPY_SKIP_REASONS = frozenset(
         "invalid_close_size",
         "close_aggregated",
         "target_position_reached",
+        "waiting_for_minimum",
         "unsupported_source_fill_direction",
     }
 )

@@ -81,7 +81,6 @@ from app.services.copy_signal_service import (
     SourceAccountState,
     SourceFillPart,
     SourceStateCache,
-    UnifiedEquityCache,
     apply_adverse_slippage,
     decimal_or_none,
     decimal_or_zero,
@@ -133,6 +132,7 @@ from app.services.paper_execution_simulator import (
 from app.services.paper_experiments import (
     JOIN_PREEXISTING_ON_ADD,
     RETAINED_SOURCE_MAX_HOLD_HOURS,
+    WAIT_FOR_MINIMUM,
     PaperExperimentRules,
     account_experiment_rules,
 )
@@ -145,6 +145,7 @@ from app.services.paper_liquidity import (
     load_paper_order_books,
     reduce_paper_position,
 )
+from app.services.paper_pending_entries import Opening, advance_opening
 from app.services.paper_performance_service import (
     build_paper_account_performance,
     load_paper_round_trips,
@@ -191,6 +192,7 @@ from app.services.trading_core import (
     TradeIntent,
     build_copy_trade_intent,
     copy_allocation_pct,
+    executed_sizing,
     margin_from_notional,
     parse_trade_action,
     parse_trade_side,
@@ -1221,6 +1223,7 @@ def paper_experiment_read(rules: PaperExperimentRules | None) -> dict[str, Any] 
         return None
     return {
         JOIN_PREEXISTING_ON_ADD: rules.join_preexisting_on_add,
+        **({WAIT_FOR_MINIMUM: True} if rules.wait_for_minimum else {}),
         RETAINED_SOURCE_MAX_HOLD_HOURS: rules.retained_source_max_hold_hours,
     }
 
@@ -1908,7 +1911,7 @@ async def process_paper_copy_fills(
         else:
             source_perp_equity = source_account_state.perp_equity
             source_leverages = source_account_state.leverage_by_coin
-            source_state_skip_reason = source_account_state.skip_reason
+            source_state_skip_reason = source_account_state.entry_block(str(fill.get("coin") or ""))
 
         fill_first_observed_at = first_observed_at.get(str(fill.get("externalFillId") or ""))
         for account in accounts:
@@ -2465,13 +2468,12 @@ async def load_source_account_states_for_positions(
     coins: set[str],
 ) -> dict[str, SourceAccountState]:
     states: dict[str, SourceAccountState] = {}
-    unified_equity_cache: UnifiedEquityCache = {}
     for dex in sorted({dex_from_coin(coin) for coin in coins}):
         states[dex] = await load_source_account_state(
             client=client,
             source_wallet=source_wallet,
             dex=dex,
-            unified_equity_cache=unified_equity_cache,
+            require_equity=False,
         )
     return states
 
@@ -2878,6 +2880,17 @@ async def refresh_copy_allocations(
             WatchedWallet.address.not_in(active_source_wallets)
         )
     await session.execute(inactive_source_epoch_update.values(copy_eligibility_started_at=None))
+    await session.execute(
+        update(PaperCopyFill)
+        .where(
+            PaperCopyFill.pending_entry_until.is_not(None),
+            or_(
+                PaperCopyFill.pending_entry_until <= allocation_refresh_at,
+                PaperCopyFill.source_wallet.not_in(active_source_wallets),
+            ),
+        )
+        .values(pending_entry_until=None)
+    )
     realtime_monitoring = await load_realtime_subscription_state(
         session,
         stale_after_seconds=realtime_subscription_stale_after_seconds(
@@ -3363,6 +3376,7 @@ async def reset_paper_trading_account_balance(
         account.starting_balance_usd = account_config.starting_balance_usd
         account.config_payload = config_payload
 
+    await cancel_pending_account_openings(session, account)
     account.valuation_issue = None
     account.valuation_issue_since = None
     account.last_marked_at = None
@@ -3406,6 +3420,20 @@ async def reset_paper_trading_account_balance(
     return account
 
 
+async def cancel_pending_account_openings(
+    session: AsyncSession, account: PaperTradingAccount
+) -> None:
+    if account.experiment_rules:
+        await session.execute(
+            update(PaperCopyFill)
+            .where(
+                PaperCopyFill.account_key == account.key,
+                PaperCopyFill.pending_entry_until.is_not(None),
+            )
+            .values(pending_entry_until=None)
+        )
+
+
 async def set_paper_trading_account_enabled(
     session: AsyncSession,
     *,
@@ -3432,6 +3460,8 @@ async def set_paper_trading_account_enabled(
         # A start is a fresh baseline, as for live: what the sources did while
         # the account was stopped is never entered afterwards.
         account.copy_started_at = resolved_now
+    if not enabled:
+        await cancel_pending_account_openings(session, account)
     account.enabled = enabled
     if not enabled and account.exit_only_reason == DAILY_LOSS_RULE:
         # The 24 hour pause belongs to a running account; a stop replaces it.
@@ -3848,11 +3878,27 @@ async def apply_open_part(
         CopyPosition(side=position.side, size=position.size) if position is not None else None
     )
     experiment = account_experiment_rules(account)
+    opening = None
+    sizing_part = part
+    if experiment and experiment.wait_for_minimum and position is None:
+        opening = await advance_opening(
+            session,
+            account=account,
+            source_wallet=allocation.source_wallet,
+            fill=fill,
+            part=part,
+            state=source_account_state,
+            settings=settings,
+            activation=paper_copy_activation(account, source_selected_at=fill.get("_selected_at")),
+        )
+        if opening is None:
+            return await skip("preexisting_source_position")
+        sizing_part = replace(part, start_position=ZERO, source_size=opening.source_size)
     join_preexisting = experiment is not None and experiment.join_preexisting_on_add
     # A copy that joined its source late keeps copying adds by their own size.
     follow_fill_only = position is not None and position.joined_preexisting is True
     precheck_reason = entry_precheck(
-        part=part,
+        part=sizing_part,
         position=copy_position,
         allocation_active=allocation.active,
         source_price=decimal_or_zero(fill.get("price")),
@@ -3902,6 +3948,14 @@ async def apply_open_part(
         if gap:
             valuation_gap(account, gap, datetime.now(UTC))
             return await skip("paper_valuation_unavailable")
+        token = risk_quotes[coin].collateral_token
+        if (
+            token is not None
+            and source_account_state
+            and token != source_account_state.collateral_token
+        ):
+            valuation_gap(account, f"Collateral mismatch for {coin}", datetime.now(UTC))
+            return await skip("paper_valuation_unavailable")
         resolved_mark_prices = fresh_marks(risk_quotes, ttl)
     equity_usd = paper_marked_equity(account, account_positions, resolved_mark_prices)
     if equity_usd is None:
@@ -3933,7 +3987,7 @@ async def apply_open_part(
             return await skip("paper_liquidation_pending")
     decision = decide_entry(
         fill=fill,
-        part=part,
+        part=sizing_part,
         position=copy_position,
         allocation_active=allocation.active,
         allocation_pct=allocation.allocation_pct,
@@ -3952,11 +4006,37 @@ async def apply_open_part(
         min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
         join_preexisting=join_preexisting,
         follow_fill_only=follow_fill_only,
+        source_state=source_account_state,
+        slippage_bps=settings.live_trading_limit_slippage_bps
+        if settings.paper_copy_order_book_fills
+        and source_account_state
+        and source_account_state.account_mode
+        else None,
     )
     execution_context = decision.execution_context
     if decision.reason is not None or execution_context is None or decision.sizing is None:
         return await skip(decision.reason or "execution_price_unavailable", execution_context)
     experiment_rule = JOIN_PREEXISTING_ON_ADD if decision.joined or follow_fill_only else None
+    if opening:
+        if reason := opening.blocked(part, execution_context.observed_price, settings):
+            return await skip(reason, execution_context)
+        if decision.sizing.rounded_up or decision.size > opening.source_size * (
+            decision.allocation_usd / source_perp_equity
+        ):
+            return await record_skip(
+                session,
+                account=account,
+                allocation=allocation,
+                fill=fill,
+                part=part,
+                source_perp_equity=source_perp_equity,
+                reason="waiting_for_minimum",
+                settings=settings,
+                execution_context=execution_context,
+                leverage=leverage,
+                pending=opening,
+            )
+        experiment_rule = WAIT_FOR_MINIMUM
 
     price = execution_context.execution_price
     paper_size = decision.size
@@ -3967,6 +4047,7 @@ async def apply_open_part(
         coin=coin,
         is_buy=trade_is_buy(side=part.side, reduce_only=False),
         size=paper_size,
+        normalized_limit=price if decision.sizing_audit else None,
         observed_price=execution_context.observed_price,
         settings=settings,
     )
@@ -3991,6 +4072,8 @@ async def apply_open_part(
         if decision.sizing.rounded_up
         else None
     )
+    if decision.sizing_audit and source_account_state:
+        fee_terms = source_account_state.fee_terms
     fee = paper_fee_usd(notional_usd, coin=coin, fee_terms=fee_terms or {}, settings=settings)
     filled_at = fill_datetime(fill)
     action = decision.action
@@ -4016,6 +4099,7 @@ async def apply_open_part(
         allocation_usd=decision.allocation_usd,
         source_perp_equity_usd=source_perp_equity,
         source_exposure_pct=decision.source_exposure_pct,
+        sizing_audit=executed_sizing(decision.sizing_audit, notional_usd, margin_usd),
         created_at=filled_at,
     )
 
@@ -4100,6 +4184,18 @@ async def apply_close_part(
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
     coin = str(fill.get("coin") or "")
+    rules = account_experiment_rules(account)
+    if rules and rules.wait_for_minimum:
+        await advance_opening(
+            session,
+            account=account,
+            source_wallet=allocation.source_wallet,
+            fill=fill,
+            part=part,
+            state=None,
+            settings=settings,
+            activation=None,
+        )
     position = await load_paper_position(
         session,
         account_key=account.key,
@@ -4438,6 +4534,7 @@ async def record_skip(
     leverage: Decimal | None = None,
     requested_close_size: Decimal | None = None,
     book_fill: IocFill | None = None,
+    pending: Opening | None = None,
 ) -> CopyBatchResult:
     source_fill_id = str(fill.get("externalFillId") or "")
     if not source_fill_id:
@@ -4452,6 +4549,18 @@ async def record_skip(
         return CopyBatchResult()
 
     allocation_usd = max(account.equity_usd, ZERO) * allocation.allocation_pct
+    rules = account_experiment_rules(account)
+    if pending is None and rules and rules.wait_for_minimum:
+        await session.execute(
+            update(PaperCopyFill)
+            .where(
+                PaperCopyFill.account_key == account.key,
+                PaperCopyFill.source_wallet == allocation.source_wallet,
+                PaperCopyFill.coin == str(fill.get("coin") or ""),
+                PaperCopyFill.pending_entry_until.is_not(None),
+            )
+            .values(pending_entry_until=None)
+        )
     skipped_fill = paper_copy_fill(
         account=account,
         allocation=allocation,
@@ -4472,6 +4581,12 @@ async def record_skip(
         book_fill=book_fill,
         execution_context=execution_context,
     )
+    if pending:
+        skipped_fill.pending_entry_until = pending.expires
+        skipped_fill.raw_payload = {
+            **(skipped_fill.raw_payload or {}),
+            "pendingEntry": pending.payload(),
+        }
     if requested_close_size is not None:
         skipped_fill.raw_payload = {
             **(skipped_fill.raw_payload or {}),

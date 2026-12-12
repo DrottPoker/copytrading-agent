@@ -10,6 +10,8 @@ from app.db.models import TradingOrder, TradingOrderDispatch
 from app.services.trading_core import (
     MARGIN_MODES,
     TradeIntent,
+    executed_sizing,
+    margin_from_notional,
     parse_margin_mode,
     parse_trade_action,
     parse_trade_side,
@@ -290,6 +292,17 @@ def trading_order_from_intent(intent: TradeIntent) -> TradingOrder:
     )
 
 
+def update_executed_sizing(order: TradingOrder) -> None:
+    payload = order.raw_payload or {}
+    intent = payload.get("tradeIntent")
+    if not isinstance(intent, dict) or not isinstance(intent.get("sizing"), dict):
+        return
+    filled = order.filled_notional_usd
+    audit = executed_sizing(intent["sizing"], filled, margin_from_notional(filled, order.leverage))
+    if audit != intent["sizing"]:
+        order.raw_payload = {**payload, "tradeIntent": {**intent, "sizing": audit}}
+
+
 def trade_intent_from_order(order: TradingOrder) -> TradeIntent:
     payload = order.raw_payload if isinstance(order.raw_payload, dict) else {}
     raw_intent = payload.get("tradeIntent")
@@ -328,6 +341,9 @@ def trade_intent_from_order(order: TradingOrder) -> TradeIntent:
         source_perp_equity_usd=optional_decimal(raw_intent.get("sourcePerpEquityUsd")),
         source_exposure_pct=optional_decimal(raw_intent.get("sourceExposurePct")),
         created_at=created_at,
+        sizing_audit=raw_intent.get("sizing")
+        if isinstance(raw_intent.get("sizing"), dict)
+        else None,
     )
 
 

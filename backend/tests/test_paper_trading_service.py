@@ -631,6 +631,12 @@ class FakeUnifiedSourceClient:
             "marginSummary": {"accountValue": "0"},
         }
 
+    async def meta(self, *, dex: str | None = None) -> dict:
+        return {
+            "collateralToken": 0,
+            "universe": [{"name": "xyz:GOLD" if dex else "BTC", "szDecimals": 4}],
+        }
+
     async def user_abstraction(self, *, user: str) -> str:
         self.user_abstraction_calls += 1
         return "unifiedAccount"
@@ -638,7 +644,7 @@ class FakeUnifiedSourceClient:
     async def spot_clearinghouse_state(self, *, user: str) -> dict:
         self.spot_state_calls += 1
         return {
-            "balances": [{"coin": "USDC", "total": "200", "hold": "0"}],
+            "balances": [{"token": 0, "coin": "USDC", "total": "200", "hold": "0"}],
             "tokenToAvailableAfterMaintenance": [[0, "200"]],
         }
 
@@ -680,6 +686,12 @@ class CountingSourceClient:
                 for coin in self.positions.get(dex or "", [])
             ],
             "marginSummary": {"accountValue": "1000"},
+        }
+
+    async def meta(self, *, dex: str | None = None) -> dict:
+        return {
+            "collateralToken": 0,
+            "universe": [{"name": "xyz:GOLD" if dex else "BTC", "szDecimals": 4}],
         }
 
     async def user_abstraction(self, *, user: str) -> str:

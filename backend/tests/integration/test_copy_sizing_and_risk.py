@@ -529,6 +529,15 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
             part=paper_part(start_position=start, size=size),
             source_perp_equity=Decimal("1000000"),
             source_leverages={"HYPE": Decimal("3")},
+            source_account_state=SourceAccountState(
+                dex="",
+                perp_equity=Decimal("1000000"),
+                leverage_by_coin={"HYPE": Decimal("3")},
+                positions_by_coin={},
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"HYPE": 4},
+            ),
             market_prices=prices,
             mark_prices=prices.prices,
             settings=settings,
@@ -547,8 +556,8 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
         await session.flush()
 
         # Copy ratio 200 / 1,000,000: one source coin is $0.02 of target at price 100.
-        # The opening rounds $0.20 up to $10, the 210 coin target ($4.20) is already
-        # covered, and the 760 coin target ($15.20) is $5.20 short, which rounds up to $10.
+        # At a 100.2 limit the buffered minimum requires 0.1008 units.
+        # The first add is covered. The second leaves more than half a minimum.
         await copy(session, fill_id="open", start="0", size="10")
         await copy(session, fill_id="small-add", start="10", size="200")
         await copy(session, fill_id="crossing-add", start="210", size="550")
@@ -567,12 +576,12 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
         )
 
     assert held is not None
-    # $10 opening, then a $10 rounded-up add once the target passed $15.
-    assert held.notional_usd == Decimal("20")
+    # Both orders execute at the better book price of 100.
+    assert held.notional_usd == Decimal("20.16")
     by_fill = {item.source_fill_id: item for item in fills}
-    assert by_fill["open"].notional_usd == Decimal("10")
+    assert by_fill["open"].notional_usd == Decimal("10.08")
     assert by_fill["small-add"].skipped_reason == "target_position_reached"
-    assert by_fill["crossing-add"].notional_usd == Decimal("10")
+    assert by_fill["crossing-add"].notional_usd == Decimal("10.08")
 
 
 @pytest.mark.asyncio
@@ -617,6 +626,9 @@ async def test_paper_sources_share_a_coin_only_on_one_side_in_cross_margin(
             first_observed_at=datetime.now(UTC),
             source_account_state=SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={coin: 4},
                 perp_equity=Decimal("1000000"),
                 leverage_by_coin={coin: Decimal(leverage)},
                 positions_by_coin={},
