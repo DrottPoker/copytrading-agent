@@ -67,8 +67,9 @@ involved.
 
 ## Paper and Live
 
-Paper and live copy run the same decision rules on the same source trades.
-The only difference is what happens at the end:
+Standard paper and live accounts reserve each market for a single source.
+They use the same sizing rules and order limits. Paper experiments can
+explicitly change those rules.
 
 - **Paper** simulates the order. It fills against the real Hyperliquid order
   book, so large orders can fill partly or not at all, and it charges fees,
@@ -79,8 +80,11 @@ The only difference is what happens at the end:
   confirm what actually happened. It refuses to trade if its picture of the
   exchange account is stale or incomplete.
 
-Because the rules are shared, a paper account is a fair preview of what the
-live account would do. Paper is on by default. Live trading is off until
+The dashboard lists the remaining differences. For example, an unconfirmed
+live order reserves a market while paper resolves an order against one book
+snapshot. Results can diverge even with identical inputs.
+
+Paper is on by default. Live trading is off until
 `LIVE_TRADING_ENABLED=true` is set in `.env`, and each live account must then
 be started on its own.
 

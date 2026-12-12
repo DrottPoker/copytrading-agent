@@ -22,6 +22,7 @@ export function formatHoldHours(hours: string | number | null | undefined): stri
 /** The rules an experiment changes, one short phrase each, in a fixed order. */
 export function experimentRuleLines(rules: PaperExperimentRules): string[] {
   return [
+    rules.shareCrossMarket ? "allows sources to share the same side of a market in cross margin" : null,
     rules.waitForMinimum ? "waits for a new position to reach the minimum order before copying it" : null,
     rules.joinPreexistingOnAdd ? "joins a source's earlier position on its next add, with the add's share only" : null,
     rules.retainedSourceMaxHoldHours !== null

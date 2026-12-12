@@ -218,24 +218,24 @@ verify capacity under stress before considering any change to live sizing.
 
 ### 6. P0 - Create a credible live-equivalent control
 
-- [copy_parity.py](../backend/app/services/copy_parity.py) records one
-  outstanding shared-market rule. Use one owner per account and market in
-  the control. Keep same-side cross sharing as an explicit experiment.
-  Include size rounding, partial exits, submission deadlines, risk prices,
-  funding and fallback fills in the next parity review. Correct the broad
-  parity claims in the overview and README when rolling out the control.
-- Add `live_trading_limit_slippage_bps` to [copy_policy.py](../backend/app/services/copy_policy.py).
-  It changes the paper IOC limit but is absent from the setting list.
-  At mid 100 and ask 100.15, limits of 10 and 20 bps produced zero and one
-  unit respectively under the same fingerprint. Test this pair and every
-  decision-affecting setting. Version market metadata, fees, reference
-  capital, scoring inputs and experiment parameters alongside the policy.
-- Build a differential test harness. Feed identical source events and
-  snapshots to paper and a recording live adapter with no signer or network.
-  Compare eligibility, reason, side, normalized quantity, limit, reservations,
-  exit-only handling and retry disposition. Every divergence must be
-  eliminated or registered and shown to the operator. Test reconnects,
-  duplicate delivery, uncertain orders, stale reconciliation and restarts.
+Engine `2026-12-12.3` makes exclusive market ownership the paper default.
+Same-side cross sharing requires an explicit experiment. Increases require
+source margin terms. Partial exit minimum and book slippage now match live.
+[Parity gaps](../backend/app/services/copy_parity.py) describe remaining
+differences in submission, reconciliation, fills, residuals and risk.
+
+[Control tests](../backend/tests/integration/test_copy_control.py) compare
+paper to a recording live submission boundary. At mid 100 and ask 100.15,
+10 and 20 bps produce different policies and zero and one filled unit.
+Cases include unconfirmed reservations, partial fills, missing settings,
+retained exits and duplicate delivery. The live safety suite covers
+restarts, uncertain dispatches and exchange fill reconciliation.
+
+Before comparing performance, start fresh paper accounts at equal balances
+with identical sources and activation times. Use standard ownership in
+both and enable only `wait_for_minimum` in the second. Review input
+fingerprints and missing trades. Do not mix earlier shared inventory
+with this comparison. Historical score reconstruction remains in step 7.
 
 ### 7. P1 - Record what was known at each decision
 

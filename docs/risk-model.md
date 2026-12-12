@@ -184,11 +184,8 @@ An entry is skipped when:
 - we hold the opposite side in that market;
 - the source's account mode or account value cannot be read, so the copy
   cannot be sized;
-- another source already holds a copied position in that coin on the same
-  account and the two cannot share it. Hyperliquid keeps one net position and
-  one leverage and margin setting per account and coin. Live gives each coin
-  to one source until that source is flat. Paper lets sources share a coin on
-  the same side in cross margin, see Paper Parity;
+- another source owns the market on the same account. Live also checks
+  unresolved orders. Only the paper sharing experiment can share ownership.
 - the source's allocation is inactive, for example a retained source that has
   dropped out of the top ten. A retained source is reduce only: it can neither
   open a new position nor add to one, in paper and live alike.
@@ -325,14 +322,13 @@ the source fill, copy a source's entries only from when the account began
 copying it, close a copy whose source went flat only after the same
 60 second grace period, and give the realtime slots in the same order.
 
-One difference is deliberate. Reserving a coin for one source can block every
-other source from BTC or ETH for weeks, so paper tests sharing a coin before
-live gets it. Sources share only on the same side and in cross margin, where
-the positions add up to one exchange position and the single leverage setting
-does not change size, PnL, or liquidation. The source that opened the coin
-sets the leverage. An opposite side or isolated margin still blocks the entry.
-Live keeps one source per coin until the paper results justify the change.
+The standard paper account and live reserve one source per market.
+An optional paper experiment allows several sources on the same side
+in cross margin. The first owner sets leverage. Use a separate account
+to compare the effect of this rule.
 
+Live reserves capacity during unresolved orders and can reject a submission
+when reconciliation is stale. Paper simulates immediate order book execution.
 Every such difference is listed in the parity registry,
 `backend/app/services/copy_parity.py`. While the list is not empty, live is
 not in sync with paper: every live account shows a warning that live should
@@ -349,10 +345,9 @@ results since a reset mix policies and lists them per policy.
 
 ## What the Limits Do Not Cover
 
-- **Correlated sources.** Ten sources that go long coins that move together,
-  or on paper the same coin, count as ten separate allocations. The total
-  exposure cap bounds the sum, but there is no per-coin or correlation limit
-  across sources.
+- **Correlated sources.** The account, directional and coin caps constrain
+  size. Several distinct coins can still move together. No limit estimates
+  that correlation directly.
 - **Gaps.** Limits act on the next check. A price gap or an exchange outage can
   move an account past a limit before it trips.
 - **Open positions.** With the hard stop off, no limit closes a position. A

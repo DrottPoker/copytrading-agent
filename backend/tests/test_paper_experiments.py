@@ -114,3 +114,12 @@ def test_an_account_request_without_an_experiment_follows_the_live_rules() -> No
     )
 
     assert request.experiment is None
+
+
+def test_cross_sharing_is_opt_in_and_round_trips_alone():
+    request = PaperExperimentRulesRequest.model_validate({"shareCrossMarket": True})
+    assert request.share_cross_market
+    rules = PaperExperimentRules(share_cross_market=True)
+    assert rules.changes_rules and rules.payload() == {"share_cross_market": True}
+    assert experiment_rules_from_payload(rules.payload()) == rules
+    assert not PaperExperimentRules(wait_for_minimum=True).share_cross_market

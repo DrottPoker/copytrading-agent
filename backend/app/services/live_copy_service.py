@@ -46,6 +46,7 @@ from app.services.copy_decision import (
     decide_close,
     decide_entry,
     entry_admission_reason,
+    entry_margin_issue,
     entry_precheck,
     entry_price_drift_blocked,
     source_flat_close_due,
@@ -157,6 +158,7 @@ from app.services.trading_core import (
     TradeSide,
     build_client_order_id,
     build_copy_trade_intent,
+    copy_min_order_notional_usd,
     margin_from_notional,
     parse_margin_mode,
     parse_trade_action,
@@ -2802,15 +2804,13 @@ async def apply_live_open_part(
             trading_client=trading_client,
         )
 
-    raw_source_leverage = resolve_coin_decimal(source_leverages, coin)
-    source_leverage = raw_source_leverage or Decimal("1")
+    source_leverage = resolve_coin_decimal(source_leverages, coin)
     source_margin_mode = resolve_coin_margin_mode(
         source_account_state.margin_mode_by_coin if source_account_state is not None else {},
         coin,
     )
-    if raw_source_leverage is None or raw_source_leverage <= ZERO:
-        raise LiveCopyPartDeferred("live_source_leverage_missing")
-    if raw_source_leverage != raw_source_leverage.to_integral_value():
+    issue = entry_margin_issue(source_leverage, source_margin_mode)
+    if issue == "source_leverage_invalid":
         return await record_live_skip(
             session,
             account=account,
@@ -2820,8 +2820,9 @@ async def apply_live_open_part(
             reason="live_source_leverage_invalid",
             leverage=source_leverage,
         )
-    if source_margin_mode is None:
-        raise LiveCopyPartDeferred("live_source_margin_mode_missing")
+    if issue:
+        raise LiveCopyPartDeferred(live_decision_reason(issue))
+    assert source_leverage is not None and source_margin_mode is not None
     if account.status != "enabled":
         return await record_live_skip(
             session,
@@ -2975,8 +2976,7 @@ async def apply_live_open_part(
         fill=fill,
         part=part,
         position=copy_position,
-        allocation_active=allocation.active,
-        allocation_pct=allocation.allocation_pct,
+        allocation=allocation,
         account_equity_usd=allocation_equity_usd,
         source_equity_usd=source_perp_equity,
         source_leverage=source_leverage,
@@ -3827,10 +3827,7 @@ def live_exchange_position_conflict(
 
 
 def live_min_order_notional_usd(settings: Settings) -> Decimal:
-    return max(
-        settings.trading_copy_min_order_notional_usd,
-        settings.live_trading_min_order_notional_usd,
-    )
+    return copy_min_order_notional_usd(settings)
 
 
 def live_close_below_min_order_notional(

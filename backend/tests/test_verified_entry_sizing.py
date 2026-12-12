@@ -14,6 +14,7 @@ from app.integrations.hyperliquid_live_client import (
 )
 from app.services.copy_signal_service import SourceAccountState, plan_source_fill
 from app.services.live_order_submission import live_copy_capacity_order_reservation
+from app.services.market_fees import MarketFeeTerms
 from app.services.order_precision import normalize_perp_entry
 from app.services.trading_core import (
     EntryExposure,
@@ -198,3 +199,15 @@ def test_short_lot_and_pending_reservation_count_the_higher_observed_price():
         raw_payload={"tradeIntent": {"observedPrice": "100"}},
     )
     assert live_copy_capacity_order_reservation(order, materialized_size=D("0.3")) == D("70")
+
+
+def test_market_fees_and_reference_capital_change_the_recorded_inputs():
+    state = verified(4)
+    base = entry(source_state=state).sizing_audit
+    fee = entry(
+        source_state=replace(state, fee_terms={"BTC": MarketFeeTerms(deployer_fee_scale=D(1))})
+    ).sizing_audit
+    capital = entry(source_state=state, account_equity_usd=D(800)).sizing_audit
+    assert len({audit["inputFingerprint"] for audit in (base, fee, capital)}) == 3
+    assert len({audit["policyFingerprint"] for audit in (base, fee, capital)}) == 1
+    assert D(fee["estimatedFeeUsd"]) == 2 * D(base["estimatedFeeUsd"])

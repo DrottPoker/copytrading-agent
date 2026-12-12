@@ -161,6 +161,16 @@ over time and must predict live:
   fails until you do. Every listed difference makes the dashboard warn that
   live is not in sync with paper, and a live start must accept it.
 
+### Comparing paper and live decisions
+
+Run `python -m pytest tests/integration/test_copy_control.py -q` in the
+backend test environment. The harness uses PostgreSQL, identical source
+events and a recorder at the live submission boundary. It has no signer
+or exchange client. Compare the requested size and limit before comparing
+the actual fill. A partial book fill can be smaller than a valid request.
+Keep unresolved-order differences paired with a registry key. The live
+safety and lifecycle suites cover dispatch recovery and reconciliation.
+
 ### Paper Experiments
 
 An experiment account changes named copy rules on purpose, so a variant runs

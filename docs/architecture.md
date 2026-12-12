@@ -1309,8 +1309,9 @@ value. Portfolio margin and other unverified modes cannot increase exposure.
 When current drawdown scoring is enabled, paper allocation only selects top
 score wallets whose latest `wallet_scores.current_drawdown_status` is `ok`.
 The trading worker reads source per-coin leverage from Hyperliquid `clearinghouseState`
-and uses `notional / leverage` for margin accounting. If leverage is unavailable
-for a coin, paper falls back to 1x. When live mids are enabled, a WebSocket
+and uses `notional / leverage` for margin accounting. Increases require positive
+integer leverage and a known cross or isolated mode in both engines.
+When live mids are enabled, a WebSocket
 `allMids` cache is used first. HTTP `allMids`, dex-specific `allMids`, and then
 `metaAndAssetCtxs` are used as fallbacks for stale or missing cached prices.
 When a `dex:COIN` fill misses cache, the worker requests a matching dex-specific
@@ -1330,7 +1331,12 @@ and missing-data retries are documented in `PARITY_GAPS`.
 normalized order notional, positive excess, estimated taker fee and margin
 as a share of equity. Paper execution, live responses and reconciled fills
 record executed notional, excess and margin share. The share estimates
-initial margin. Losses can exceed that amount. Exchange fees and realized
+initial margin. Entries carry a stable `policyFingerprint` for the engine,
+configuration and experiment rules. A separate `inputFingerprint` covers
+the selected source score and ranks, allocation, reference capital, equity,
+exposures, observed price, side, market identity, precision and fee terms
+under that policy. It identifies sizing inputs only. It cannot reconstruct
+the upstream score or a historical order book. Losses can exceed that amount. Exchange fees and realized
 results come from the fills. See the exchange
 [price and size rules](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size).
 
@@ -1490,20 +1496,17 @@ every step that takes the source lock ends its transaction before it returns,
 also when it changed nothing. A recovery pass handles source after source on
 one session, so a lock carried into the next source would be taken after the
 account rows and deadlock with the copy of that source's fills.
-Paper copy lets source wallets share an account and coin only when the
-positions could net into one Hyperliquid position without conflict: all on the
-same side and all in cross margin. Each source keeps its own `paper_positions`
-row for the coin. An entry is skipped with
-`paper_market_held_on_opposite_side` or `paper_shared_market_requires_cross`
-otherwise. The earliest opened position owns the coin's single leverage
-setting: the owner's entries use its source leverage and joining sources use
-the owner's position leverage. In cross margin, liquidation uses maintenance
-margin from the market's leverage tiers, so the setting only changes locked
-margin. The account row lock serializes these checks with the new position
-across sources. Live copy still reserves one source per account and market,
-so this is a deliberate paper-only difference until live attribution supports
-shared positions. It is listed in the paper and live parity registry
-(`copy_parity.PARITY_GAPS`).
+
+Standard paper accounts allow one source per account and market under the
+account row lock. Any other material position blocks both opens and adds
+with `paper_market_reserved_by_other_source`. Legacy co-owners retain their
+own exit rights. Once a single owner remains it can add again. Live also
+checks outstanding orders and the exchange account under its dispatch lock.
+
+Only the `share_cross_market` experiment allows same-side cross positions
+from several sources. Each keeps its own position. The earliest owner sets
+the leverage for joiners. Opposite or isolated positions block sharing.
+
 Successful paper fills also store a `raw_payload.tradeIntent` object from the
 shared trading core. That intent contains side, action, size, notional, limit
 price, reduce-only state, and deterministic client order id, so live execution
@@ -1698,7 +1701,7 @@ and `paper_risk_service.py` applies them to stored paper state.
   flat and require an explicit restart. Source-flat and time-limit exits
   recheck their own conditions.
 - Margin mode: paper positions copy the source's cross or isolated margin mode
-  from Hyperliquid `clearinghouseState`, defaulting to cross.
+  from Hyperliquid `clearinghouseState`. Unknown settings block increases.
 - `risk_quotes.py` reads [asset contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals)
   by DEX. Mids reference execution. Marks value positions. Oracles price
   funding. `paper_risk_quotes` keeps the latest receipt, exchange time when
@@ -1793,6 +1796,8 @@ changes; SQL NULL keeps the account on the live rules.
   `copy_policies` row, which `record_copy_policy` registers next to the shared
   policy. Paper fills, liquidations, and performance segments use the
   account's own fingerprint.
+- `share_cross_market` enables same-side cross sharing. All other
+  experiments retain exclusive ownership unless they set this flag too.
 - `wait_for_minimum` stores the cumulative source quantity and reference
   price in the skipped fill's `pendingEntry`. A partial unique index allows
   one active deadline per account, source and coin. Under the account lock,

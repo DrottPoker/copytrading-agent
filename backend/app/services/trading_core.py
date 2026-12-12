@@ -265,6 +265,12 @@ class EntrySizingDecision:
     capped: bool = False
 
 
+def copy_min_order_notional_usd(settings: Settings) -> Decimal:
+    return max(
+        settings.trading_copy_min_order_notional_usd, settings.live_trading_min_order_notional_usd
+    )
+
+
 def entry_sizing_limits(
     settings: Settings,
     *,

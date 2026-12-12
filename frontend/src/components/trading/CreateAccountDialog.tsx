@@ -8,12 +8,14 @@ import { buttonClass, Spinner } from "@/components/ui/primitives";
 import { cx } from "@/lib/cx";
 import { formatUsd } from "@/lib/format";
 import { formatHoldHours, MAX_HOLD_HOURS, MIN_HOLD_HOURS, parseHoldHours } from "@/lib/trading/experiments";
+import type { PaperExperimentRules } from "@/types/paper";
 
 export type CreateAccountDraft = {
   accountType: "paper" | "live";
   /** A paper account follows the live rules unless it is an experiment. */
   copyRules: "live" | "experiment";
   experimentJoinPreexisting: boolean;
+  experimentShareCrossMarket: boolean;
   experimentWaitForMinimum: boolean;
   experimentTimeLimit: boolean;
   experimentTimeLimitHours: string;
@@ -28,6 +30,7 @@ export const DEFAULT_CREATE_DRAFT: CreateAccountDraft = {
   accountType: "paper",
   copyRules: "live",
   experimentJoinPreexisting: false,
+  experimentShareCrossMarket: false,
   experimentWaitForMinimum: false,
   experimentTimeLimit: false,
   experimentTimeLimitHours: "24",
@@ -39,14 +42,13 @@ export const DEFAULT_CREATE_DRAFT: CreateAccountDraft = {
 };
 
 /** The experiment rules of a paper draft as the API takes them; null for the live rules. */
-export function draftExperiment(
-  draft: CreateAccountDraft,
-): { waitForMinimum?: boolean; joinPreexistingOnAdd: boolean; retainedSourceMaxHoldHours: string | null } | null {
+export function draftExperiment(draft: CreateAccountDraft): PaperExperimentRules | null {
   if (draft.accountType !== "paper" || draft.copyRules !== "experiment") {
     return null;
   }
   return {
     joinPreexistingOnAdd: draft.experimentJoinPreexisting,
+    ...(draft.experimentShareCrossMarket ? { shareCrossMarket: true } : {}),
     ...(draft.experimentWaitForMinimum ? { waitForMinimum: true } : {}),
     retainedSourceMaxHoldHours: draft.experimentTimeLimit ? draft.experimentTimeLimitHours.trim() : null,
   };
@@ -61,7 +63,12 @@ export function draftExperimentProblem(draft: CreateAccountDraft): string | null
   if (experiment.waitForMinimum && experiment.joinPreexistingOnAdd) {
     return "Waiting for the minimum requires a new source position.";
   }
-  if (!experiment.waitForMinimum && !experiment.joinPreexistingOnAdd && experiment.retainedSourceMaxHoldHours === null) {
+  if (
+    !experiment.shareCrossMarket &&
+    !experiment.waitForMinimum &&
+    !experiment.joinPreexistingOnAdd &&
+    experiment.retainedSourceMaxHoldHours === null
+  ) {
     return "Choose at least one rule for the experiment.";
   }
   if (experiment.retainedSourceMaxHoldHours !== null && parseHoldHours(experiment.retainedSourceMaxHoldHours) === null) {
@@ -83,6 +90,7 @@ export function readCreateDraft(): CreateAccountDraft {
     return {
       accountType: parsed.accountType === "live" ? "live" : "paper",
       copyRules: parsed.copyRules === "experiment" ? "experiment" : "live",
+      experimentShareCrossMarket: parsed.experimentShareCrossMarket === true,
       experimentWaitForMinimum: parsed.experimentWaitForMinimum === true,
       experimentJoinPreexisting: parsed.experimentJoinPreexisting === true,
       experimentTimeLimit: parsed.experimentTimeLimit === true,
@@ -217,7 +225,7 @@ export function CreateAccountDialog({
               <div className="grid gap-2 sm:grid-cols-2">
                 <TypeOption
                   active={draft.copyRules === "live"}
-                  description="The same copy rules as live trading, so its results can stand in for live."
+                  description="One source per market. Execution and risk checks can still differ from live trading."
                   label="Live rules"
                   onSelect={() => onChange({ copyRules: "live" })}
                 />
@@ -230,6 +238,12 @@ export function CreateAccountDialog({
               </div>
               {isExperiment ? (
                 <div className="grid gap-3 rounded-md border border-line px-3 py-2.5">
+                  <RuleOption
+                    checked={draft.experimentShareCrossMarket}
+                    description="Allow multiple sources on the same side in cross margin. The first source sets the leverage."
+                    label="Share a market across sources"
+                    onChange={(checked) => onChange({ experimentShareCrossMarket: checked })}
+                  />
                   <RuleOption
                     checked={draft.experimentWaitForMinimum}
                     description="Wait for a new position and its adds to reach the order minimum. A reduction, a change of source selection or expiry cancels the wait."

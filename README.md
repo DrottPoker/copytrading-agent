@@ -6,8 +6,10 @@ results justify it.
 
 It watches a large pool of wallets, ranks them on their own trading history,
 follows the best few in realtime, and mirrors their entries and exits at a size
-that fits our account. Paper and live copy use the same decision rules, so the
-paper account shows what live trading would have done.
+that fits our account. Standard paper accounts and live accounts use one
+source per market and share copy sizing. Paper simulates execution. Review
+the [remaining differences](backend/app/services/copy_parity.py) before
+interpreting paper performance.
 
 Live trading is off by default. Read the [risk model](docs/risk-model.md)
 before you turn it on.

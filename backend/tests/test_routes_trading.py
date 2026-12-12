@@ -460,7 +460,7 @@ async def test_live_start_routes_pass_on_the_acknowledged_parity_gaps(
     monkeypatch.setattr(routes_trading, "trading_account_read", fake_read)
     request = SimpleNamespace(state=SimpleNamespace(audit_actor="admin"))
     body = LiveAccountStartRequest.model_validate(
-        {"acknowledgedParityGaps": ["shared_coin_positions"]}
+        {"acknowledgedParityGaps": ["live_order_reservations"]}
     )
 
     for payload in (body, None):
@@ -474,11 +474,11 @@ async def test_live_start_routes_pass_on_the_acknowledged_parity_gaps(
     await routes_trading.set_trading_account_status_route(
         "live_test",
         TradingAccountStatusRequest.model_validate(
-            {"status": "enabled", "acknowledgedParityGaps": ["shared_coin_positions"]}
+            {"status": "enabled", "acknowledgedParityGaps": ["live_order_reservations"]}
         ),
         request,  # type: ignore[arg-type]
         CommitSession(),  # type: ignore[arg-type]
         Settings(),
     )
 
-    assert acknowledged == [["shared_coin_positions"], (), ["shared_coin_positions"]]
+    assert acknowledged == [["live_order_reservations"], (), ["live_order_reservations"]]

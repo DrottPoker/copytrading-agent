@@ -51,6 +51,9 @@ MISSED_SKIP_REASONS = frozenset(
         "source_account_margin_summary_missing",
         "source_account_mode_unavailable",
         "source_market_metadata_unavailable",
+        "source_leverage_missing",
+        "source_margin_mode_missing",
+        "source_leverage_invalid",
     }
 )
 
@@ -84,6 +87,7 @@ BLOCKED_SKIP_REASONS = FOLLOWING_STOPPED_SKIP_REASONS | frozenset(
         "flip_close_pending",
         "paper_market_held_on_opposite_side",
         "paper_shared_market_requires_cross",
+        "paper_market_reserved_by_other_source",
         "source_exposure_cap_reached",
         "total_exposure_cap_reached",
         "net_exposure_cap_reached",

@@ -15,7 +15,7 @@ describe("paper and live parity", () => {
 
     expect(notice?.tone).toBe("negative");
     expect(notice?.title).toBe("Live trading is not in sync with paper trading");
-    expect(notice?.detail).toContain("1 way: Paper lets several sources share a coin.");
+    expect(notice?.detail).toContain("1 way: Live reserves a market while an order is unresolved.");
     expect(notice?.detail).toContain("do not use live trading yet");
   });
 
@@ -40,7 +40,7 @@ describe("paper and live parity", () => {
   });
 
   it("accepts exactly the differences the start dialog showed", () => {
-    expect(parityAcknowledgement(outOfSyncParity())).toEqual(["shared_coin_positions"]);
+    expect(parityAcknowledgement(outOfSyncParity())).toEqual(["live_order_reservations"]);
     expect(parityAcknowledgement(tradingAccounts().copyParity)).toEqual([]);
   });
 });

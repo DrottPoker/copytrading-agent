@@ -10,8 +10,8 @@ describe("LiveStartConfirmation", () => {
     render(<LiveStartConfirmation parity={outOfSyncParity()} />);
 
     expect(screen.getByText(/Live trading is not in sync with paper trading/)).toBeInTheDocument();
-    expect(screen.getByText("Paper lets several sources share a coin.")).toBeInTheDocument();
-    expect(screen.getByText(/Live reserves each coin for one source/)).toBeInTheDocument();
+    expect(screen.getByText("Live reserves a market while an order is unresolved.")).toBeInTheDocument();
+    expect(screen.getByText(/Paper fills immediately/)).toBeInTheDocument();
     expect(screen.getByText("Starting accepts every difference listed.")).toBeInTheDocument();
   });
 

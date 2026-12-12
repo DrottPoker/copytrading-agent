@@ -1050,6 +1050,9 @@ What it does:
   Experiment, every account list badges it, and the account page and the
   Analytics page open with a warning that its results are no forecast for
   live. The rules:
+  - `share_cross_market` lets multiple sources hold the same side in cross
+    margin. The earliest owner sets leverage. Every source keeps its own
+    position and PnL. Enable this rule explicitly at account creation.
   - `wait_for_minimum` waits for consecutive opening fills from a flat
     source position until the proportional copy covers the buffered minimum
     and lot size. The next fill must still pass drift, age and capacity
@@ -1125,8 +1128,8 @@ What it does:
   all-in isolated source position maps to a large target, and the source
   exposure cap limits the copied size.
 - Reads source per-coin leverage from Hyperliquid `clearinghouseState` and uses
-  it for paper margin accounting. If leverage is unavailable for a coin, paper
-  falls back to 1x.
+  it for paper margin accounting. Missing margin mode and missing or
+  invalid leverage block increases. Existing positions can still close.
 - Resolves common Hyperliquid coin aliases for live mids and leverage, including
   matching `dex:COIN` fills against `COIN` market keys when the exact key is not
   present.
@@ -1312,19 +1315,14 @@ What it does:
   closes cannot update the same source exposure concurrently.
 - Locks paper account rows before writing copied fills, so different source
   wallets cannot concurrently update the same paper account balance.
-- Lets several source wallets share a coin in one paper account only when
-  Hyperliquid could hold it as one net position: every source on the same
-  side and in cross margin. Each source keeps its own paper position for the
-  coin, so its entries, exits, and PnL stay separate. An entry is skipped with
-  `paper_market_held_on_opposite_side` when another source holds the opposite
-  side, and with `paper_shared_market_requires_cross` when another source
-  holds the coin in isolated margin or the new entry would be isolated.
-- Uses one leverage per account and coin, like Hyperliquid. The source that
-  opened the coin follows its own source leverage; a joining source uses the
-  owner's leverage. In cross margin leverage only decides the margin locked.
-- Live copy still reserves each coin for one source, so this is a deliberate
-  paper-only difference until live supports shared positions. It is listed in
-  the paper and live parity registry, so every live account warns about it.
+- Reserves a coin for one source per paper account. A different source sees
+  `paper_market_reserved_by_other_source`, a policy block. If an account
+  already has several copies on a market, all can reduce or close and
+  increases wait until a single owner remains.
+- Uses the higher of the copy and live minimums for partial exits. With
+  book simulation enabled, both engines use the live limit slippage to
+  decide when a partial exit is large enough. The account panel displays
+  the order book offset in this mode and the simulated slippage in model mode.
 - Recovery can retry earlier exit skip rows caused by unavailable source state
   or unavailable execution price, so a close is not permanently blocked by a
   transient paper-copy data issue.

@@ -55,6 +55,7 @@ from app.services.copy_decision import (
     decide_entry,
     entry_admission_reason,
     entry_follows_activation,
+    entry_margin_issue,
     entry_precheck,
     source_flat_close_due,
 )
@@ -95,6 +96,7 @@ from app.services.copy_signal_service import (
     part_requires_source_equity,
     plan_source_fill,
     raw_json_from_fill,
+    resolve_coin_decimal,
     resolve_coin_margin_mode,
     resolve_source_current_position,
     side_from_fill_direction,
@@ -132,6 +134,7 @@ from app.services.paper_execution_simulator import (
 from app.services.paper_experiments import (
     JOIN_PREEXISTING_ON_ADD,
     RETAINED_SOURCE_MAX_HOLD_HOURS,
+    SHARE_CROSS_MARKET,
     WAIT_FOR_MINIMUM,
     PaperExperimentRules,
     account_experiment_rules,
@@ -192,8 +195,10 @@ from app.services.trading_core import (
     TradeIntent,
     build_copy_trade_intent,
     copy_allocation_pct,
+    copy_min_order_notional_usd,
     executed_sizing,
     margin_from_notional,
+    parse_margin_mode,
     parse_trade_action,
     parse_trade_side,
     safe_leverage,
@@ -1223,6 +1228,7 @@ def paper_experiment_read(rules: PaperExperimentRules | None) -> dict[str, Any] 
         return None
     return {
         JOIN_PREEXISTING_ON_ADD: rules.join_preexisting_on_add,
+        **({SHARE_CROSS_MARKET: True} if rules.share_cross_market else {}),
         **({WAIT_FOR_MINIMUM: True} if rules.wait_for_minimum else {}),
         RETAINED_SOURCE_MAX_HOLD_HOURS: rules.retained_source_max_hold_hours,
     }
@@ -3829,7 +3835,10 @@ async def apply_open_part(
     risk_quotes: dict[str, RiskQuote] | None = None,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
-    source_leverage = leverage_for_fill(fill=fill, source_leverages=source_leverages)
+    coin = str(fill.get("coin") or "")
+    source_leverage = resolve_coin_decimal(source_leverages, coin)
+    if source_leverage is not None and not source_leverage.is_finite():
+        source_leverage = None
 
     async def skip(
         reason: str,
@@ -3863,7 +3872,6 @@ async def apply_open_part(
     if admission_reason is not None:
         return await skip(admission_reason)
 
-    coin = str(fill.get("coin") or "")
     position = await load_paper_position(
         session,
         account_key=account.key,
@@ -3911,13 +3919,18 @@ async def apply_open_part(
         if source_account_state is not None
         else None
     )
-    margin_mode = position.margin_mode if position is not None else source_margin_mode or "cross"
+    if issue := entry_margin_issue(source_leverage, source_margin_mode):
+        return await skip(issue)
+    assert source_leverage is not None and source_margin_mode is not None
+    margin_mode = position.margin_mode if position is not None else source_margin_mode
     other_source_positions = await load_other_source_paper_positions(
         session,
         account_key=account.key,
         source_wallet=allocation.source_wallet,
         coin=coin,
     )
+    if other_source_positions and not (experiment and experiment.share_cross_market):
+        return await skip("paper_market_reserved_by_other_source")
     shared_market_reason = paper_shared_market_reason(
         other_source_positions,
         side=part.side,
@@ -3989,8 +4002,8 @@ async def apply_open_part(
         fill=fill,
         part=sizing_part,
         position=copy_position,
-        allocation_active=allocation.active,
-        allocation_pct=allocation.allocation_pct,
+        allocation=allocation,
+        experiment=experiment,
         account_equity_usd=equity_usd,
         source_equity_usd=source_perp_equity,
         source_leverage=leverage,
@@ -4003,15 +4016,11 @@ async def apply_open_part(
             mark_prices=resolved_mark_prices,
         ),
         settings=settings,
-        min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
+        min_order_notional_usd=copy_min_order_notional_usd(settings),
         join_preexisting=join_preexisting,
         follow_fill_only=follow_fill_only,
         source_state=source_account_state,
-        slippage_bps=settings.live_trading_limit_slippage_bps
-        if settings.paper_copy_order_book_fills
-        and source_account_state
-        and source_account_state.account_mode
-        else None,
+        slippage_bps=paper_order_book_limit_bps(settings),
     )
     execution_context = decision.execution_context
     if decision.reason is not None or execution_context is None or decision.sizing is None:
@@ -4067,7 +4076,7 @@ async def apply_open_part(
         PaperMinOrderAdjustment(
             original_notional_usd=decision.sizing.desired_notional_usd,
             adjusted_notional_usd=notional_usd,
-            min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
+            min_order_notional_usd=copy_min_order_notional_usd(settings),
         )
         if decision.sizing.rounded_up
         else None
@@ -4090,6 +4099,7 @@ async def apply_open_part(
         notional_usd=notional_usd,
         margin_usd=margin_usd,
         leverage=leverage,
+        margin_mode=parse_margin_mode(margin_mode),
         limit_price=book_fill.limit_price if book_fill else price,
         source_price=execution_context.source_price,
         observed_price=execution_context.observed_price,
@@ -4231,7 +4241,7 @@ async def apply_close_part(
 
     if decimal_or_zero(fill.get("price")) <= ZERO:
         return await skip("invalid_price")
-    min_order_notional = settings.trading_copy_min_order_notional_usd
+    min_order_notional = copy_min_order_notional_usd(settings)
     retry_size = fill.get("_retry_size")
     available = position.size if position else ZERO
     if position and retry_size is None:
@@ -4256,6 +4266,7 @@ async def apply_close_part(
         market_prices=market_prices,
         settings=settings,
         min_order_notional_usd=min_order_notional,
+        slippage_bps=paper_order_book_limit_bps(settings),
     )
     aggregated_skips: list[PaperCopyFill] = []
     if decision.needs_aggregation and position is not None and retry_size is None:
@@ -4342,6 +4353,7 @@ async def apply_close_part(
         notional_usd=notional_usd,
         margin_usd=margin_usd,
         leverage=leverage,
+        margin_mode="isolated" if position.margin_mode == "isolated" else "cross",
         limit_price=book_fill.limit_price if book_fill else price,
         source_price=execution_context.source_price,
         observed_price=execution_context.observed_price,
@@ -4729,7 +4741,7 @@ def paper_shared_market_reason(
 ) -> str | None:
     """Hyperliquid nets one position per account and coin.
 
-    Sources can share it on the same side in cross margin, where the leverage
+    The sharing experiment allows the same side in cross margin, where leverage
     setting does not change size, PnL, or liquidation. An opposite side would
     net against the other source, and isolated margin ties liquidation to one
     leverage setting.
@@ -4833,6 +4845,12 @@ def can_retry_existing_paper_fill(fill: PaperCopyFill, part: SourceFillPart) -> 
     )
 
 
+def paper_order_book_limit_bps(settings: Settings) -> Decimal | None:
+    return (
+        settings.live_trading_limit_slippage_bps if settings.paper_copy_order_book_fills else None
+    )
+
+
 def paper_trading_policy(settings: Settings) -> PaperTradingPolicyRead:
     return PaperTradingPolicyRead(
         enabled=settings.paper_trading_enabled and settings.paper_copy_enabled,
@@ -4845,9 +4863,10 @@ def paper_trading_policy(settings: Settings) -> PaperTradingPolicyRead:
         max_total_exposure_multiple=settings.trading_copy_max_total_exposure_multiple,
         max_net_exposure_multiple=settings.trading_copy_max_net_exposure_multiple,
         max_coin_exposure_multiple=settings.trading_copy_max_coin_exposure_multiple,
-        min_order_notional_usd=settings.trading_copy_min_order_notional_usd,
+        min_order_notional_usd=copy_min_order_notional_usd(settings),
         min_order_round_up_ratio=settings.trading_copy_min_order_round_up_ratio,
         fee_rate=settings.paper_copy_fee_rate,
+        order_book_limit_bps=paper_order_book_limit_bps(settings),
         slippage_bps=settings.paper_copy_slippage_bps,
         latency_ms=settings.paper_copy_latency_ms,
         max_price_drift_bps=settings.trading_copy_max_price_drift_bps,
@@ -4906,13 +4925,16 @@ def paper_fill_payload(
         "policy": {
             "feeRate": str(settings.paper_copy_fee_rate),
             "maxTotalAllocationPct": str(settings.trading_copy_max_total_allocation_pct),
-            "minOrderNotionalUsd": str(settings.trading_copy_min_order_notional_usd),
+            "minOrderNotionalUsd": str(copy_min_order_notional_usd(settings)),
             "minOrderRoundUpRatio": str(settings.trading_copy_min_order_round_up_ratio),
             "maxSourceExposureMultiple": str(settings.trading_copy_max_source_exposure_multiple),
             "maxTotalExposureMultiple": str(settings.trading_copy_max_total_exposure_multiple),
             "maxNetExposureMultiple": str(settings.trading_copy_max_net_exposure_multiple),
             "maxCoinExposureMultiple": str(settings.trading_copy_max_coin_exposure_multiple),
             "slippageBps": str(settings.paper_copy_slippage_bps),
+            "orderBookLimitBps": str(settings.live_trading_limit_slippage_bps)
+            if settings.paper_copy_order_book_fills
+            else None,
             "latencyMs": settings.paper_copy_latency_ms,
             "maxPriceDriftBps": str(settings.trading_copy_max_price_drift_bps),
             "useLiveMidPrice": settings.trading_copy_use_live_mid_price,
