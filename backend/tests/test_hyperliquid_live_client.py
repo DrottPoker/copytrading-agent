@@ -881,8 +881,28 @@ async def test_live_client_resends_leverage_after_it_ages_out() -> None:
     assert exchange.events.count("update_leverage") == 2
 
 
+def observe_exchange_refresh(
+    client: HyperliquidLiveTradingClient, monkeypatch: pytest.MonkeyPatch
+) -> asyncio.Event:
+    """Signal after the worker publishes the exchange or sets its retry deadline."""
+    loop = asyncio.get_running_loop()
+    completed = asyncio.Event()
+    refresh = client._refresh_exchange
+
+    def observed(
+        key: hyperliquid_live_client.ExchangeCacheKey, account: TradingAccount, coin: str | None
+    ) -> None:
+        refresh(key, account, coin)
+        loop.call_soon_threadsafe(completed.set)
+
+    monkeypatch.setattr(client, "_refresh_exchange", observed)
+    return completed
+
+
 @pytest.mark.asyncio
-async def test_live_client_reloads_an_expired_exchange_without_delaying_orders() -> None:
+async def test_live_client_reloads_an_expired_exchange_without_delaying_orders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     now = [1000.0]
     stale = FakeExchange()
     fresh = FakeExchange()
@@ -891,14 +911,12 @@ async def test_live_client_reloads_an_expired_exchange_without_delaying_orders()
     account = live_test_account(status="enabled")
 
     await client.submit_order(account=account, intent=live_test_intent())
+    completed = observe_exchange_refresh(client, monkeypatch)
     now[0] += hyperliquid_live_client.EXCHANGE_CACHE_MAX_AGE_SECONDS + 1
     await client.submit_order(account=account, intent=live_test_intent())
     assert len(stale.orders) == 2
 
-    for _ in range(100):
-        if factory.calls == 2:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(completed.wait(), timeout=5)
     await client.submit_order(account=account, intent=live_test_intent())
 
     assert factory.calls == 2
@@ -906,7 +924,9 @@ async def test_live_client_reloads_an_expired_exchange_without_delaying_orders()
 
 
 @pytest.mark.asyncio
-async def test_failed_exchange_reload_keeps_serving_and_retries_later() -> None:
+async def test_failed_exchange_reload_keeps_serving_and_retries_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     now = [1000.0]
     exchange = FakeExchange()
     builds: list[str] = []
@@ -925,22 +945,18 @@ async def test_failed_exchange_reload_keeps_serving_and_retries_later() -> None:
     )
     account = live_test_account(status="enabled")
     await client.submit_order(account=account, intent=live_test_intent())
+    completed = observe_exchange_refresh(client, monkeypatch)
     now[0] += hyperliquid_live_client.EXCHANGE_CACHE_MAX_AGE_SECONDS + 1
 
     await client.submit_order(account=account, intent=live_test_intent())
-    for _ in range(100):
-        if len(builds) == 2 and not client._exchanges[next(iter(client._exchanges))].refreshing:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(completed.wait(), timeout=5)
+    completed.clear()
     await client.submit_order(account=account, intent=live_test_intent())
     assert len(builds) == 2
 
     now[0] += hyperliquid_live_client.EXCHANGE_REFRESH_RETRY_SECONDS + 1
     await client.submit_order(account=account, intent=live_test_intent())
-    for _ in range(100):
-        if len(builds) == 3:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(completed.wait(), timeout=5)
 
     assert len(builds) == 3
     assert len(exchange.orders) == 4

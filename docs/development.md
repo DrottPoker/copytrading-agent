@@ -220,6 +220,10 @@ Run the same quality checks as CI from `backend`:
 ..\.venv\Scripts\python.exe -m pytest tests -q --cov=app --cov-report=term
 ```
 
+In exchange cache tests, await the refresh completion event before checking
+the next order. The factory call count advances before the background thread
+publishes the new client or records a retry deadline.
+
 For chart hover tests, sample the center and both sides of each hit boundary.
 Moving the pointer over every pixel rerenders the chart hundreds of times
 and can exhaust the CI timeout under coverage.
