@@ -14,6 +14,7 @@ export type CreateAccountDraft = {
   /** A paper account follows the live rules unless it is an experiment. */
   copyRules: "live" | "experiment";
   experimentJoinPreexisting: boolean;
+  experimentWaitForMinimum: boolean;
   experimentTimeLimit: boolean;
   experimentTimeLimitHours: string;
   liveLabel: string;
@@ -27,6 +28,7 @@ export const DEFAULT_CREATE_DRAFT: CreateAccountDraft = {
   accountType: "paper",
   copyRules: "live",
   experimentJoinPreexisting: false,
+  experimentWaitForMinimum: false,
   experimentTimeLimit: false,
   experimentTimeLimitHours: "24",
   liveLabel: "Main wallet",
@@ -39,12 +41,13 @@ export const DEFAULT_CREATE_DRAFT: CreateAccountDraft = {
 /** The experiment rules of a paper draft as the API takes them; null for the live rules. */
 export function draftExperiment(
   draft: CreateAccountDraft,
-): { joinPreexistingOnAdd: boolean; retainedSourceMaxHoldHours: string | null } | null {
+): { waitForMinimum?: boolean; joinPreexistingOnAdd: boolean; retainedSourceMaxHoldHours: string | null } | null {
   if (draft.accountType !== "paper" || draft.copyRules !== "experiment") {
     return null;
   }
   return {
     joinPreexistingOnAdd: draft.experimentJoinPreexisting,
+    ...(draft.experimentWaitForMinimum ? { waitForMinimum: true } : {}),
     retainedSourceMaxHoldHours: draft.experimentTimeLimit ? draft.experimentTimeLimitHours.trim() : null,
   };
 }
@@ -55,7 +58,10 @@ export function draftExperimentProblem(draft: CreateAccountDraft): string | null
   if (experiment === null) {
     return null;
   }
-  if (!experiment.joinPreexistingOnAdd && experiment.retainedSourceMaxHoldHours === null) {
+  if (experiment.waitForMinimum && experiment.joinPreexistingOnAdd) {
+    return "Waiting for the minimum requires a new source position.";
+  }
+  if (!experiment.waitForMinimum && !experiment.joinPreexistingOnAdd && experiment.retainedSourceMaxHoldHours === null) {
     return "Choose at least one rule for the experiment.";
   }
   if (experiment.retainedSourceMaxHoldHours !== null && parseHoldHours(experiment.retainedSourceMaxHoldHours) === null) {
@@ -77,6 +83,7 @@ export function readCreateDraft(): CreateAccountDraft {
     return {
       accountType: parsed.accountType === "live" ? "live" : "paper",
       copyRules: parsed.copyRules === "experiment" ? "experiment" : "live",
+      experimentWaitForMinimum: parsed.experimentWaitForMinimum === true,
       experimentJoinPreexisting: parsed.experimentJoinPreexisting === true,
       experimentTimeLimit: parsed.experimentTimeLimit === true,
       experimentTimeLimitHours:
@@ -224,10 +231,16 @@ export function CreateAccountDialog({
               {isExperiment ? (
                 <div className="grid gap-3 rounded-md border border-line px-3 py-2.5">
                   <RuleOption
+                    checked={draft.experimentWaitForMinimum}
+                    description="Wait for a new position and its adds to reach the order minimum. A reduction, a change of source selection or expiry cancels the wait."
+                    label="Wait for the minimum order"
+                    onChange={(checked) => onChange({ experimentWaitForMinimum: checked, ...(checked ? { experimentJoinPreexisting: false } : {}) })}
+                  />
+                  <RuleOption
                     checked={draft.experimentJoinPreexisting}
                     description="When a source adds to a position it held before it was followed, copy the add's own share. The live rules skip these adds."
                     label="Join earlier positions on the next add"
-                    onChange={(checked) => onChange({ experimentJoinPreexisting: checked })}
+                    onChange={(checked) => onChange({ experimentJoinPreexisting: checked, ...(checked ? { experimentWaitForMinimum: false } : {}) })}
                   />
                   <RuleOption
                     checked={draft.experimentTimeLimit}

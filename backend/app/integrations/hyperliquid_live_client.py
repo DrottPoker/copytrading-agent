@@ -5,11 +5,22 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, ROUND_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 from app.core.config import Settings, get_settings
 from app.db.models import TradingAccount
+from app.services.order_precision import (
+    PERP_MAX_PRICE_DECIMALS,
+    normalize_order,
+)
+from app.services.order_precision import (
+    PRICE_SIGNIFICANT_DIGITS as PRICE_SIGNIFICANT_DIGITS,
+)
+from app.services.order_precision import (
+    OrderValues as LiveOrderWireValues,
+)
+from app.services.order_precision import wire_price as live_order_wire_price  # noqa: F401
 from app.services.trading_core import MarginMode, TradeIntent, parse_margin_mode
 
 
@@ -46,15 +57,6 @@ class LiveMarketPrecision:
 
 
 @dataclass(frozen=True)
-class LiveOrderWireValues:
-    size: Decimal
-    limit_price: Decimal
-    notional_usd: Decimal
-    size_decimals: int
-    price_decimals: int
-
-
-@dataclass(frozen=True)
 class HyperliquidSdkBindings:
     account: Any
     exchange: Any
@@ -64,11 +66,9 @@ class HyperliquidSdkBindings:
 
 ExchangeFactory = Callable[[TradingAccount], Any]
 CloidFactory = Callable[[str], Any]
-PERP_MAX_PRICE_DECIMALS = 6
 SPOT_MAX_PRICE_DECIMALS = 8
 SPOT_ASSET_OFFSET = 10_000
 BUILDER_PERP_ASSET_OFFSET = 110_000
-PRICE_SIGNIFICANT_DIGITS = 5
 FALLBACK_SIZE_DECIMALS = 8
 FALLBACK_PRICE_DECIMALS = 6
 # A cached SDK exchange reloads market metadata in the background this often.
@@ -669,72 +669,30 @@ def live_order_wire_values(
     precision = live_market_precision(exchange, market_coin or intent.coin)
     size_decimals = precision.size_decimals if precision else FALLBACK_SIZE_DECIMALS
     price_decimals = precision.price_decimals if precision else FALLBACK_PRICE_DECIMALS
-    limit_price = live_order_wire_price(
-        intent.limit_price,
-        is_buy=intent.is_buy,
-        max_decimal_places=price_decimals,
-    )
-    size = live_order_wire_size(
-        intent.size,
-        size_decimals=size_decimals,
-        rounding=ROUND_DOWN,
-    )
-    notional_usd = size * limit_price
-    exchange_min_order_notional = max(min_order_notional_usd, Decimal("0"))
-    min_order_buffer = max(min_order_notional_buffer_usd, Decimal("0"))
-    wire_min_order_notional = (
-        exchange_min_order_notional
-        if intent.reduce_only
-        else exchange_min_order_notional + min_order_buffer
-    )
-
-    if (
-        adjust_to_min_order
-        and wire_min_order_notional > Decimal("0")
-        and notional_usd < wire_min_order_notional
+    try:
+        values = normalize_order(
+            size=intent.size,
+            limit_price=intent.limit_price,
+            is_buy=intent.is_buy,
+            reduce_only=intent.reduce_only,
+            size_decimals=size_decimals,
+            price_decimals=price_decimals,
+            min_order_notional_usd=min_order_notional_usd,
+            min_order_notional_buffer_usd=min_order_notional_buffer_usd,
+            adjust_to_min_order=adjust_to_min_order,
+        )
+    except ValueError as exc:
+        raise HyperliquidLiveTradingConfigurationError(str(exc)) from exc
+    if intent.sizing_audit is not None and (
+        precision is None
+        or size_decimals != intent.sizing_audit.get("sizeDecimals")
+        or (values.size, values.limit_price, values.notional_usd)
+        != (intent.size, intent.limit_price, intent.notional_usd)
     ):
-        adjusted_size = max(
-            live_order_wire_size(
-                intent.size,
-                size_decimals=size_decimals,
-                rounding=ROUND_UP,
-            ),
-            live_order_wire_min_size(
-                wire_min_order_notional,
-                limit_price=limit_price,
-                size_decimals=size_decimals,
-            ),
-        )
-        adjusted_notional = adjusted_size * limit_price
-        if adjusted_notional >= wire_min_order_notional:
-            size = adjusted_size
-            notional_usd = adjusted_notional
-
-    if size <= Decimal("0"):
         raise HyperliquidLiveTradingConfigurationError(
-            "Live order size is below Hyperliquid lot precision."
+            "Market precision changed after capacity validation."
         )
-    if limit_price <= Decimal("0"):
-        raise HyperliquidLiveTradingConfigurationError(
-            "Live order limit price is below Hyperliquid tick precision."
-        )
-    minimum_after_rounding = (
-        wire_min_order_notional
-        if not intent.reduce_only and adjust_to_min_order
-        else exchange_min_order_notional
-    )
-    if minimum_after_rounding > Decimal("0") and notional_usd < minimum_after_rounding:
-        raise HyperliquidLiveTradingConfigurationError(
-            "Live order notional is below the configured minimum after lot rounding."
-        )
-
-    return LiveOrderWireValues(
-        size=size,
-        limit_price=limit_price,
-        notional_usd=notional_usd,
-        size_decimals=size_decimals,
-        price_decimals=price_decimals,
-    )
+    return values
 
 
 def live_market_precision(exchange: Any | None, coin: str) -> LiveMarketPrecision | None:
@@ -898,64 +856,6 @@ def unique_values(values: list[str]) -> list[str]:
             seen.add(value)
             unique.append(value)
     return unique
-
-
-def live_order_wire_size(
-    size: Decimal,
-    *,
-    size_decimals: int,
-    rounding: str,
-) -> Decimal:
-    return size.quantize(decimal_quantum(size_decimals), rounding=rounding)
-
-
-def live_order_wire_min_size(
-    notional_usd: Decimal,
-    *,
-    limit_price: Decimal,
-    size_decimals: int,
-) -> Decimal:
-    if limit_price <= Decimal("0"):
-        return Decimal("0")
-    return live_order_wire_size(
-        notional_usd / limit_price,
-        size_decimals=size_decimals,
-        rounding=ROUND_UP,
-    )
-
-
-def live_order_wire_price(
-    price: Decimal,
-    *,
-    is_buy: bool,
-    max_decimal_places: int,
-) -> Decimal:
-    rounding = ROUND_DOWN if is_buy else ROUND_UP
-    significant_price = round_to_significant_digits(
-        price,
-        digits=PRICE_SIGNIFICANT_DIGITS,
-        rounding=rounding,
-    )
-    return significant_price.quantize(
-        decimal_quantum(max_decimal_places),
-        rounding=rounding,
-    )
-
-
-def round_to_significant_digits(
-    value: Decimal,
-    *,
-    digits: int,
-    rounding: str,
-) -> Decimal:
-    if value <= Decimal("0"):
-        return value
-    quantize_exponent = value.adjusted() - digits + 1
-    return value.quantize(Decimal("1").scaleb(quantize_exponent), rounding=rounding)
-
-
-def decimal_quantum(decimal_places: int) -> Decimal:
-    return Decimal("1").scaleb(-max(decimal_places, 0))
 
 
 def live_order_wire_payload(values: LiveOrderWireValues) -> dict[str, Any]:

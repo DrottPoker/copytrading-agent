@@ -22,6 +22,7 @@ export function formatHoldHours(hours: string | number | null | undefined): stri
 /** The rules an experiment changes, one short phrase each, in a fixed order. */
 export function experimentRuleLines(rules: PaperExperimentRules): string[] {
   return [
+    rules.waitForMinimum ? "waits for a new position to reach the minimum order before copying it" : null,
     rules.joinPreexistingOnAdd ? "joins a source's earlier position on its next add, with the add's share only" : null,
     rules.retainedSourceMaxHoldHours !== null
       ? `closes a copy at market once its source has been reduce only for ${formatHoldHours(rules.retainedSourceMaxHoldHours)}`
@@ -51,6 +52,9 @@ export function buildExperimentNotice(rules: PaperExperimentRules | null | undef
 export function experimentRuleDetail(rule: string | null | undefined): string | null {
   if (!rule) {
     return null;
+  }
+  if (rule === "wait_for_minimum") {
+    return "Experiment opening after the proportional target reached the order minimum";
   }
   if (rule === JOIN_PREEXISTING_ON_ADD) {
     return "experiment: joined the source's earlier position";

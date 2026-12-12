@@ -877,6 +877,9 @@ async def test_live_copy_uses_durable_first_observation_for_entry_admission(
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"HYPE": 4},
                 perp_equity=Decimal("1000"),
                 leverage_by_coin={"HYPE": Decimal("1")},
                 positions_by_coin={},

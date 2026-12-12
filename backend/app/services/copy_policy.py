@@ -32,7 +32,7 @@ from app.services.paper_experiments import PaperExperimentRules, experiment_rule
 # or how a wallet is scored, so results before and after the change get
 # different fingerprints. The value is the date of the change, with .2, .3 for
 # later changes that day.
-COPY_ENGINE_VERSION = "2026-12-12"
+COPY_ENGINE_VERSION = "2026-12-12.2"
 
 POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_", "scoring_")
 # Rules outside the prefixes: the realtime slot count and the loss limits paper
@@ -45,6 +45,8 @@ EXTRA_POLICY_SETTINGS = (
     "live_trading_max_drawdown_pct",
     "live_trading_hard_stop_drawdown_pct",
     "live_trading_limit_slippage_bps",
+    "live_trading_min_order_notional_usd",
+    "live_trading_min_order_notional_buffer_usd",
 )
 # Switches, the account list, and how often and how fast scoring runs: no rules.
 NON_POLICY_SETTINGS = frozenset(

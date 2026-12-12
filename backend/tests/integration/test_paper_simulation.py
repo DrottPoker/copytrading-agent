@@ -160,6 +160,9 @@ def close_part(close_ratio: str | None) -> SourceFillPart:
 def source_state(*, holds: bool, margin_mode: str = "isolated") -> SourceAccountState:
     return SourceAccountState(
         dex="",
+        account_mode="default",
+        collateral_token=0,
+        size_decimals={"BTC": 5},
         perp_equity=Decimal("10000"),
         leverage_by_coin={"BTC": Decimal("10")},
         positions_by_coin=(
@@ -1477,6 +1480,8 @@ async def test_a_hip3_entry_pays_its_market_fee(
     state = replace(
         source_state(holds=True),
         dex="xyz",
+        size_decimals={coin: 4},
+        fee_terms={coin: MarketFeeTerms(deployer_fee_scale=Decimal("1"), growth_mode=True)},
         leverage_by_coin={coin: Decimal("10")},
         positions_by_coin={
             coin: SourceCurrentPosition(coin=coin, side="long", size=Decimal("100")),

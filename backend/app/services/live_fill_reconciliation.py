@@ -51,6 +51,7 @@ from app.services.live_execution_state import (
     load_live_order_dispatch,
     record_live_order_exchange_result,
     record_live_order_status_lookup,
+    update_executed_sizing,
 )
 from app.services.live_position_reconciliation import (
     apply_live_source_fill_to_position,
@@ -601,6 +602,7 @@ async def update_live_orders_from_reconciled_fills(
         before_status = order.status
         order.filled_size = size
         order.filled_notional_usd = notional
+        update_executed_sizing(order)
         order.fee_usd = fee_usd or ZERO
         if size > ZERO:
             order.average_fill_price = notional / size

@@ -75,7 +75,10 @@ def close_part(close_ratio: str | None) -> SourceFillPart:
 def source_state(*, holds: bool) -> SourceAccountState:
     return SourceAccountState(
         dex="",
-        perp_equity=Decimal("1000000"),
+        perp_equity=Decimal("10000"),
+        account_mode="default",
+        collateral_token=0,
+        size_decimals={"BTC": 5},
         leverage_by_coin={"BTC": Decimal("5")},
         positions_by_coin=(
             {"BTC": SourceCurrentPosition(coin="BTC", side="long", size=Decimal("5"))}
@@ -94,6 +97,7 @@ def entry(**overrides: object):
         "allocation_pct": Decimal("0.2"),
         "account_equity_usd": Decimal("1000"),
         "source_equity_usd": Decimal("10000"),
+        "source_state": source_state(holds=True),
         "source_leverage": Decimal("5"),
         "market_prices": PRICES,
         "exposure": EntryExposure(
@@ -114,6 +118,7 @@ def entry(**overrides: object):
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
+        ({"source_state": None}, "source_account_state_missing"),
         ({"fill": fill(price="0")}, copy_decision.INVALID_SOURCE_PRICE),
         ({"part": entry_part(start_position="3")}, copy_decision.PREEXISTING_SOURCE_POSITION),
         (

@@ -981,12 +981,10 @@ What it does:
   the best `trading_copy_source_retain_rank` eligible wallets. The places it
   leaves go to the best ranked other wallets, which always come from the top
   `trading_copy_top_wallet_count`.
-- Sizes a source on its perp account value when it has a standard account and
-  on its marked-to-market spot USDC balance when it has a unified or portfolio
-  margin account. The account mode is looked up once per source and cached for
-  15 minutes. When the mode or balance cannot be read, entries are skipped
-  with `source_account_mode_unavailable` or `source_unified_equity_unavailable`
-  and retried; exits are still copied.
+- Rechecks the source account mode and the market's collateral on every
+  entry batch. Standard accounts use per-DEX perp equity. Unified accounts
+  use a verified USDC balance. Unknown modes, portfolio margin, non-USDC
+  markets and missing balances block increases. Exits can still proceed.
 - Prices a coin on a builder dex only from that dex, never from a main dex
   market with the same symbol.
 - Copies a source liquidation or auto-deleveraging fill as a close.
@@ -1052,6 +1050,11 @@ What it does:
   Experiment, every account list badges it, and the account page and the
   Analytics page open with a warning that its results are no forecast for
   live. The rules:
+  - `wait_for_minimum` waits for consecutive opening fills from a flat
+    source position until the proportional copy covers the buffered minimum
+    and lot size. The next fill must still pass drift, age and capacity
+    checks. A reduction, new direction, loss of eligibility, account stop
+    or expiry ends the sequence. This cannot be combined with late joining.
   - `join_preexisting_on_add`: an add to a position the source held before it
     was copied, which the live rules skip as `preexisting_source_position`,
     opens a copy sized by the add alone and rounded like an add. Later adds of
@@ -1079,15 +1082,12 @@ What it does:
   comes from the fill's `startPosition` plus its size. Orders are still placed
   at the source fill, so entry prices stay close to the source, but each entry
   only buys the gap between the target and the current copied position.
-- Always opens a new position with at least the minimum order (10 USD) at the
-  source's first fill price. Later adds round to the nearest minimum step: a gap
-  of at least half the minimum (`trading_copy_min_order_round_up_ratio`) rounds
-  up to one minimum order, a smaller gap is skipped. The copied position
-  therefore stays within one minimum order of the proportional target instead of
-  growing with every small source fill.
-- An add never buys more than its own proportional fill plus one minimum order.
-  Exposure that was missed earlier, for example because of a price drift skip,
-  is not chased later at a different price.
+- By default a small opening rounds up to the order minimum. An add needs
+  at least the configured fraction of the minimum (half by default).
+  Paper and live normalize lots and prices, include the live minimum buffer
+  and check capacity again. A coarse lot can exceed the nominal minimum.
+  The fill's `tradeIntent.sizing` records target, submitted or simulated
+  order value, filled value, excess and estimated margin share.
 - Caps notional exposure, not margin, with four rooms, and the smallest room
   decides: one source may reach at most
   `trading_copy_max_source_exposure_multiple` times its allocation (3x), the
@@ -1115,10 +1115,9 @@ What it does:
   source position is already closed.
 - Stores the source perp equity snapshot for each paper fill in
   `paper_copy_fills.source_perp_equity_usd`.
-- Fetches source perp equity from Hyperliquid `clearinghouseState`, which is
-  perp account state. If the per-dex perp equity is zero and Hyperliquid
-  `userAbstraction` reports a unified account, copy sizing falls back to unified
-  USDC from `spotClearinghouseState`.
+- Reads standard equity from `clearinghouseState` and unified USDC from
+  `spotClearinghouseState`. Only a single matching token 0 USDC total is
+  accepted for unified sources.
 - Fetches `clearinghouseState` per perp dex when fills use prefixed coins such
   as `dex:COIN`, so perp equity, leverage, and open positions are read from
   the matching perp venue.

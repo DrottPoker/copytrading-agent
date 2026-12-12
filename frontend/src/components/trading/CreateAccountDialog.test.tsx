@@ -49,6 +49,13 @@ describe("paper experiment drafts", () => {
     ).toEqual({ joinPreexistingOnAdd: false, retainedSourceMaxHoldHours: "12" });
   });
 
+  it("keeps minimum waiting separate from joining earlier positions", () => {
+    const draft = { ...experimentDraft, experimentWaitForMinimum: true };
+    expect(draftExperimentProblem(draft)).toBeNull();
+    expect(draftExperiment(draft)?.waitForMinimum).toBe(true);
+    expect(draftExperimentProblem({ ...draft, experimentJoinPreexisting: true })).toMatch(/new source position/);
+  });
+
   it("need a rule and a time limit the backend accepts", () => {
     expect(draftExperimentProblem(experimentDraft)).toBe("Choose at least one rule for the experiment.");
     expect(

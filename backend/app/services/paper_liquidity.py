@@ -57,12 +57,17 @@ async def consume_paper_book(
     size: Decimal,
     observed_price: Decimal,
     settings: Settings,
+    normalized_limit: Decimal | None = None,
 ) -> IocFill | None:
     """Only explicit model mode permits an execution without a book."""
     if not settings.paper_copy_order_book_fills:
         return None
-    limit = ioc_limit_price(
-        observed_price, is_buy=is_buy, slippage_bps=settings.live_trading_limit_slippage_bps
+    limit = (
+        normalized_limit
+        if normalized_limit is not None
+        else ioc_limit_price(
+            observed_price, is_buy=is_buy, slippage_bps=settings.live_trading_limit_slippage_bps
+        )
     )
     state = await session.get(
         PaperBookDepth, (account_key, coin), with_for_update=True, populate_existing=True

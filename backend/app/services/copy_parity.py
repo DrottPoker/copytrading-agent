@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-12"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-12.2"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -36,6 +36,16 @@ class ParityGap:
 
 
 PARITY_GAPS: tuple[ParityGap, ...] = (
+    ParityGap(
+        key="entry_retry_and_exit_precision",
+        title="Live retries missing entry data and rounds reduce-only orders",
+        detail=(
+            "Live may retry an entry when account or market data is unavailable. "
+            "Paper records a skip. Paper simulates proportional reductions while live "
+            "sends reduce-only orders subject to exchange lot and price precision."
+        ),
+        since_engine_version="2026-12-12.2",
+    ),
     ParityGap(
         key="paper_risk_sampling",
         title="Paper uses sampled marks and funding oracles",

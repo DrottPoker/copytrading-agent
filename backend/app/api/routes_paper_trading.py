@@ -87,6 +87,7 @@ async def create_paper_account_route(
             settings=settings,
             experiment=(
                 PaperExperimentRules(
+                    wait_for_minimum=payload.experiment.wait_for_minimum,
                     join_preexisting_on_add=payload.experiment.join_preexisting_on_add,
                     retained_source_max_hold_hours=(
                         payload.experiment.retained_source_max_hold_hours

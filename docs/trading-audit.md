@@ -196,27 +196,25 @@ Do not infer exchange liquidation priority or fills from observed depth.
 
 ### 5. P0 - Bound sizing error and validate collateral
 
-- [load_source_collateral](../backend/app/services/copy_signal_service.py)
-  groups portfolio margin with unified accounts, reads USDC and caches a
-  boolean. An unfamiliar nonempty mode falls through to standard sizing.
-  [Account modes](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes)
-  distinguish per-token collateral and multi-asset portfolios. Preserve the
-  full mode, dex and collateral identity. Start with a supported-mode
-  allowlist. Skip increases on unknown modes or unverified equity. Revalue
-  eligible collateral net of borrowing only after checking against exchange
-  examples. Re-evaluate the mode on changes. Exits never need source equity.
-- [plan_entry_sizing](../backend/app/services/trading_core.py) intentionally
-  lifts any small opening to the minimum. The allocation is a scale, not a
-  loss guarantee. Track target, actual, absolute excess and the fraction of
-  equity at risk. Add a paper variant that records pending quantity for a
-  **new** source lifecycle, opens only once the proportional target reaches
-  the minimum and stays inside drift, age and capacity limits. Cancel on
-  reduction, flip, deselection or expiry. Do not join legacy adds accidentally.
-- Reuse a single lot, tick, fee and minimum-order normalization step for
-  paper and live. Validate capacity again against the final normalized wire
-  values and reservations. Property tests must cover tiny residual flips,
-  split fills, large lot steps, changes of collateral and pending orders.
-  Simulate caps across correlated directional exposures before promoting.
+Engine `2026-12-12.2` restricts entries to verified standard or unified
+USDC sources. [Source state](../backend/app/services/copy_signal_service.py)
+rechecks [account mode](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes)
+and DEX metadata on each batch. Keep portfolio margin and other collateral
+disabled until borrowing, valuation and eligible balances can be validated
+against exchange examples. Exits require no source equity.
+
+[Shared sizing](../backend/app/services/copy_decision.py) checks exposure
+after lot, price and buffered minimum adjustments. The order audit separates
+proportional targets, wire values and fills. Check both positive excess
+and margin share. Property tests cover directional exposures, outstanding
+orders, coarse lots, collateral changes and small residuals after flips.
+
+The optional `wait_for_minimum` paper experiment follows a fresh opening
+through consecutive adds. Compare it with a new control under the same
+source selection, starting balance, activation, policy version and observation
+window. Include missed trades, partial fills, net results after costs,
+drawdown, excess and entry latency. Replay correlated market moves and
+verify capacity under stress before considering any change to live sizing.
 
 ### 6. P0 - Create a credible live-equivalent control
 

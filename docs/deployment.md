@@ -600,7 +600,15 @@ with the upstream backend response without logging credentials or request bodies
 
 ### Paper ledger and replay upgrade
 
-The current Alembic head is `2b7ec0908c11`. Stop old writers and take a
+Revision `15cf8e710da2` follows `2b7ec0908c11`. It adds nullable
+`paper_copy_fills.pending_entry_until` and a partial unique index. Existing
+accounts do not opt into waiting. Downgrade drops active deadlines. Stop
+waiting accounts before rollback. After upgrade, check entry latency and
+skip counts for `source_account_mode_unsupported`, `source_collateral_unsupported`
+and `source_market_metadata_unavailable`. Review the new parity warning
+before any live start. Legacy entry retries without verified sizing are blocked.
+
+For the hourly ledger in `2b7ec0908c11`, stop old writers and take a
 verified backup before upgrading. Existing positions begin tracking hourly
 exposure at migration time. Previous boundary sizes and oracle observations
 are unknown and remain untouched. Check the following after a risk pass

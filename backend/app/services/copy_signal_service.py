@@ -10,7 +10,7 @@ two engines one definition of what the source did.
 import asyncio
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, TypeGuard
@@ -18,13 +18,11 @@ from typing import Any, TypeGuard
 from app.core.config import Settings
 from app.db.models import WalletFill
 from app.integrations.hyperliquid_client import HyperliquidClient
-from app.services.copy_execution_cache import SourceAccountModeCache, SourceAccountStateCache
+from app.services.copy_execution_cache import SourceAccountStateCache
 from app.services.hyperliquid_account_mode import (
-    live_spot_usdc_available,
-    live_spot_usdc_total,
     normalize_user_abstraction,
-    user_abstraction_is_unified,
 )
+from app.services.market_fees import MarketFeeTerms, market_fee_terms_from_meta
 from app.services.market_price_cache import MarketPriceCache
 from app.services.source_fill_ordering import forced_close_side, source_fill_order_key
 from app.services.trading_core import MarginMode, TradeSide, safe_leverage
@@ -48,6 +46,28 @@ class SourceAccountState:
     positions_by_coin: dict[str, SourceCurrentPosition]
     margin_mode_by_coin: dict[str, MarginMode] = field(default_factory=dict)
     skip_reason: str | None = None
+    account_mode: str | None = None
+    collateral_token: int | None = None
+    dex_account_value: Decimal | None = None
+    size_decimals: dict[str, int] = field(default_factory=dict)
+    fee_terms: dict[str, MarketFeeTerms] = field(default_factory=dict)
+
+    def entry_block(self, coin: str) -> str | None:
+        if self.skip_reason:
+            return self.skip_reason
+        if not self.account_mode:
+            return "source_account_mode_unavailable"
+        if source_mode_key(self.account_mode) not in STANDARD_MODES | UNIFIED_MODES:
+            return "source_account_mode_unsupported"
+        if (
+            self.collateral_token is None
+            or dex_from_coin(coin) != self.dex
+            or coin not in self.size_decimals
+        ):
+            return "source_market_metadata_unavailable"
+        if self.collateral_token != 0:
+            return "source_collateral_unsupported"
+        return None
 
 
 @dataclass(frozen=True)
@@ -90,21 +110,19 @@ SourceStateCache = SourceAccountStateCache[SourceAccountState]
 
 @dataclass(frozen=True)
 class SourceCollateral:
-    """Where a source's equity is read from, and that equity for unified accounts."""
+    """One wallet observation shared only within a decision batch."""
 
-    mode_known: bool
-    unified: bool = False
-    # Marked-to-market spot USDC of a unified account; None when it could not be read.
-    unified_equity: Decimal | None = None
+    mode: str | None
+    spot_usdc: Decimal | None = None
 
 
-# Per-batch collateral lookups, shared by concurrent per-dex state loads.
 UnifiedEquityCache = dict[str, "asyncio.Task[SourceCollateral]"]
-# The account mode lookup is heavy and the mode rarely changes.
-SOURCE_ACCOUNT_MODE_MAX_AGE_SECONDS = 900.0
-SOURCE_ACCOUNT_MODE_CACHE = SourceAccountModeCache(
-    max_age_seconds=SOURCE_ACCOUNT_MODE_MAX_AGE_SECONDS
-)
+STANDARD_MODES = frozenset({"default", "disabled", "standard", "standardaccount", "classic"})
+UNIFIED_MODES = frozenset({"unified", "unifiedaccount"})
+
+
+def source_mode_key(value: str | None) -> str:
+    return value.casefold() if value else ""
 
 
 def source_fill_from_wallet_fill(fill: WalletFill) -> dict[str, Any]:
@@ -169,46 +187,42 @@ async def load_source_account_states(
     fills: list[dict[str, Any]],
     cache: SourceStateCache | None = None,
 ) -> dict[str, SourceAccountState]:
-    """Load source account state per perp dex, reusing cached state when it is safe.
-
-    Cached state is only used when every fill is a pure entry and the cache
-    already holds leverage and margin mode for each copied coin. Exits, flips,
-    and coins the source did not hold yet always read fresh state, so close
-    sizing and new margin settings never depend on an older snapshot.
-    """
-
-    dexes = {dex_from_coin(fill.get("coin")) for fill in fills}
-    if not dexes:
-        dexes.add("")
-
-    states: dict[str, SourceAccountState] = {}
-    missing_dexes: list[str] = []
+    """Refresh collateral identity on each batch, including cache hits."""
+    dexes = sorted({dex_from_coin(fill.get("coin")) for fill in fills} or {""})
+    shared: UnifiedEquityCache = {}
+    requested_at = cache.now() if cache else 0.0
     entry_only = fills_are_entry_only(fills)
-    for dex in sorted(dexes):
-        cached = cache.get(source_wallet, dex) if cache is not None and entry_only else None
-        if cached is not None and cached_state_covers_fills(cached.state, fills=fills, dex=dex):
-            states[dex] = cached.state
-        else:
-            missing_dexes.append(dex)
 
-    unified_equity_cache: UnifiedEquityCache = {}
-    requested_at = cache.now() if cache is not None else 0.0
-    fetched = await asyncio.gather(
-        *(
-            load_source_account_state(
-                client=client,
-                source_wallet=source_wallet,
-                dex=dex,
-                unified_equity_cache=unified_equity_cache,
-            )
-            for dex in missing_dexes
+    async def load(dex: str) -> SourceAccountState:
+        parts = [
+            part
+            for fill in fills
+            if dex_from_coin(fill.get("coin")) == dex
+            for part in plan_source_fill(fill)
+        ]
+        needs_equity = not parts or any(part_requires_source_equity(p) for p in parts)
+        cached = cache.get(source_wallet, dex) if cache and entry_only else None
+        if cached and not cached_state_covers_fills(cached.state, fills=fills, dex=dex):
+            cached = None
+        state = await load_source_account_state(
+            client=client,
+            source_wallet=source_wallet,
+            dex=dex,
+            unified_equity_cache=shared,
+            require_equity=needs_equity,
+            cached=cached.state if cached else None,
         )
-    )
-    for dex, state in zip(missing_dexes, fetched, strict=True):
-        states[dex] = state
-        if cache is not None and state.skip_reason != "source_account_state_fetch_failed":
-            cache.store(source_wallet, dex, state, requested_at=requested_at)
-    return states
+        if cache and state.skip_reason != "source_account_state_fetch_failed":
+            # Revalidation never extends the lifetime of a cached clearinghouse snapshot.
+            cache.store(
+                source_wallet,
+                dex,
+                state,
+                requested_at=cached.fetched_at if cached else requested_at,
+            )
+        return state
+
+    return dict(zip(dexes, await asyncio.gather(*(load(dex) for dex in dexes)), strict=True))
 
 
 def fills_are_entry_only(fills: list[dict[str, Any]]) -> bool:
@@ -257,7 +271,6 @@ async def warm_source_state_cache(
     )
     if not due:
         return 0
-    unified_equity_cache: UnifiedEquityCache = {}
     requested_at = cache.now()
     fetched = await asyncio.gather(
         *(
@@ -265,7 +278,7 @@ async def warm_source_state_cache(
                 client=client,
                 source_wallet=wallet,
                 dex=dex,
-                unified_equity_cache=unified_equity_cache,
+                require_equity=False,
             )
             for wallet, dex in due
         )
@@ -282,144 +295,147 @@ async def load_source_account_state(
     source_wallet: str,
     dex: str,
     unified_equity_cache: UnifiedEquityCache | None = None,
+    require_equity: bool = True,
+    cached: SourceAccountState | None = None,
 ) -> SourceAccountState:
-    """Read a source's positions, margin settings, and the equity copies are sized on.
+    """Exits only need positions. Equity requires a verified mode and DEX."""
 
-    A standard account's equity is its perp account value on this dex. A
-    unified or portfolio margin account keeps every balance in spot, where the
-    USDC total is marked to market; its perp account value is only a fragment,
-    so sizing on it would inflate every copy. When the mode or the spot balance
-    cannot be read, the state carries a skip reason and entries wait.
-    """
-
-    clearinghouse_result, collateral = await asyncio.gather(
-        client.clearinghouse_state(user=source_wallet, dex=dex or None),
-        load_source_collateral_cached(
-            client=client,
-            source_wallet=source_wallet,
-            cache=unified_equity_cache,
-        ),
-        return_exceptions=True,
-    )
-    if isinstance(clearinghouse_result, BaseException):
-        if not isinstance(clearinghouse_result, Exception):
-            raise clearinghouse_result
-        logger.warning(
-            "copy source account fetch failed wallet=%s dex=%s error=%s",
-            source_wallet,
-            dex or "default",
-            clearinghouse_result,
-        )
+    async def positions() -> SourceAccountState:
+        try:
+            raw = await client.clearinghouse_state(user=source_wallet, dex=dex or None)
+        except Exception:
+            logger.warning("Source positions unavailable on %s", dex or "default")
+            return SourceAccountState(
+                dex, ZERO, {}, {}, skip_reason="source_account_state_fetch_failed"
+            )
+        if not isinstance(raw, dict) or not isinstance(raw.get("assetPositions"), list):
+            return SourceAccountState(
+                dex, ZERO, {}, {}, skip_reason="source_account_state_fetch_failed"
+            )
+        summary = raw.get("marginSummary")
+        value = decimal_or_none(summary.get("accountValue")) if isinstance(summary, dict) else None
         return SourceAccountState(
             dex=dex,
             perp_equity=ZERO,
-            leverage_by_coin={},
-            positions_by_coin={},
-            skip_reason="source_account_state_fetch_failed",
-        )
-    if isinstance(collateral, BaseException):
-        if not isinstance(collateral, Exception):
-            raise collateral
-        logger.warning(
-            "copy source collateral lookup failed wallet=%s error=%s",
-            source_wallet,
-            collateral,
-        )
-        collateral = SourceCollateral(mode_known=False)
-    clearinghouse_state = clearinghouse_result
-
-    leverage_by_coin = parse_source_leverages(clearinghouse_state)
-    margin_mode_by_coin = parse_source_margin_modes(clearinghouse_state)
-    positions_by_coin = parse_source_current_positions(clearinghouse_state)
-
-    def state(perp_equity: Decimal, skip_reason: str | None = None) -> SourceAccountState:
-        return SourceAccountState(
-            dex=dex,
-            perp_equity=perp_equity,
-            leverage_by_coin=leverage_by_coin,
-            positions_by_coin=positions_by_coin,
-            margin_mode_by_coin=margin_mode_by_coin,
-            skip_reason=skip_reason,
+            leverage_by_coin=parse_source_leverages(raw),
+            margin_mode_by_coin=parse_source_margin_modes(raw),
+            positions_by_coin=parse_source_current_positions(raw),
+            skip_reason=None
+            if isinstance(summary, dict)
+            else "source_account_margin_summary_missing",
+            dex_account_value=value if value is not None and value.is_finite() else None,
         )
 
-    margin_summary_raw = clearinghouse_state.get("marginSummary")
-    if not isinstance(margin_summary_raw, dict):
-        return state(ZERO, "source_account_margin_summary_missing")
-    if not collateral.mode_known:
-        return state(ZERO, "source_account_mode_unavailable")
-    if collateral.unified:
-        if collateral.unified_equity is None:
-            return state(ZERO, "source_unified_equity_unavailable")
-        if collateral.unified_equity <= ZERO:
-            return state(ZERO, "source_perp_equity_zero")
-        return state(collateral.unified_equity)
+    if not require_equity:
+        return await positions()
 
-    perp_equity = decimal_or_none(margin_summary_raw.get("accountValue"))
-    if perp_equity is None:
-        return state(ZERO, "source_perp_equity_missing")
-    if perp_equity <= ZERO:
-        return state(ZERO, "source_perp_equity_zero")
-    return state(perp_equity)
+    async def market() -> tuple[int | None, dict[str, int], dict[str, MarketFeeTerms]]:
+        try:
+            meta = await client.meta(dex=dex or None)
+        except Exception:
+            logger.warning("Source market metadata unavailable on %s", dex or "default")
+            return None, {}, {}
+        if not isinstance(meta, dict):
+            return None, {}, {}
+        token = meta.get("collateralToken")
+        assets = meta.get("universe")
+        if type(token) is not int or token < 0 or not isinstance(assets, list):
+            return None, {}, {}
+        lots = {}
+        for asset in assets:
+            if not isinstance(asset, dict) or asset.get("isDelisted"):
+                continue
+            name, digits = asset.get("name"), asset.get("szDecimals")
+            if not isinstance(name, str) or not name or dex_from_coin(name) != dex:
+                continue
+            if name in lots:
+                return None, {}, {}
+            if type(digits) is int and 0 <= digits <= 6:
+                lots[name] = digits
+        return token, lots, market_fee_terms_from_meta(meta)
 
+    async def collateral() -> SourceCollateral:
+        if unified_equity_cache is None:
+            return await load_source_collateral(client=client, source_wallet=source_wallet)
+        key = source_wallet.lower()
+        if key not in unified_equity_cache:
+            unified_equity_cache[key] = asyncio.create_task(
+                load_source_collateral(client=client, source_wallet=source_wallet)
+            )
+        return await unified_equity_cache[key]
 
-async def load_source_collateral_cached(
-    *,
-    client: HyperliquidClient,
-    source_wallet: str,
-    cache: UnifiedEquityCache | None,
-) -> SourceCollateral:
-    if cache is None:
-        return await load_source_collateral(client=client, source_wallet=source_wallet)
-    key = source_wallet.lower()
-    task = cache.get(key)
-    if task is None:
-        task = asyncio.create_task(
-            load_source_collateral(client=client, source_wallet=source_wallet)
+    if cached is None:
+        base, wallet, (token, lots, fees) = await asyncio.gather(
+            positions(), collateral(), market()
         )
-        cache[key] = task
-    return await task
+    else:
+        wallet, (token, lots, fees) = await asyncio.gather(collateral(), market())
+        same_market = (wallet.mode, token) == (cached.account_mode, cached.collateral_token)
+        warm_positions = (
+            cached.account_mode is None and source_mode_key(wallet.mode) in UNIFIED_MODES
+        )
+        base = cached if same_market or warm_positions else await positions()
+    state = replace(
+        base,
+        account_mode=wallet.mode,
+        collateral_token=token,
+        size_decimals=lots,
+        fee_terms=fees,
+        perp_equity=ZERO,
+    )
+    if state.skip_reason:
+        return state
+    mode = source_mode_key(wallet.mode)
+    if not mode:
+        return replace(state, skip_reason="source_account_mode_unavailable")
+    if mode not in STANDARD_MODES | UNIFIED_MODES:
+        return replace(state, skip_reason="source_account_mode_unsupported")
+    if token is None or not lots:
+        return replace(state, skip_reason="source_market_metadata_unavailable")
+    if token != 0:
+        return replace(state, skip_reason="source_collateral_unsupported")
+    unified = mode in UNIFIED_MODES
+    equity = wallet.spot_usdc if unified else state.dex_account_value
+    if equity is None:
+        return replace(
+            state,
+            skip_reason="source_unified_equity_unavailable"
+            if unified
+            else "source_perp_equity_missing",
+        )
+    if equity <= ZERO:
+        return replace(state, skip_reason="source_perp_equity_zero")
+    return replace(state, perp_equity=equity)
 
 
 async def load_source_collateral(
-    *,
-    client: HyperliquidClient,
-    source_wallet: str,
-    mode_cache: SourceAccountModeCache | None = None,
+    *, client: HyperliquidClient, source_wallet: str
 ) -> SourceCollateral:
-    resolved_mode_cache = SOURCE_ACCOUNT_MODE_CACHE if mode_cache is None else mode_cache
-    unified = resolved_mode_cache.get(source_wallet)
-    if unified is None:
-        try:
-            user_abstraction = await client.user_abstraction(user=source_wallet)
-        except Exception as exc:
-            logger.warning(
-                "copy source abstraction fetch failed wallet=%s error=%s",
-                source_wallet,
-                exc,
-            )
-            return SourceCollateral(mode_known=False)
-        if normalize_user_abstraction(user_abstraction) is None:
-            logger.warning(
-                "copy source abstraction was empty wallet=%s",
-                source_wallet,
-            )
-            return SourceCollateral(mode_known=False)
-        unified = user_abstraction_is_unified(user_abstraction)
-        resolved_mode_cache.store(source_wallet, unified=unified)
-    if not unified:
-        return SourceCollateral(mode_known=True, unified=False)
     try:
-        spot_state = await client.spot_clearinghouse_state(user=source_wallet)
-    except Exception as exc:
-        logger.warning(
-            "copy source spot state fetch failed wallet=%s error=%s",
-            source_wallet,
-            exc,
-        )
-        return SourceCollateral(mode_known=True, unified=True)
-    total = live_spot_usdc_total(spot_state)
-    equity = total if total > ZERO else live_spot_usdc_available(spot_state)
-    return SourceCollateral(mode_known=True, unified=True, unified_equity=equity)
+        mode = normalize_user_abstraction(await client.user_abstraction(user=source_wallet))
+    except Exception:
+        return SourceCollateral(None)
+    if source_mode_key(mode) not in UNIFIED_MODES:
+        return SourceCollateral(mode)
+    try:
+        spot = await client.spot_clearinghouse_state(user=source_wallet)
+    except Exception:
+        return SourceCollateral(mode)
+    balances = spot.get("balances") if isinstance(spot, dict) else None
+    if not isinstance(balances, list):
+        return SourceCollateral(mode)
+    rows = [
+        row
+        for row in balances
+        if isinstance(row, dict) and (row.get("token") == 0 or row.get("coin") == "USDC")
+    ]
+    if len(rows) != 1:
+        return SourceCollateral(mode)
+    row = rows[0]
+    if type(row.get("token")) is not int or row["token"] != 0 or row.get("coin") != "USDC":
+        return SourceCollateral(mode)
+    total = decimal_or_none(row.get("total"))
+    return SourceCollateral(mode, total if total is not None and total.is_finite() else None)
 
 
 def parse_source_leverages(payload: dict[str, Any]) -> dict[str, Decimal]:
@@ -435,7 +451,12 @@ def parse_source_leverages(payload: dict[str, Any]) -> dict[str, Decimal]:
         coin = str(position.get("coin") or "")
         leverage = object_or_empty(position.get("leverage"))
         leverage_value = decimal_or_none(leverage.get("value"))
-        if coin and leverage_value is not None and leverage_value > ZERO:
+        if (
+            coin
+            and leverage_value is not None
+            and leverage_value.is_finite()
+            and leverage_value > ZERO
+        ):
             leverages[coin] = leverage_value
     return leverages
 

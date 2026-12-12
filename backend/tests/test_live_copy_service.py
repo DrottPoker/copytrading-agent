@@ -313,6 +313,9 @@ async def test_reconciliation_contention_defers_fill_without_trading_order(
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"CASHCAT": 4},
                 perp_equity=Decimal("1000"),
                 leverage_by_coin={"CASHCAT": Decimal("3")},
                 positions_by_coin={},
@@ -454,6 +457,9 @@ async def test_under_ttl_ambiguous_entry_remains_retryable_without_trading_order
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"CASHCAT": 4},
                 perp_equity=Decimal("1000"),
                 leverage_by_coin={"CASHCAT": Decimal("3")},
                 positions_by_coin={},
@@ -597,6 +603,9 @@ async def test_expired_entry_preparation_terminalizes_only_without_an_order(
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"CASHCAT": 4},
                 perp_equity=Decimal("1000"),
                 leverage_by_coin={"CASHCAT": Decimal("3")},
                 positions_by_coin={},
@@ -768,6 +777,9 @@ async def test_unowned_close_becomes_lifecycle_state_without_trading_order(
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"CASHCAT": 4},
                 perp_equity=Decimal("0"),
                 leverage_by_coin={},
                 positions_by_coin={},
@@ -938,6 +950,9 @@ async def test_stale_live_entry_becomes_terminal_state_without_trading_order(
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"CASHCAT": 4},
                 perp_equity=Decimal("1000"),
                 leverage_by_coin={"CASHCAT": Decimal("3")},
                 positions_by_coin={},
@@ -1116,6 +1131,9 @@ async def test_fresh_live_open_is_claimed_once_and_executes_in_normal_pass(
         return {
             "": SourceAccountState(
                 dex="",
+                account_mode="default",
+                collateral_token=0,
+                size_decimals={"CASHCAT": 4},
                 perp_equity=Decimal("1000"),
                 leverage_by_coin={"CASHCAT": Decimal("3")},
                 positions_by_coin={},
@@ -2401,6 +2419,29 @@ async def test_live_entry_defers_when_source_margin_mode_is_missing() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["legacy", "mode", "collateral", "precision"])
+async def test_live_retry_requires_the_original_verified_market(change):
+    order = persisted_busy_open_order(created_at=datetime.now(UTC))
+    if change == "legacy":
+        order.raw_payload = {}
+    else:
+        key, value = {
+            "mode": ("accountMode", "unifiedAccount"),
+            "collateral": ("collateralToken", 1),
+            "precision": ("sizeDecimals", 3),
+        }[change]
+        order.raw_payload["tradeIntent"]["sizing"][key] = value
+
+    class Session:
+        async def scalar(self, _statement):
+            return order
+
+    with pytest.raises(live_copy_service.LiveCopyPartTerminal) as exc:
+        await live_copy_service.apply_live_open_part(Session(), **live_open_retry_kwargs())
+    assert exc.value.reason == "live_source_market_changed"
+
+
+@pytest.mark.asyncio
 async def test_live_busy_retry_reuses_fresh_persisted_intent_without_current_leverage(
     monkeypatch,
 ) -> None:
@@ -2408,7 +2449,6 @@ async def test_live_busy_retry_reuses_fresh_persisted_intent_without_current_lev
         created_at=datetime.now(UTC) - timedelta(seconds=1),
         action="add",
     )
-    order.raw_payload = {}
     submitted_intents = []
 
     class ExistingOrderSession:
@@ -3715,6 +3755,9 @@ def live_open_retry_kwargs() -> dict[str, object]:
         "source_account_state": SourceAccountState(
             dex="",
             perp_equity=Decimal("1000"),
+            account_mode="default",
+            collateral_token=0,
+            size_decimals={"HYPE": 4},
             leverage_by_coin={},
             positions_by_coin={},
             margin_mode_by_coin={},
@@ -3766,10 +3809,22 @@ def persisted_busy_open_order(*, created_at: datetime, action: str = "open") -> 
         fee_usd=Decimal("0"),
         error="skip:live_execution_busy",
         raw_payload={
+            "tradeIntent": {
+                "sizing": {
+                    "accountMode": "default",
+                    "dex": "",
+                    "collateralToken": 0,
+                    "sizeDecimals": 4,
+                    "targetOrderUsd": "100",
+                    "wireNotionalUsd": "100",
+                    "estimatedFeeUsd": "0.05",
+                    "accountEquityUsd": "1000",
+                }
+            },
             "preDispatchIntent": {
                 "fullyValidated": True,
                 "marginMode": "isolated",
-            }
+            },
         },
         created_at=created_at,
     )
@@ -3887,6 +3942,9 @@ def target_sizing_kwargs(*, start_position: Decimal, source_size: str) -> dict:
         "source_account_state": SourceAccountState(
             dex="",
             perp_equity=Decimal("1000000"),
+            account_mode="default",
+            collateral_token=0,
+            size_decimals={"HYPE": 4},
             leverage_by_coin={"HYPE": Decimal("3")},
             positions_by_coin={},
             margin_mode_by_coin={"HYPE": "cross"},
@@ -3978,8 +4036,9 @@ async def test_live_opening_below_the_minimum_enters_with_one_minimum_order(monk
     assert captured["skips"] == []
     intent = captured["intents"][0]
     assert intent.action == "open"
-    assert intent.notional_usd == Decimal("10")
-    assert intent.margin_usd == Decimal("10") / Decimal("3")
+    assert intent.size == Decimal("0.1008")
+    assert intent.notional_usd == Decimal("10.10016")
+    assert intent.margin_usd == intent.notional_usd / Decimal("3")
 
 
 @pytest.mark.asyncio
@@ -4012,7 +4071,8 @@ async def test_live_add_rounds_up_to_the_minimum_at_half_a_minimum_order(monkeyp
 
     intent = captured["intents"][0]
     assert intent.action == "add"
-    assert intent.notional_usd == Decimal("10")
+    assert intent.size == Decimal("0.1008")
+    assert intent.notional_usd == Decimal("10.10016")
 
 
 @pytest.mark.asyncio

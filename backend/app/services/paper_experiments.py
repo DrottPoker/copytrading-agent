@@ -18,6 +18,7 @@ from typing import Any
 
 from app.db.models import PaperTradingAccount
 
+WAIT_FOR_MINIMUM = "wait_for_minimum"
 JOIN_PREEXISTING_ON_ADD = "join_preexisting_on_add"
 RETAINED_SOURCE_MAX_HOLD_HOURS = "retained_source_max_hold_hours"
 # Policy setting names of the rules carry this prefix, apart from the settings.
@@ -35,9 +36,19 @@ class PaperExperimentRules:
     # to close its copies, for this many hours. None leaves it to the source.
     retained_source_max_hold_hours: Decimal | None = None
 
+    wait_for_minimum: bool = False
+
+    def __post_init__(self) -> None:
+        if self.join_preexisting_on_add and self.wait_for_minimum:
+            raise ValueError("Waiting for the minimum requires a new source position.")
+
     @property
     def changes_rules(self) -> bool:
-        return self.join_preexisting_on_add or self.retained_source_max_hold_hours is not None
+        return (
+            self.wait_for_minimum
+            or self.join_preexisting_on_add
+            or self.retained_source_max_hold_hours is not None
+        )
 
     @property
     def retained_source_max_hold(self) -> timedelta | None:
@@ -49,6 +60,8 @@ class PaperExperimentRules:
         """The rules the experiment changes, as stored on the account."""
 
         payload: dict[str, Any] = {}
+        if self.wait_for_minimum:
+            payload[WAIT_FOR_MINIMUM] = True
         if self.join_preexisting_on_add:
             payload[JOIN_PREEXISTING_ON_ADD] = True
         if self.retained_source_max_hold_hours is not None:
@@ -74,6 +87,7 @@ def experiment_rules_from_payload(
         return None
     hours = positive_decimal_or_none(payload.get(RETAINED_SOURCE_MAX_HOLD_HOURS))
     rules = PaperExperimentRules(
+        wait_for_minimum=payload.get(WAIT_FOR_MINIMUM) is True,
         join_preexisting_on_add=payload.get(JOIN_PREEXISTING_ON_ADD) is True,
         retained_source_max_hold_hours=hours,
     )

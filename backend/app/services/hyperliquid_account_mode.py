@@ -1,13 +1,8 @@
 """How a Hyperliquid account holds its collateral.
 
-Hyperliquid calls this the account abstraction mode. A standard account keeps
-perp collateral per perp dex, so its perp clearinghouse state is its equity. A
-unified or portfolio margin account keeps every balance in the spot
-clearinghouse state: its spot USDC total is marked to market and is the equity,
-and the perp clearinghouse account value is not meaningful.
-
-Kept free of other service imports so the copy engines, scoring, and live
-trading share one reading of the mode.
+Scoring and follower account helpers group spot-based modes for reporting.
+Source copy sizing in copy_signal_service uses a stricter allowlist. USDC
+alone cannot establish the value of a multi-asset portfolio.
 """
 
 import re

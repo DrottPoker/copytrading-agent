@@ -14,6 +14,7 @@ class PaperExperimentRulesRead(CamelModel):
     # An add to a position the source held before it was copied opens a copy
     # sized by the add alone, and that copy's adds copy their own size only.
     join_preexisting_on_add: bool = False
+    wait_for_minimum: bool = False
     # Copies of a source that stayed reduce only this long close at market.
     retained_source_max_hold_hours: Decimal | None = None
 
@@ -27,7 +28,13 @@ class PaperExperimentRulesRequest(PaperExperimentRulesRead):
 
     @model_validator(mode="after")
     def changes_a_rule(self) -> Self:
-        if not self.join_preexisting_on_add and self.retained_source_max_hold_hours is None:
+        if self.wait_for_minimum and self.join_preexisting_on_add:
+            raise ValueError("Waiting for the minimum requires a new source position.")
+        if (
+            not self.wait_for_minimum
+            and not self.join_preexisting_on_add
+            and self.retained_source_max_hold_hours is None
+        ):
             raise ValueError("An experiment account must change at least one rule.")
         return self
 

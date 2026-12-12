@@ -1966,6 +1966,14 @@ class PaperCopyFill(Base, TimestampMixin):
         ),
         Index("ix_paper_copy_fills_account_filled", "account_key", "filled_at"),
         Index("ix_paper_copy_fills_source_filled", "source_wallet", "filled_at"),
+        Index(
+            "ux_paper_pending_opening",
+            "account_key",
+            "source_wallet",
+            "coin",
+            unique=True,
+            postgresql_where=text("pending_entry_until IS NOT NULL"),
+        ),
         Index("ix_paper_copy_fills_skipped_reason", "skipped_reason"),
     )
 
@@ -1974,6 +1982,7 @@ class PaperCopyFill(Base, TimestampMixin):
     )
     balance_epoch: Mapped[int | None] = mapped_column(BigInteger)
     activation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pending_entry_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_size: Mapped[Decimal | None] = mapped_column(Numeric)
     retry_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
