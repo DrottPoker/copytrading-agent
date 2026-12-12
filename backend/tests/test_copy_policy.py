@@ -135,3 +135,32 @@ def test_policy_changes_name_the_engine_then_the_settings() -> None:
         "new_settings",
     ]
     assert copy_policy_changes(current, current) == []
+
+
+def test_live_constraints_are_explicit_and_never_include_credentials():
+    controls = {name for name in Settings.model_fields if name.startswith("live_trading_")}
+    assert controls - set(COPY_POLICY_SETTING_NAMES) == {"live_trading_enabled"}
+
+
+def test_every_policy_input_changes_its_fingerprint():
+    config = settings()
+    base = copy_policy_fingerprint(config)
+    for name in COPY_POLICY_SETTING_NAMES:
+        changed = config.model_copy(update={name: "changed-for-test"})
+        assert copy_policy_fingerprint(changed) != base, name
+
+
+def test_sharing_and_waiting_have_independent_policy_histories():
+    config = settings()
+    assert (
+        len(
+            {
+                copy_policy_fingerprint(
+                    config, PaperExperimentRules(share_cross_market=share, wait_for_minimum=wait)
+                )
+                for share in (False, True)
+                for wait in (False, True)
+            }
+        )
+        == 4
+    )

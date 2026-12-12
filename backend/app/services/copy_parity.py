@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-12.2"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-12.3"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -92,16 +92,24 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         since_engine_version="2026-12-11.2",
     ),
     ParityGap(
-        key="shared_coin_positions",
-        title="Paper lets several sources share a coin",
+        key="live_order_reservations",
+        title="Live reserves a market while an order is unresolved",
         detail=(
-            "Paper keeps one position per source and coin, so two sources can hold "
-            "the same coin on the same side in cross margin. Live reserves each coin "
-            "in an account for the first source that holds it and skips the other "
-            "sources' entries in that coin. Paper results include entries live would "
-            "have skipped."
+            "Both controls allow one source per market. Live also blocks entries during "
+            "unconfirmed orders, stale reconciliation and exchange position conflicts. "
+            "Paper fills immediately. Legacy shared positions can only shrink while shared."
         ),
-        since_engine_version="2026-12-03",
+        since_engine_version="2026-12-12.3",
+    ),
+    ParityGap(
+        key="live_dispatch_limits",
+        title="Live applies extra checks before submission",
+        detail=(
+            "Live checks submission deadlines, order rate and exchange account limits. "
+            "Paper uses simulated margin and retains the position's margin mode on adds. "
+            "An exchange can reject a change of leverage or margin mode."
+        ),
+        since_engine_version="2026-12-12.3",
     ),
 )
 

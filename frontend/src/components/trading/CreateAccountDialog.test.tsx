@@ -49,6 +49,14 @@ describe("paper experiment drafts", () => {
     ).toEqual({ joinPreexistingOnAdd: false, retainedSourceMaxHoldHours: "12" });
   });
 
+  it("restores shared markets only for an explicit experiment", () => {
+    const draft = { ...experimentDraft, experimentShareCrossMarket: true };
+    writeCreateDraft(draft);
+    expect(draftExperimentProblem(draft)).toBeNull();
+    expect(draftExperiment(readCreateDraft())?.shareCrossMarket).toBe(true);
+    expect(draftExperiment({ ...draft, copyRules: "live" })).toBeNull();
+  });
+
   it("keeps minimum waiting separate from joining earlier positions", () => {
     const draft = { ...experimentDraft, experimentWaitForMinimum: true };
     expect(draftExperimentProblem(draft)).toBeNull();

@@ -6,6 +6,15 @@ used to live in the README.
 
 ## 2026-12-12
 
+### Single-source paper control
+
+Engine `2026-12-12.3` reserves each market for one source. Existing
+co-owners can exit independently. Same-side sharing is now an explicit
+paper experiment. Increases require verified leverage and margin mode.
+Paper partial exits use the live minimum and book limit. New entry audits
+separate policy and sizing inputs. Review the updated parity warnings
+before starting live. This change requires no additional migration.
+
 ### Verified copy sizing and optional delayed openings
 
 Engine `2026-12-12.2` checks source mode, USDC collateral and market

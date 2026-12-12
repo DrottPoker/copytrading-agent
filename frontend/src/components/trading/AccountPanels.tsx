@@ -538,7 +538,13 @@ function RulesList({
                 label: "Simulated fee",
                 value: formatPercent(policy.feeRate, { decimals: 3 }),
               },
-              { label: "Simulated slippage", value: formatBps(policy.slippageBps) },
+              policy.orderBookLimitBps != null
+                ? {
+                    label: "Order book price limit",
+                    hint: "Maximum price offset from the observed mid. Actual fills depend on available depth.",
+                    value: formatBps(policy.orderBookLimitBps),
+                  }
+                : { label: "Simulated slippage", value: formatBps(policy.slippageBps) },
               { label: "Simulated latency", value: `${formatInteger(policy.latencyMs)} ms` },
               {
                 hint: "Entries are skipped when the price moved further than this against us since the source traded",

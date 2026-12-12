@@ -32,11 +32,10 @@ from app.services.paper_experiments import PaperExperimentRules, experiment_rule
 # or how a wallet is scored, so results before and after the change get
 # different fingerprints. The value is the date of the change, with .2, .3 for
 # later changes that day.
-COPY_ENGINE_VERSION = "2026-12-12.2"
+COPY_ENGINE_VERSION = "2026-12-12.3"
 
 POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_", "scoring_")
-# Rules outside the prefixes: the realtime slot count and the loss limits paper
-# shares with live.
+# Include live execution constraints when comparing a control to live.
 EXTRA_POLICY_SETTINGS = (
     "max_realtime_wallets",
     "live_trading_max_source_loss_pct",
@@ -44,7 +43,17 @@ EXTRA_POLICY_SETTINGS = (
     "live_trading_max_weekly_loss_pct",
     "live_trading_max_drawdown_pct",
     "live_trading_hard_stop_drawdown_pct",
+    "live_trading_capital_mode",
+    "live_trading_entry_intent_ttl_seconds",
     "live_trading_limit_slippage_bps",
+    "live_trading_max_slippage_bps",
+    "live_trading_max_orders_per_minute",
+    "live_trading_order_expires_after_ms",
+    "live_trading_reconciliation_enabled",
+    "live_trading_reconciliation_interval_seconds",
+    "live_trading_reconciliation_lookback_minutes",
+    "live_trading_reconciliation_max_snapshot_age_seconds",
+    "live_trading_reduce_only_when_stopped",
     "live_trading_min_order_notional_usd",
     "live_trading_min_order_notional_buffer_usd",
 )

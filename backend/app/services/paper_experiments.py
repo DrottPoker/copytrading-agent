@@ -18,6 +18,7 @@ from typing import Any
 
 from app.db.models import PaperTradingAccount
 
+SHARE_CROSS_MARKET = "share_cross_market"
 WAIT_FOR_MINIMUM = "wait_for_minimum"
 JOIN_PREEXISTING_ON_ADD = "join_preexisting_on_add"
 RETAINED_SOURCE_MAX_HOLD_HOURS = "retained_source_max_hold_hours"
@@ -37,6 +38,7 @@ class PaperExperimentRules:
     retained_source_max_hold_hours: Decimal | None = None
 
     wait_for_minimum: bool = False
+    share_cross_market: bool = False
 
     def __post_init__(self) -> None:
         if self.join_preexisting_on_add and self.wait_for_minimum:
@@ -45,7 +47,8 @@ class PaperExperimentRules:
     @property
     def changes_rules(self) -> bool:
         return (
-            self.wait_for_minimum
+            self.share_cross_market
+            or self.wait_for_minimum
             or self.join_preexisting_on_add
             or self.retained_source_max_hold_hours is not None
         )
@@ -60,6 +63,8 @@ class PaperExperimentRules:
         """The rules the experiment changes, as stored on the account."""
 
         payload: dict[str, Any] = {}
+        if self.share_cross_market:
+            payload[SHARE_CROSS_MARKET] = True
         if self.wait_for_minimum:
             payload[WAIT_FOR_MINIMUM] = True
         if self.join_preexisting_on_add:
@@ -87,6 +92,7 @@ def experiment_rules_from_payload(
         return None
     hours = positive_decimal_or_none(payload.get(RETAINED_SOURCE_MAX_HOLD_HOURS))
     rules = PaperExperimentRules(
+        share_cross_market=payload.get(SHARE_CROSS_MARKET) is True,
         wait_for_minimum=payload.get(WAIT_FOR_MINIMUM) is True,
         join_preexisting_on_add=payload.get(JOIN_PREEXISTING_ON_ADD) is True,
         retained_source_max_hold_hours=hours,

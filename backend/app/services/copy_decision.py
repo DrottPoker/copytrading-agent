@@ -13,6 +13,11 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.config import Settings
+from app.services.copy_policy import (
+    canonical_policy_value,
+    copy_policy_fingerprint,
+    policy_fingerprint,
+)
 from app.services.copy_signal_service import (
     ExecutionContext,
     ExecutionMarketPrices,
@@ -25,8 +30,10 @@ from app.services.copy_signal_service import (
     source_fill_age_exceeds_entry_limit,
     source_state_available_for_reconciliation,
 )
-from app.services.market_fees import paper_fee_usd
+from app.services.copy_types import CopySourceAllocation
+from app.services.market_fees import VALIDATOR_MARKET_FEES, paper_fee_usd
 from app.services.order_precision import normalize_perp_entry
+from app.services.paper_experiments import PaperExperimentRules
 from app.services.trading_core import (
     EntryExposure,
     EntrySizingDecision,
@@ -163,6 +170,17 @@ def entry_follows_activation(
     return source_timestamp_ms >= int(activation.timestamp() * 1000)
 
 
+def entry_margin_issue(leverage: Decimal | None, margin_mode: str | None) -> str | None:
+    """An increase requires the source's actual leverage and margin mode."""
+    if leverage is None or not leverage.is_finite() or leverage <= ZERO:
+        return "source_leverage_missing"
+    if leverage != leverage.to_integral_value():
+        return "source_leverage_invalid"
+    if margin_mode not in {"isolated", "cross"}:
+        return "source_margin_mode_missing"
+    return None
+
+
 def entry_precheck(
     *,
     part: SourceFillPart,
@@ -206,8 +224,8 @@ def decide_entry(
     fill: dict[str, Any],
     part: SourceFillPart,
     position: CopyPosition | None,
-    allocation_active: bool,
-    allocation_pct: Decimal,
+    allocation: CopySourceAllocation,
+    experiment: PaperExperimentRules | None = None,
     account_equity_usd: Decimal,
     source_equity_usd: Decimal,
     source_leverage: Decimal,
@@ -236,7 +254,7 @@ def decide_entry(
     reason = entry_precheck(
         part=part,
         position=position,
-        allocation_active=allocation_active,
+        allocation_active=allocation.active,
         source_price=decimal_or_zero(fill.get("price")),
         join_preexisting=join_preexisting,
     )
@@ -272,7 +290,7 @@ def decide_entry(
     )
     price = execution_context.execution_price
     equity_usd = max(account_equity_usd, ZERO)
-    allocation_usd = equity_usd * allocation_pct
+    allocation_usd = equity_usd * allocation.allocation_pct
     joined = (
         position is None
         and join_preexisting
@@ -335,14 +353,44 @@ def decide_entry(
     size = wire.size
     notional_usd = wire.notional_usd
     execution_context = replace(execution_context, execution_price=wire.limit_price)
-    audit = {
+    # Keep changing observations separate from the account's stable policy.
+    fees = source_state.fee_terms.get(coin, VALIDATOR_MARKET_FEES)
+    inputs = {
+        "coin": coin,
         "accountMode": source_state.account_mode,
         "dex": source_state.dex,
         "collateralToken": source_state.collateral_token,
         "sizeDecimals": digits,
+        "deployerFeeScale": canonical_policy_value(fees.deployer_fee_scale),
+        "growthMode": fees.growth_mode,
+        "takerFeeRate": canonical_policy_value(
+            settings.paper_copy_fee_rate * fees.taker_fee_multiplier
+        ),
+        "accountEquityUsd": canonical_policy_value(equity_usd),
+        "sourceEquityUsd": canonical_policy_value(source_equity_usd),
+        "sourceLeverage": canonical_policy_value(source_leverage),
+        "sourceMarginMode": source_state.margin_mode_by_coin.get(coin),
+        "direction": part.side,
+        "observedPrice": canonical_policy_value(execution_context.observed_price),
+        "sourceExposureUsd": canonical_policy_value(exposure.source_usd),
+        "accountExposureUsd": canonical_policy_value(exposure.account_usd),
+        "coinExposureUsd": canonical_policy_value(exposure.coin_usd),
+        "sideNetExposureUsd": canonical_policy_value(exposure.side_net_usd),
+        "allocationPct": canonical_policy_value(allocation.allocation_pct),
+        "sourceRank": allocation.rank,
+        "poolRank": allocation.pool_rank,
+        "sourceScore": canonical_policy_value(allocation.score),
+        "referenceEquityUsd": canonical_policy_value(
+            settings.scoring_copyability_reference_equity_usd
+        ),
+    }
+    policy = copy_policy_fingerprint(settings, experiment)
+    audit = {
+        **inputs,
+        "policyFingerprint": policy,
+        "inputFingerprint": policy_fingerprint(policy, inputs),
         "targetPositionUsd": str(sizing.target_notional_usd),
         "targetOrderUsd": str(sizing.desired_notional_usd),
-        "accountEquityUsd": str(equity_usd),
         "wireNotionalUsd": str(notional_usd),
         "wireExcessUsd": str(max(notional_usd - sizing.desired_notional_usd, ZERO)),
         "estimatedFeeUsd": str(

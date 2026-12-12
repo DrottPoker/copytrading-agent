@@ -15,6 +15,7 @@ class PaperExperimentRulesRead(CamelModel):
     # sized by the add alone, and that copy's adds copy their own size only.
     join_preexisting_on_add: bool = False
     wait_for_minimum: bool = False
+    share_cross_market: bool = False
     # Copies of a source that stayed reduce only this long close at market.
     retained_source_max_hold_hours: Decimal | None = None
 
@@ -31,7 +32,8 @@ class PaperExperimentRulesRequest(PaperExperimentRulesRead):
         if self.wait_for_minimum and self.join_preexisting_on_add:
             raise ValueError("Waiting for the minimum requires a new source position.")
         if (
-            not self.wait_for_minimum
+            not self.share_cross_market
+            and not self.wait_for_minimum
             and not self.join_preexisting_on_add
             and self.retained_source_max_hold_hours is None
         ):
@@ -197,6 +199,7 @@ class PaperTradingPolicyRead(CamelModel):
     # Base taker rate; a HIP-3 market scales it by its deployer fee scale and growth mode.
     fee_rate: Decimal
     slippage_bps: Decimal
+    order_book_limit_bps: Decimal | None = None
     latency_ms: int
     max_price_drift_bps: Decimal
     use_live_mid_price: bool

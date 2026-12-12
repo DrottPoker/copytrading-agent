@@ -295,10 +295,10 @@ export function outOfSyncParity(overrides: Partial<CopyParity> = {}): CopyParity
     engineVersion: "2026-12-03",
     gaps: [
       {
-        detail: "Live reserves each coin for one source.",
-        key: "shared_coin_positions",
+        detail: "Paper fills immediately.",
+        key: "live_order_reservations",
         sinceEngineVersion: "2026-12-03",
-        title: "Paper lets several sources share a coin",
+        title: "Live reserves a market while an order is unresolved",
       },
     ],
     inSync: false,

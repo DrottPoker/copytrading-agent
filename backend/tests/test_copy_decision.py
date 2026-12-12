@@ -29,6 +29,7 @@ from app.services.copy_signal_service import (
     SourceCurrentPosition,
     SourceFillPart,
 )
+from app.services.copy_types import CopySourceAllocation
 from app.services.live_copy_service import LIVE_DECISION_REASONS
 from app.services.paper_trading_service import PAPER_DECISION_REASONS
 from app.services.trading_core import EntryExposure
@@ -93,8 +94,17 @@ def entry(**overrides: object):
         "fill": fill(),
         "part": entry_part(),
         "position": None,
-        "allocation_active": True,
-        "allocation_pct": Decimal("0.2"),
+        "allocation": CopySourceAllocation(
+            source_wallet="0xsource",
+            source_label=None,
+            rank=1,
+            pool_rank=1,
+            score=Decimal("90"),
+            allocation_pct=Decimal("0.2"),
+            active=overrides.pop("allocation_active", True),
+            has_realtime_slot=True,
+            status_reason="active",
+        ),
         "account_equity_usd": Decimal("1000"),
         "source_equity_usd": Decimal("10000"),
         "source_state": source_state(holds=True),

@@ -533,6 +533,7 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
                 dex="",
                 perp_equity=Decimal("1000000"),
                 leverage_by_coin={"HYPE": Decimal("3")},
+                margin_mode_by_coin={"HYPE": "cross"},
                 positions_by_coin={},
                 account_mode="default",
                 collateral_token=0,
@@ -585,7 +586,7 @@ async def test_paper_copy_rounds_the_opening_and_then_tracks_the_target(
 
 
 @pytest.mark.asyncio
-async def test_paper_sources_share_a_coin_only_on_one_side_in_cross_margin(
+async def test_sharing_experiment_lets_sources_share_a_coin_only_on_one_side_in_cross_margin(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
     settings = Settings(paper_copy_slippage_bps=Decimal("0"))
@@ -638,9 +639,9 @@ async def test_paper_sources_share_a_coin_only_on_one_side_in_cross_margin(
         await session.flush()
 
     async with integration_sessionmaker() as session:
-        session.add_all(
-            [watched(SOURCE), watched(OTHER_SOURCE), watched(THIRD_SOURCE), paper_account()]
-        )
+        experiment = paper_account()
+        experiment.experiment_rules = {"share_cross_market": True}
+        session.add_all([watched(SOURCE), watched(OTHER_SOURCE), watched(THIRD_SOURCE), experiment])
         await session.flush()
 
         await copy(session, source_wallet=SOURCE, fill_id="owner-hype", coin="HYPE")
