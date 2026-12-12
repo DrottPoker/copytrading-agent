@@ -210,7 +210,11 @@ Run the same quality checks as CI from `backend`:
 ..\.venv\Scripts\python.exe -m pytest tests -q --cov=app --cov-report=term
 ```
 
-And from `frontend`:
+For chart hover tests, sample the center and both sides of each hit boundary.
+Moving the pointer over every pixel rerenders the chart hundreds of times
+and can exhaust the CI timeout under coverage.
+
+Run the frontend checks from `frontend`:
 
 ```powershell
 npm run lint
