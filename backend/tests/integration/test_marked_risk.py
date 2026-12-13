@@ -19,6 +19,7 @@ from app.services.copy_risk_rules import HARD_STOP_RULE
 from app.services.live_order_submission import live_source_net_loss_usd
 from app.services.paper_funding import store_quotes
 from app.services.paper_liquidity import reduce_paper_position
+from app.services.paper_opportunities import events
 from app.services.paper_risk_service import (
     PaperRiskLoopState,
     paper_source_net_loss_usd,
@@ -214,6 +215,10 @@ async def test_liquidation_spends_only_remaining_depth_at_book_price(integration
         assert [(f.action, f.price, f.size) for f in fills] == [
             ("reduce", 91, D("0.6")),
             ("liquidation", 91, D("0.4")),
+        ]
+        assert [row["action"] for row in await events(session, sim.ACCOUNT, 1)] == [
+            "reduce",
+            "liquidation",
         ]
         assert (await session.get(PaperTradingAccount, sim.ACCOUNT)).cash_balance_usd == 991
 

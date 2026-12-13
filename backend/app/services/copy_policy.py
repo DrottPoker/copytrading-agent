@@ -168,8 +168,9 @@ async def record_copy_policy(
     *,
     settings: Settings,
     now: datetime | None = None,
+    account_keys: list[str] | None = None,
 ) -> CopyPolicyStamp:
-    """Register the running policies and move every paper account onto its own.
+    """Register policies for all paper accounts or a newly enrolled group.
 
     An account on the live rules runs the shared policy, which this returns; an
     experiment account runs the shared policy plus its experiment rules. An
@@ -182,14 +183,15 @@ async def record_copy_policy(
     stamp = copy_policy_stamp(settings)
     policies = {stamp.fingerprint: copy_policy_settings(settings)}
     wanted: dict[str, str] = {}
-    rows = await session.execute(
-        select(
-            PaperTradingAccount.key,
-            PaperTradingAccount.experiment_rules,
-            PaperTradingAccount.policy_fingerprint,
-            PaperTradingAccount.app_version,
-        ).where(PaperTradingAccount.archived_at.is_(None))
-    )
+    query = select(
+        PaperTradingAccount.key,
+        PaperTradingAccount.experiment_rules,
+        PaperTradingAccount.policy_fingerprint,
+        PaperTradingAccount.app_version,
+    ).where(PaperTradingAccount.archived_at.is_(None))
+    if account_keys is not None:
+        query = query.where(PaperTradingAccount.key.in_(account_keys))
+    rows = await session.execute(query)
     for row in rows:
         # Experiment rules never change after an account is created.
         experiment = experiment_rules_from_payload(row.experiment_rules)

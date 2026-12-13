@@ -241,6 +241,56 @@ This is a selection diagnostic. It approximates execution and funding
 and omits order book depth, minimum order sizes, deadlines, margin and
 shared risk limits. Do not treat the estimate as paper or live performance.
 
+## Rounding study
+
+Study B measures the effect of waiting for a proportional opening to
+reach the buffered minimum. Run from `backend` on an isolated research
+deployment with paper copying and decision history enabled, live trading
+disabled and normal allocation, copy, risk and funding workers running.
+Use the same settings for the CLI and the workers. Synchronize configured
+paper accounts first. Keep each export private.
+
+```bash
+python -m app.cli.rounding_study start --balance-usd 1000 --days 7
+python -m app.cli.rounding_study export --study STUDY_UUID --file pair.rounding.json
+python -m app.cli.rounding_study report --file pair.rounding.json
+```
+
+1. **Start writes to the configured database.** Each invocation creates
+   and enables two fresh paper accounts. Save the returned study UUID,
+   hash, keys and end time. The control follows standard rules. The
+   other account changes only `wait_for_minimum`. Both start flat with
+   equal USD balances and a common activation. Seven days is the default.
+   The end time limits analysis only. Stop the two accounts through the
+   dashboard after the window and manage any remaining positions there.
+2. Replace `STUDY_UUID` with the returned ID. Export after the window.
+   A repeatable read-only snapshot includes events through the last
+   sampled valuation at or before the cutoff. The command creates a new
+   file exclusively. Save its printed digest. Report checks the file
+   digest offline. Compare `protocolHash` with the saved enrollment hash.
+3. Read `waitingMinusControl`. Positive net return favors waiting.
+   Negative drawdown, unfilled count or excess indicates a reduction.
+   Returns, maximum drawdown and margin shares are fractions. Net return
+   uses marked portfolio equity including realized and unrealized changes,
+   fees and signed funding. Open inventory stays marked at the cutoff.
+   Wire and executed excess sum positive entry order differences from
+   the desired USD amount. These totals measure cumulative order excess.
+   Partial fills count executions. A later add that first enters
+   the position counts as one delayed opening. Latency runs from the
+   initial source receipt to the first simulated entry. Unfilled openings
+   include opportunities still pending at cutoff. Check `waitedForMinimum`,
+   `enteredAfterWaiting` and `unfilledAfterWaiting` to see how often the
+   experimental rule applied and what happened to those openings.
+4. Inspect the issue lists and per-account diagnostics. The report checks
+   source wallet, fill ID, part sequence, ordering, activation, allocation,
+   prices, book hashes and source terms. It validates each sizing fingerprint
+   separately because policies and balances differ. Missing or divergent
+   inputs, manual closes, changed policies, restarts, insufficient sampling,
+   unresolved funding or accounting differences suppress the paired result.
+   Recovery closes and liquidations affect equity without adding source
+   signals. The report cannot detect a signal missed by both accounts or
+   guarantee identical processing latency. Validate collection separately.
+
 ## Paper attribution
 
 The account performance endpoint includes `attribution` after the first

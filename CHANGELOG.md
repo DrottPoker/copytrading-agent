@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Paired minimum-order study
+
+Start two fresh paper accounts together and compare standard rounding
+with waiting for the minimum. Verify common source inputs and reconcile
+marked results before reporting paired differences. Include partial and
+full paper liquidations in execution history for the current balance epoch.
+
 ### Ranking study
 
 Freeze weekly eligible ranks and 1,000 seeded control portfolios. Compare
