@@ -239,15 +239,14 @@ with this comparison. Historical score reconstruction remains in step 7.
 
 ### 7. P1 - Record what was known at each decision
 
-The [score backtest](../backend/app/services/score_backtest_service.py)
-selects the cutoff day's score. [Scoring](../backend/app/services/wallet_score_service.py)
-overwrites the daily row with the latest score. Outcomes start at midnight
-that same day. The test can credit trades that already influenced selection.
-It also uses whole closed-trade PnL, including positions opened earlier,
-misses open losses, may divide by current equity, and can replace unevaluable
-top picks with lower ranks. Snapshot capital prefers average account value.
-Recomputation uses today's fee information. Several policy generations and
-discovery changes share one score series.
+The original daily backtest leaked later scores, substituted evaluable
+wallets and used present inputs. The corrected diagnostic uses the prior
+UTC day and reports gaps. [Decision studies](development.md#decision-studies)
+add opt-in generation and allocation history, prospective observation and
+offline replay. Existing experiments have no retroactive evidence. Before
+operational use, measure database growth, observer coverage and latency
+on an isolated run. The report replays recorded decisions. A counterfactual
+execution simulator and execution-stage clocks remain outside this study.
 
 1. Append a score run, data cutoff, completion time, universe membership,
    admission reason, each candidate's features and freshness, score, policy,

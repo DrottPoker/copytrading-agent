@@ -135,6 +135,54 @@ Services:
 The local Compose file publishes these ports on `127.0.0.1` only, so the
 development passwords are not reachable from other machines on the network.
 
+## Decision studies
+
+Use a dedicated research database with revision `87b429e6a10c` or later.
+Enable `decision_history_enabled` in `backend/config/app.json` for its scoring
+and allocation workers, or override with `DECISION_HISTORY_ENABLED=true`.
+Wait for a complete scoring run and a subsequent allocation refresh. Old
+daily rows cannot populate this history. Run from `backend` with a private,
+durable directory and one writer per study. Keep the final printed hash
+separately to detect truncation. Never commit study files.
+
+```bash
+python -m app.cli.decision_study freeze --file cohort.study.jsonl --controls 10 --seed 7 --horizon-days 14 --interval-seconds 300
+python -m app.cli.decision_study observe --file cohort.study.jsonl
+python -m app.cli.decision_study replay --file cohort.study.jsonl
+```
+
+- Freeze creates a new file exclusively. It fixes the latest earlier
+  allocation, scores, policy, account epochs, horizon, seed and eligible
+  control sample before looking at outcomes. Inspect requested and actual
+  control counts. A small pool may have fewer controls.
+- Start observation promptly. It reads paper decisions in read-only
+  transactions and polls public fills, signed funding and marks for the
+  frozen addresses, including wallets later archived. The report lists
+  observations of removed, disabled, archived and cooldown wallets without
+  excluding them from the cohort. The observer never submits
+  orders. Budget for at least two public reads per wallet per sample.
+  Resume with the same command after interruption. `--once` writes one
+  batch. The last sample covers the exclusive horizon end. Gaps over
+  twice the interval, failed source reads and incomplete pages censor
+  outcomes. One second of overlap catches short publication delays.
+  Late exchange updates or long-running database commits can still be missed.
+- Replay verifies the hash chain offline. `--as-of` takes an exclusive Unix
+  millisecond receipt cutoff, defaulting to one millisecond after the final
+  recorded batch. The report hashes the manifest and visible evidence.
+  Paper orders are observed ledger rows, including skips. Their transaction
+  timestamps do not measure execution latency. The report does not regenerate
+  orders or forecast copy profitability.
+- The result tracks newly observed USDC perpetual trades. It computes
+  signed cash flows less fees plus funding and remaining signed inventory
+  at an observed mark. Marks must precede the horizon, follow the last
+  trade and be at most two sampling intervals old. The equity estimate
+  starts from the score's recorded current account value. It excludes
+  unrelated positions, deposits and withdrawals. Missing capital, stale
+  scores (over two scoring intervals), changed policies, entry gaps,
+  unsupported fills or missing marks prevent a return. Historical import
+  warnings remain visible. Inspect per-wallet issues and cohort coverage.
+  Group means require complete coverage. A partial window is provisional.
+
 ## Changing Copy Behavior
 
 Paper trading measures the live strategy, so its results must stay comparable

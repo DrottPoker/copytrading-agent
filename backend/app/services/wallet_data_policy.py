@@ -58,6 +58,7 @@ WALLET_DATA_DEPENDENCIES = (
         protection_predicate="side <> 'flat' and size <> 0",
         protection_reason="open_source_position",
     ),
+    WalletDataDependency("score_run_members", "wallet_address", "audit"),
     WalletDataDependency("wallet_scores", "wallet_address", "owned", delete_order=110),
     WalletDataDependency(
         "wallet_equity_metrics",

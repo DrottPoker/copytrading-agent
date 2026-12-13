@@ -29,3 +29,6 @@ Thumbs.db
 backups/
 
 .deploy-state/
+
+# Private decision evidence
+*.study.jsonl

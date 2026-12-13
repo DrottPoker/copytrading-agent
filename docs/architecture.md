@@ -1040,8 +1040,7 @@ live state are configurable.
 
 Every scoring run upserts one `wallet_score_snapshots` row per wallet and day
 with the score, component scores, trade count, equity inputs, account value,
-copy-size ratio, and cost coverage. These snapshots are the point-in-time record a score
-backtest needs.
+copy-size ratio, and cost coverage. These daily summaries retain only the last score.
 Ignored fills are kept as diagnostic reconstruction metadata and do not reduce
 wallet score.
 Forced exits are scored inside Risk and Copyability, not as a separate
@@ -1064,24 +1063,42 @@ are computed from the same detail items the modal shows, so the explanation
 cannot drift from the score. The modal is explanatory only and does not write
 scoring data.
 
-### Score Backtest
+### Decision history and score diagnostics
 
-`python -m app.cli.score_backtest` checks whether the score predicted later
-wallet performance. For each cutoff date it ranks wallets with information
-available at that time only: the stored daily snapshot when one exists,
-otherwise a recompute from reconstructed trades that closed inside the scoring
-window before the cutoff, using equity inputs from the latest snapshot within a
-week. Historical live equity is unknown, so recomputed copy sizes use
-`copyability.reference_equity_usd`, and historical fee terms are unknown, so
-the cost coverage cap prices recomputed trades with today's market fee terms,
-read once per run, and applies the minimum ratio to every wallet, since the
-copy set of a past day is unknown. The outcome is each wallet's realized net
-PnL over the horizon divided by its equity at the cutoff. The report compares
-the mean outcome of the top-ranked wallets with all evaluable wallets, gives the
-percentile of the top selection among seeded random selections of the same
-size, and the rank correlation between score and outcome. Recompute history is
-limited by fill retention, so the daily snapshots extend the testable period
-over time.
+With `DECISION_HISTORY_ENABLED=true`, each scoring transaction writes a
+`score_runs` generation and `score_run_members` for the observed pool.
+Each current score references its own generation. The run records the scoring
+clock, calculation completion, policy, engine and fee inputs. Members retain
+feature values, breakdowns, source sync revisions, freshness timestamps,
+admission and rank. The cutoff is the scoring reference time. Inputs can
+arrive during calculation. Only a later observed allocation can establish
+that this generation was available. The feature snapshot cannot recover
+the exact receipt time of every historical input.
+
+`selection_frames` capture changes at allocation refresh, including ordered
+eligibility, exact score links, retention, dropped sources, actual slots,
+monitoring, source epochs, paper account epochs and observed live status.
+The effective time is the allocation decision. Observation follows the
+refresh. These are lifecycle observations at refresh boundaries. Transient
+changes between refreshes may be invisible. Database triggers reject
+updates and deletes on all three history tables. Manual wallet removal
+preserves audit evidence, including addresses. No old rows are inferred.
+
+The [prospective study](development.md#decision-studies) freezes the selected
+wallets and a seeded sample of the remaining eligible pool. It replays
+recorded executions, funding, quotes and paper decisions under an explicit
+clock. It measures the source strategy for newly observed positions.
+Re-simulating alternative copy policies requires additional execution data.
+
+`python -m app.cli.score_backtest` is diagnostic. Both `auto` and `snapshots`
+use only the previous completed UTC day's score, excluding late rewrites.
+Explicit `recompute` uses reconstructed closes before the cutoff, available
+prior snapshots, configured reference capital and assumed base fees. These
+historical cohorts can mix policy generations. The diagnostic requires the
+previous day's current account value and censors pre-existing positions,
+unresolved trades and absent entries. The ranking is fixed before checking
+coverage. Missing top outcomes suppress the top return. Incomplete pool
+coverage suppresses the seeded random comparison.
 
 Deeper fill history exists outside the API. Hyperliquid publishes node data in
 the requester-pays S3 bucket `hl-mainnet-node-data`: `node_fills_by_block` has

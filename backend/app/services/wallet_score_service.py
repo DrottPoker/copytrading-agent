@@ -22,6 +22,7 @@ from app.schemas.score import (
     WalletScoreRunResponse,
 )
 from app.schemas.wallet import normalize_wallet_address
+from app.services.decision_history import append_score_run
 from app.services.hyperliquid_account_mode import normalize_user_abstraction
 from app.services.job_lock_service import job_lock
 from app.services.live_order_submission import live_copy_allocation_equity
@@ -323,8 +324,12 @@ async def _recalculate_wallet_scores(
 ) -> WalletScoreRunResponse:
     resolved_settings = settings or get_settings()
     now = datetime.now(UTC)
+    captured_fees: dict[str, MarketFeeTerms] | None = (
+        {} if resolved_settings.decision_history_enabled else None
+    )
     metrics = await load_wallet_score_metrics(
         session,
+        captured_fees=captured_fees,
         settings=resolved_settings,
         now=now,
         include_disabled=include_disabled,
@@ -397,7 +402,21 @@ async def _recalculate_wallet_scores(
         key="wallet_scoring",
         run_id=operation_run_id,
     )
+    history_run_id = None
+    if captured_fees is not None:
+        history_run_id = await append_score_run(
+            session,
+            settings=resolved_settings,
+            operation_id=operation_run_id,
+            cutoff=now,
+            metrics=metrics,
+            scores=records,
+            fee_terms=captured_fees,
+            include_disabled=include_disabled,
+        )
     if records:
+        for record in records:
+            record["history_run_id"] = history_run_id
         stmt = insert(WalletScore).values(records)
         update_columns = {
             key: getattr(stmt.excluded, key) for key in records[0] if key != "wallet_address"
@@ -461,6 +480,7 @@ def score_snapshot_record(
             "equityStatus": metric.equity_status,
             "equityReturnPct": text_value(metric.equity_return_pct),
             "equityMaxDrawdownPct": text_value(metric.equity_max_drawdown_pct),
+            "currentAccountValueUsd": text_value(metric.current_account_value_usd),
             "accountValueUsd": text_value(
                 metric.equity_average_account_value_usd or metric.current_account_value_usd
             ),
@@ -480,14 +500,16 @@ async def upsert_score_snapshots(
 
     for start in range(0, len(records), 500):
         batch = records[start : start + 500]
-        stmt = insert(WalletScoreSnapshot).values(batch)
+        stmt = insert(WalletScoreSnapshot).values(
+            [dict(row, updated_at=func.clock_timestamp()) for row in batch]
+        )
         await session.execute(
             stmt.on_conflict_do_update(
                 constraint="ux_wallet_score_snapshots_wallet_date",
                 set_={
                     "score": stmt.excluded.score,
                     "score_payload": stmt.excluded.score_payload,
-                    "updated_at": func.now(),
+                    "updated_at": stmt.excluded.updated_at,
                 },
             )
         )
@@ -618,6 +640,7 @@ async def report_wallet_scoring_progress(
 async def load_wallet_score_metrics(
     session: AsyncSession,
     *,
+    captured_fees: dict[str, MarketFeeTerms] | None = None,
     settings: Settings,
     now: datetime,
     include_disabled: bool,
@@ -835,6 +858,7 @@ async def load_wallet_score_metrics(
             for metrics in base_metrics
         ],
         settings=settings,
+        captured_fees=captured_fees,
     )
     await report_wallet_scoring_progress(
         session,
@@ -1042,6 +1066,7 @@ async def metrics_with_copy_cost(
     *,
     settings: Settings,
     fee_schedule: MarketFeeSchedule | None = None,
+    captured_fees: dict[str, MarketFeeTerms] | None = None,
 ) -> list[WalletScoreMetrics]:
     """Attach what copying each wallet's realized trades costs, at each market's fee."""
 
@@ -1050,6 +1075,8 @@ async def metrics_with_copy_cost(
         settings=settings,
         schedule=fee_schedule,
     )
+    if captured_fees is not None:
+        captured_fees.update(fee_terms)
     return [
         metric_with_copy_cost(metric, fee_terms=fee_terms, settings=settings) for metric in metrics
     ]

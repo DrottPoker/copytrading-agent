@@ -2462,7 +2462,7 @@ Phase A behavior:
   confidence penalty.
 - Writes one `wallet_score_snapshots` row per wallet and day with the score,
   component scores, trade count, equity inputs, account value, copy-size
-  ratio, and cost coverage, the point-in-time record for score backtests.
+  ratio, and cost coverage. The daily row is a diagnostic summary.
 - Groups liquidation fills into account-level liquidation events for diagnostics.
 - Scores forced exits through the normal components instead of a separate
   final-score penalty. Risk includes forced-exit severity, based on
@@ -2486,24 +2486,21 @@ Phase A behavior:
   each component and open a dialog with every scoring input, its weight, and
   its contribution.
 
-Score backtest:
+Score history and evaluation
 
-- `python -m app.cli.score_backtest` ranks wallets at each cutoff date with
-  information available at that time, from daily snapshots or a recompute from
-  trades that closed before the cutoff, then follows each wallet's realized net
-  PnL relative to its equity over the horizon.
-- The report compares the top-ranked wallets with all evaluable wallets and
-  with seeded random selections of the same size, and gives the rank
-  correlation between score and outcome. Options: `--horizon-days`,
-  `--step-days`, `--top` (defaults to the copied source count), `--samples`,
-  `--seed`, `--start`, `--end`, `--source auto|snapshots|recompute`, and
-  `--json PATH`.
-- Recomputed history is limited by fill retention; archived wallets keep their
-  trades, and daily snapshots extend the testable period over time.
-- A recompute applies the cost coverage cap with today's market fee terms,
-  read once per run, since a market's fee scale changes at most once per 30
-  days. It caps every wallet below the minimum ratio, without the lower
-  ratio for copied wallets.
+- Optional append-only generations record which scores informed allocation
+  decisions. [Decision studies](development.md#decision-studies) follow the
+  same selected and sampled wallets even after removal from the pool.
+- `python -m app.cli.score_backtest` compares the previous UTC day's top
+  scores with later outcomes. Both `auto` and `snapshots` require that day's
+  row. Explicit `--source recompute` uses assumed base fees and is limited
+  by fill retention. Both modes are diagnostics.
+- The report shows observed coverage. The JSON file includes missing cutoffs,
+  censored wallets and missing top picks. Older snapshots without separate
+  current account value cannot provide returns. No current equity lookup
+  or lower-ranked replacement fills those gaps.
+- Options include `--horizon-days`, `--step-days`, `--top`, `--samples`,
+  `--seed`, `--start`, `--end`, `--source` and `--json PATH`.
 
 Important limitation:
 

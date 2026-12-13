@@ -1,16 +1,24 @@
 """Equity history, archiving, re-admission, snapshots, and backtests on a real database."""
 
+from argparse import Namespace
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.cli import decision_study as study_cli
 from app.core.config import Settings
 from app.db.models import (
     DiscoveryImportRun,
     DiscoveryWalletCandidate,
+    ScoreRun,
+    ScoreRunMember,
+    SelectionFrame,
     SourceTrade,
     TradingAccount,
     WalletEquityMetric,
@@ -19,12 +27,17 @@ from app.db.models import (
     WalletScoreSnapshot,
     WatchedWallet,
 )
+from app.services import wallet_score_service
+from app.services.decision_study import freeze_study
 from app.services.discovery_service import (
     DiscoveryCandidate,
     readmit_archived_wallets,
     upsert_discovery_candidates,
 )
-from app.services.paper_trading_service import load_copy_source_allocations
+from app.services.paper_trading_service import (
+    load_copy_source_allocations,
+    refresh_copy_allocations,
+)
 from app.services.score_backtest_service import BacktestConfig, run_score_backtest
 from app.services.source_trade_reconstruction_service import load_source_trade_refresh_candidates
 from app.services.wallet_cleanup_service import prune_min_closed_trades_wallets
@@ -489,8 +502,12 @@ async def test_backtest_recomputes_scores_without_lookahead(
     assert report.cutoffs
     assert all(cutoff.source == "recompute" for cutoff in report.cutoffs)
     assert all(cutoff.top_wallets == [WALLET] for cutoff in report.cutoffs)
-    assert report.mean_top_return is not None
-    assert report.mean_top_return > Decimal("0")
+    # Current equity is unavailable to a historical decision.
+    assert report.mean_top_return is None
+    assert all(
+        c.missing_top == [WALLET] and "missing_start_equity" in c.censored[WALLET]
+        for c in report.cutoffs
+    )
 
 
 def wallet_fill(
@@ -560,6 +577,7 @@ async def test_scoring_run_persists_scores_snapshots_and_new_columns(
         )
         snapshots = (await session.execute(select(WalletScoreSnapshot))).scalars().all()
 
+        assert await session.scalar(select(func.count()).select_from(ScoreRun)) == 0
     assert result.scored_wallets == 1
     assert score is not None
     assert score.trade_count == 25
@@ -708,3 +726,156 @@ async def test_wallets_below_the_minimum_score_are_never_copy_sources(
         allocations = await load_copy_source_allocations(session, settings=settings)
 
     assert [allocation.source_wallet for allocation in allocations] == [ranked_wallet(1)]
+
+
+async def test_history_records_exact_generations_and_preserves_selection(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        scoring_equity_enabled=False,
+        scoring_current_drawdown_enabled=False,
+        decision_history_enabled=True,
+        trading_copy_top_wallet_count=1,
+        trading_copy_source_retain_rank=1,
+        trading_copy_min_source_score=Decimal("1"),
+    )
+    calculate = wallet_score_service.calculate_wallet_score
+
+    def fixed_score(metric, **kwargs):
+        return replace(
+            calculate(metric, **kwargs),
+            score=Decimal("91" if metric.wallet_address == WALLET else "82"),
+        )
+
+    monkeypatch.setattr(wallet_score_service, "calculate_wallet_score", fixed_score)
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    async with integration_sessionmaker() as session:
+        session.add(polled_wallet(PROTECTED_WALLET, enabled=False))
+        for address in (WALLET, OTHER_WALLET):
+            session.add_all(
+                [
+                    polled_wallet(address),
+                    wallet_fill(
+                        address, 1, direction="Open Long", price="1000", timestamp_ms=now_ms - 50000
+                    ),
+                    wallet_fill(
+                        address,
+                        2,
+                        direction="Close Long",
+                        price="1010",
+                        timestamp_ms=now_ms - 10000,
+                    ),
+                ]
+            )
+        await session.commit()
+        for _ in range(2):
+            await recalculate_wallet_scores(session, settings=settings, use_lock=False)
+            await session.commit()
+        assert await session.scalar(select(func.count()).select_from(ScoreRun)) == 2
+        assert await session.scalar(select(func.count()).select_from(WalletScoreSnapshot)) == 2
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(ScoreRunMember)
+                .where(ScoreRunMember.admission == "disabled")
+            )
+            == 2
+        )
+        baseline = await load_copy_source_allocations(session, settings=settings)
+        actual = await refresh_copy_allocations(session, settings=settings)
+        await session.commit()
+        assert (
+            [x.source_wallet for x in baseline if x.active]
+            == [w for w, a in actual.items() if a.active]
+            == [WALLET]
+        )
+        frame = await session.scalar(select(SelectionFrame))
+        assert frame and frame.state["eligible"][WALLET]["slotReason"] == "admitted"
+        kwargs = dict(horizon=timedelta(days=1), interval=300, controls=1, seed=13)
+        with pytest.raises(ValueError, match="earlier selection"):
+            await freeze_study(session, start=frame.observed_at, **kwargs)
+        start = frame.observed_at + timedelta(milliseconds=2)
+        frozen = await freeze_study(session, start=start, **kwargs)
+        assert frozen["selected"] == [WALLET]
+        assert frozen["controls"] == [OTHER_WALLET]
+        assert len(frozen["runs"]) == 1
+        assert frozen["members"][WALLET]["inputs"]["features"]["trade_count"] == 1
+        await refresh_copy_allocations(session, settings=settings)
+        await session.commit()
+        assert await freeze_study(session, start=start, **kwargs) == frozen
+        path = tmp_path / "history.study.jsonl"
+        monkeypatch.setattr(study_cli, "get_sessionmaker", lambda _: integration_sessionmaker)
+        monkeypatch.setattr(study_cli, "get_settings", lambda: settings)
+        await study_cli.run(
+            Namespace(
+                command="freeze",
+                file=path,
+                horizon_days=1,
+                controls=1,
+                seed=13,
+                interval_seconds=300,
+            )
+        )
+        await session.execute(
+            update(WatchedWallet).where(WatchedWallet.address == WALLET).values(enabled=False)
+        )
+        await refresh_copy_allocations(session, settings=settings)
+        await session.commit()
+        latest = await session.scalar(select(SelectionFrame).order_by(SelectionFrame.id.desc()))
+        assert latest.state["endedSources"] == {WALLET: "disabled"}
+        assert await freeze_study(session, start=start, **kwargs) == frozen
+
+        async def sample(client, header, since, coins):
+            return {"since": since, "through": study_cli.clock(), "wallets": {}, "marks": {}}
+
+        monkeypatch.setattr(study_cli, "observe", sample)
+        monkeypatch.setattr(study_cli, "HyperliquidClient", lambda _: nullcontext())
+        await study_cli.run(Namespace(command="observe", file=path, once=True))
+        header, batches, _ = study_cli.load(path)
+        assert header["selected"] == [WALLET]
+        assert batches[0]["inactive"] == {WALLET: "disabled"}
+        assert batches[0]["paperOrders"] == []
+        await study_cli.run(Namespace(command="replay", file=path, as_of=None))
+        for statement in (
+            delete(ScoreRunMember),
+            update(ScoreRun).values(policy="x"),
+            delete(SelectionFrame),
+        ):
+            with pytest.raises(DBAPIError, match="append-only"):
+                await session.execute(statement)
+            await session.rollback()
+
+
+async def test_cutoff_day_and_late_daily_rewrites_cannot_change_selection(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    cutoff = date(2026, 6, 3)
+    midnight = datetime(2026, 6, 3, tzinfo=UTC)
+    async with integration_sessionmaker() as session:
+        for wallet, offset, score, seen in (
+            (WALLET, -1, 50, -1),
+            (OTHER_WALLET, -1, 100, 0),
+            (OTHER_WALLET, 0, 100, 3600),
+            (WALLET, 15, 90, 15 * 86400),
+        ):
+            session.add(
+                WalletScoreSnapshot(
+                    wallet_address=wallet,
+                    snapshot_date=cutoff + timedelta(days=offset),
+                    score=Decimal(score),
+                    score_payload={"currentAccountValueUsd": "1000"},
+                    updated_at=midnight + timedelta(seconds=seen),
+                )
+            )
+        await session.commit()
+        report = await run_score_backtest(
+            session,
+            settings=Settings(_env_file=None),
+            config=BacktestConfig(start=cutoff, end=cutoff, horizon_days=14, top_k=1),
+        )
+        assert report.cutoffs[0].top_wallets == [WALLET]
+        assert report.cutoffs[0].eligible_wallets == 1
+        assert report.cutoffs[0].missing_top == [WALLET]
