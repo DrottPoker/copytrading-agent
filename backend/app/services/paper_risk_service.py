@@ -758,6 +758,7 @@ async def liquidate_paper_position(
     session.add(
         PaperCopyFill(
             account_key=account.key,
+            balance_epoch=account.balance_epoch,
             source_wallet=position.source_wallet,
             source_fill_id=source_id,
             sequence_index=0 if previous is None else previous + 1,

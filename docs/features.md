@@ -1058,6 +1058,9 @@ What it does:
     and lot size. The next fill must still pass drift, age and capacity
     checks. A reduction, new direction, loss of eligibility, account stop
     or expiry ends the sequence. This cannot be combined with late joining.
+    The [rounding study](development.md#rounding-study) compares the rule
+    with a fresh control and reports delayed and unfilled openings,
+    excess notional, net return and drawdown.
   - `join_preexisting_on_add`: an add to a position the source held before it
     was copied, which the live rules skip as `preexisting_source_position`,
     opens a copy sized by the add alone and rounded like an add. Later adds of

@@ -3317,6 +3317,19 @@ async def create_paper_trading_account(
 
     starting_balance = normalize_paper_account_starting_balance(starting_balance_usd)
     await sync_paper_trading_accounts(session, settings=settings)
+    return await insert_paper_account(
+        session, starting_balance=starting_balance, settings=settings, experiment=experiment
+    )
+
+
+async def insert_paper_account(
+    session: AsyncSession,
+    *,
+    starting_balance: Decimal,
+    settings: Settings,
+    experiment: PaperExperimentRules | None,
+) -> PaperTradingAccount:
+    """Insert one stopped account without resynchronizing unrelated accounts."""
     key, label = await next_paper_account_identity(
         session,
         starting_balance_usd=starting_balance,
@@ -3908,6 +3921,7 @@ async def apply_paper_fill_part(
             return CopyBatchResult()
         fill = dict(
             fill,
+            _exit_retry=True,
             _retry_started_at=existing_fill.retry_started_at,
             _retry_size=existing_fill.retry_size,
         )
@@ -4802,12 +4816,13 @@ def paper_copy_fill(
     )
     stamp = copy_policy_stamp(settings, account_experiment_rules(account))
     depth = fill.get("_depth")
+    activation = paper_copy_activation(account, source_selected_at=fill.get("_selected_at"))
     return PaperCopyFill(
         account_key=account.key,
         source_wallet=allocation.source_wallet,
         source_fill_id=str(fill.get("externalFillId") or ""),
         balance_epoch=account.balance_epoch,
-        activation_at=paper_copy_activation(account, source_selected_at=fill.get("_selected_at")),
+        activation_at=activation,
         sequence_index=part.sequence_index,
         coin=str(fill.get("coin") or ""),
         action=action,
@@ -4833,6 +4848,21 @@ def paper_copy_fill(
             "trace": fill.get("_executed_trace") or paper_trace(fill, executed=action != "skip"),
             "originPolicy": fill.get("_origin"),
             "research": {
+                **(
+                    {
+                        "sequence": part.sequence_index,
+                        "exitRetry": bool(fill.get("_exit_retry")),
+                        "activation": activation.isoformat() if activation else None,
+                        "sourceSize": str(part.source_size),
+                        "sourceEquity": str(source_perp_equity),
+                        "rank": allocation.rank,
+                        "poolRank": allocation.pool_rank,
+                        "score": str(allocation.score),
+                        "sizing": trade_intent.sizing_audit if trade_intent else None,
+                    }
+                    if settings.decision_history_enabled
+                    else {}
+                ),
                 "mid": str(fill["_mid"]) if fill.get("_mid") else None,
                 "feeRate": str(fill["_fee_rate"]) if fill.get("_fee_rate") is not None else None,
                 "allocation": str(allocation.allocation_pct),

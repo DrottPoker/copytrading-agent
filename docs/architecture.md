@@ -1859,6 +1859,15 @@ changes; SQL NULL keeps the account on the live rules.
   price. A new opening requires a flat start. Only the residual leg of a
   flip starts a new sequence. The first fill starts the configured entry
   age window, with a 60 second fallback when the age gate is off.
+- [Study B](development.md#rounding-study) inserts two stopped accounts,
+  activates both at one timestamp and records their initial policy
+  boundaries in a single transaction. Registration is scoped to the new
+  keys. An audit row freezes account identities, balance epochs, network,
+  policies, capital and cutoff. Existing paper workers supply both paths.
+  Decision history adds source terms, activation, sequence and sizing
+  evidence to execution events. Samples include the account start so
+  replay detects restarts. Liquidation records carry the balance epoch
+  for the same execution trigger as other orders.
 - Late join: `entry_precheck` and `decide_entry` take `join_preexisting` and
   `follow_fill_only`, both off for live. A joined entry and every later add of
   a position with `paper_positions.joined_preexisting` are sized by

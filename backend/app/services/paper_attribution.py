@@ -102,6 +102,7 @@ def valuation(
         "missing": sorted(set(missing)),
         "issue": issue,
         "enabled": account.enabled,
+        "copyStartedAt": account.copy_started_at,
         "exitOnly": account.exit_only_at,
         "reason": account.exit_only_reason,
         "ledgerBlocked": account.ledger_blocked_at,

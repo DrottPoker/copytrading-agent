@@ -33,4 +33,5 @@ backups/
 # Private decision evidence
 *.study.jsonl
 *.ranking.json
+*.rounding.json
 *.attribution.json
