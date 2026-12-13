@@ -1145,6 +1145,15 @@ and report recompute the plan from these frozen inputs. Forward replay
 computes each selected path once and combines the synchronized values
 under three allocations. This adds no subscriptions or per-group workers.
 
+[Study E](development.md#selection-study) uses the same prior-week
+cutoff and receipt checks. A single pass through the tape advances
+independent normalized slots at three capital levels. Each applies the
+entry floor in USD. Enrollment embeds prior copy outcomes, family labels,
+exclusions and three frozen selections per tier. The offline report
+revalidates each selection, replays the union of picks, checks linked
+week hashes and compares synchronized portfolio values. No score runs,
+copy allocations or paper accounts are written by this study.
+
 Deeper fill history exists outside the API. Hyperliquid publishes node data in
 the requester-pays S3 bucket `hl-mainnet-node-data`: `node_fills_by_block` has
 every fill grouped by block with the trading wallet's address, and the older

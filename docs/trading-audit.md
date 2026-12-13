@@ -331,7 +331,14 @@ before a forward ranking week using the preceding week's common tape.
 The experimental cap is 25% of initial equity per connected group.
 Inspect coverage and the comparison at equal cash before attributing a
 change in downside to diversification. These settings are research choices.
-Study E covers selection features separately.
+
+[Study E tooling](development.md#selection-study) freezes the current
+top ten and two alternatives from a completed earlier week. The primary
+test compares shrunk returns with low cost at USD 1,000. USD 250 and
+10,000 test sensitivity to minimum orders. Check exclusions, turnover,
+funding and exposure shares before interpreting differences. Two
+successive weeks without an incremental gain flag a comparison for
+rejection. Real forward evidence and the review in item 10 remain open.
 
 Run these comparisons in order. Settings below are proposed research
 choices. Freeze them in a manifest before observing the test period.

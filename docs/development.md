@@ -313,6 +313,72 @@ suppresses the comparison for that week. An incomplete supplied week
 also suppresses aggregate comparisons. All selected wallets retain their
 slots. This analysis changes no production weights or trading behavior.
 
+## Selection study
+
+Study E compares the current score, a low-cost screen and a return
+estimate that gives less weight to short records. Use the private
+[ranking study](#ranking-study) setup. A complete preceding week must
+end within 24 hours before the new selection frame. All receipts,
+including the closing marker, must precede that frame. Keep the network,
+policy, engine, cadence and modeled execution costs fixed.
+
+Run from `backend`. Keep the printed hashes separately. Use the completed
+forward file as history for the next freeze.
+
+```bash
+python -m app.cli.ranking_study freeze --file week-02.study.jsonl --selection-history week-01.study.jsonl --interval-seconds 300
+python -m app.cli.ranking_study observe --file week-02.study.jsonl
+python -m app.cli.ranking_study report week-02.study.jsonl --selection --output selection.ranking.json
+```
+
+Add `--diversification-history week-01.study.jsonl` at freeze time to
+record D and E together. Observe once. Run each report separately offline.
+For known wallet groups, add `--family-map families.ranking.json` at freeze
+time. Use a private JSON object mapping exact wallet addresses to opaque
+labels. The entire mapping is embedded in the header. Keep it unchanged
+across weeks. Unmapped exposure appears under the reserved key `unknown`.
+This measures missing coverage. It implies no common ownership.
+
+### Frozen selection and evaluation rules
+
+1. Replay each wallet independently for USD 250, 1,000 and 10,000 accounts.
+   Divide starting capital equally among ten slots. Apply the same weekly
+   reset, next-observation execution, fees, slippage, funding and terminal
+   exit reserve as A. Freeze the larger configured copy and live minimum
+   notional. Skip smaller increases without rounding up. A subsequent
+   signal can reach the floor. Always allow reductions, including the
+   closing leg of a flip. This research approximation omits exchange size
+   precision, margin, depth and shared risk limits.
+2. Keep the actual top ten by eligible rank as the score control. The two
+   alternatives require usable current evidence and at least one copied
+   entry or increase in a complete prior wallet record at that tier.
+   Include depleted slots. Report exclusions and preserve eligible rank
+   on ties. The cost screen minimizes weekly execution costs plus any net
+   funding debit as a fraction of initial slot capital. Funding credits
+   still count toward returns. Lower activity can reduce this cost.
+3. Rank the other alternative by descending estimated net return. Let
+   `m` be the equal-weight mean prior copied net return of those candidates
+   and `r` the wallet's prior return. Use `m + n/(n+3) * (r-m)`, where
+   `n` counts distinct 24-hour periods from the prior start with a copied
+   increase. Multiple fills in a burst cannot inflate this count.
+4. Compare the three locked portfolios during the following seven days.
+   Inspect `traded` (absolute turnover), `cost` (fees and slippage) and
+   `funding` (signed cash flow), all relative to initial capital. Review
+   net PnL, drawdown, inactive slots and skipped increases. Exposure shares
+   weight last marked absolute notional by time held, split by wallet,
+   family, market, long or short and UTC hour. Flat portfolios have no
+   exposure shares. Historical exclusion rates cover the eligible universe.
+   Forward exclusions cover the union of frozen picks at each tier.
+5. Supply all non-overlapping forward files to one report. Overlapping
+   prior evidence must match the preceding supplied week. Fewer than ten
+   candidates or a missing selected outcome suppresses that tier's paired
+   summary. Never backfill with later ranks. The primary difference is
+   estimated-return selection minus cost selection at USD 1,000. The other
+   tiers and comparisons are diagnostics. Flag a comparison for rejection
+   after two successive nonpositive weekly differences (at most 24 hours
+   between weeks). A tie counts as no added value. A false rejection flag
+   carries no approval to trade. No rule changes production scoring.
+
 ## Rounding study
 
 Study B measures the effect of waiting for a proportional opening to

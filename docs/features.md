@@ -2517,6 +2517,10 @@ Score history and evaluation
   capped groups of similar traders. Inspect hours on each side of shared
   markets, paired correlations, cash, stress losses and each source's
   contribution to portfolio returns.
+- The [selection study](development.md#selection-study) compares the
+  score ranking, a low-cost screen and copied net returns adjusted for
+  short histories. Inspect weekly differences, capital sensitivity,
+  costs, turnover and exposure concentration before changing selection.
 - `python -m app.cli.score_backtest` compares the previous UTC day's top
   scores with later outcomes. Both `auto` and `snapshots` require that day's
   row. Explicit `--source recompute` uses assumed base fees and is limited
