@@ -137,7 +137,7 @@ describe("buildAttentionItems", () => {
       "No database backups",
       "Paper test is exit only",
     ]);
-    expect(items[2].href).toBe("/trading?account=paper-test");
+    expect(items[2].href).toBe("/research?account=paper-test");
   });
 
   it("flags a live account with failed reconciliation", () => {

@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   CandlestickChart,
+  FlaskConical,
   LayoutDashboard,
   Menu as MenuIcon,
   Monitor,
@@ -62,6 +63,7 @@ export const NAV_SECTIONS: Array<{ items: NavItem[]; label: string }> = [
   {
     label: "Research",
     items: [
+      { href: "/research", icon: FlaskConical, label: "Forskning", match: (path) => path.startsWith("/research") },
       { href: "/wallets", icon: Wallet, label: "Wallets", match: (path) => path.startsWith("/wallets") },
       {
         href: "/discovery",

@@ -138,9 +138,12 @@ Pages:
   needs attention (failing services, stale workers, full disks, missing
   backups, failed jobs, exit-only accounts, paused live accounts), background
   jobs, the top ranked wallets, and recent events.
-- `/trading`: one paper or live account at a time with headline figures,
-  performance curve, risk and exposure, open positions, copy sources, history
-  tabs, and account details. `/accounts` and `/paper-trading` redirect here.
+- `/trading` manages live accounts, exchange reconciliation, positions,
+  sources and history. `/accounts` redirects here.
+- `/research` (Forskning) compares paper accounts and experiments and
+  opens the selected account's controls and detailed results.
+  `/paper-trading` and old Trading links to known paper accounts redirect here.
+- `/research/studies` displays the local JSON reports for studies A through E.
 - `/activity`: the live event stream. `/live-feed` redirects here.
 - `/wallets` and `/wallets/[address]`: the wallet pool, archived wallets, and
   wallet details.
@@ -218,7 +221,7 @@ Dashboard page:
 What it does:
 
 - Describes one paper account in one period. The page opens on the account last
-  selected on the Trading page and the period since its last reset, and a link
+  selected in Forskning and the period since its last reset, and a link
   can name both with `account` and `period`. The periods are since the last
   reset (`reset`), since the current copy policy started (`policy`), the last 7
   or 30 days (`7d`, `30d`), and all history (`all`). Every period but all
@@ -961,7 +964,7 @@ Query parameters of the performance endpoint:
 
 Dashboard page:
 
-- `/trading`
+- `/research` (Forskning)
 
 What it does:
 
@@ -1375,15 +1378,21 @@ What it does:
   `source_exposure_cap_reached`, `total_exposure_cap_reached`,
   `net_exposure_cap_reached`, or `coin_exposure_cap_reached`.
 - Publishes `paper_copy` events to the live feed when realtime fills are simulated.
-- The Trading page shows one account at a time and replaces the former
-  Accounts and Trading pages. An account switcher at the top lists every paper
-  and live account with its state, equity, and total PnL. The page keeps the
-  last selected account in browser storage, accepts `?account=<key>` from links,
-  and falls back to the first account. It polls the paper summary API and the
-  generic trading account API every four seconds while the tab is visible, and
-  the performance API of the selected paper account every 30 seconds.
-  Paper and live rows are never mixed: the selected account owns every figure,
-  table, and history list on the page.
+- Open Forskning to create a paper account with standard rules or use
+  New experiment to choose at least one changed rule. Both start stopped.
+  Compare status, rules, starting balance, equity, PnL, return and open
+  position count. Choose an account name for controls and history, or use
+  Analytics on that row for a detailed breakdown. Accounts can have
+  different periods and policies. Use paired studies for controlled tests.
+- Study reports opens JSON output from the ranking, rounding and retained
+  study report commands. Files stay in the current browser tab. Review
+  differences in percentage points, coverage and rejection flags. A missing
+  comparison stays unavailable. Collection and paired runs use the CLI.
+- Trading offers live accounts only. Each page keeps a separate selected
+  account and creation draft. An explicit `?account=<key>` takes precedence.
+  An unavailable key never opens another account's controls. The visible
+  page polls every four seconds. Only Forskning polls the selected paper
+  account's performance every 30 seconds.
 - Headline figures use the same PnL semantics for paper and live: net realized
   PnL is realized PnL minus fees plus signed funding, and total PnL adds current
   unrealized PnL. The strip shows equity, total PnL with return, net realized
@@ -1506,7 +1515,7 @@ What it does:
   that posts to `POST /trading/accounts/{account_key}/reconcile`. Operators can
   pass `lookback_minutes` to that endpoint to backfill older live fills when a
   previous reconciliation window missed exchange history.
-- The New account dialog creates paper and live accounts. Paper accounts choose
+- Forskning creates paper accounts and Trading creates live accounts. Paper accounts choose
   a USD starting balance. Live accounts choose a name, optional wallet address,
   and optional vault address. Empty wallet address fields use and save
   `HYPERLIQUID_WALLET_ADDRESS`. The internal live account key is generated from
@@ -1515,7 +1524,7 @@ What it does:
   reconcile the exchange wallet snapshot. Repeating live account creation for an
   existing wallet route returns the existing local account instead of creating a
   duplicate. The in-progress form is kept in browser session storage until it
-  is submitted or cancelled. `/trading?create=paper` opens the dialog.
+  is submitted or cancelled. `/research?create=paper` opens the paper dialog.
 - The account header can start, stop, or close all and stop trading for the
   selected account. Start trading enables new entries again; starting a live
   account asks for confirmation and is disabled while live trading is off on
@@ -1651,7 +1660,7 @@ Current limitations:
 - Paper accounts are not backfilled from historical fills. They start recording
   only from new non-snapshot realtime fills after they exist.
 - Editing `starting_balance_usd` does not reset existing account state by
-  itself. Use the Reset balance action on the Trading page to apply
+  itself. Use the Reset balance action in Forskning to apply
   configured starting capital to an existing paper account.
 
 ### Live-Ready Trading Foundation
@@ -1668,8 +1677,7 @@ What it does:
   `trading_close_all_items`, `trading_reconciliation_runs`, and
   `trading_fills`.
 - Mirrors existing paper accounts into `trading_accounts` and lists live
-  accounts from the same endpoint so the Trading page can select mixed
-  paper/live account data.
+  accounts from the same endpoint. Trading filters out paper mirrors.
 - Includes live positions and recent live fills in the same response so generic
   Trading dashboards do not need to infer live activity from account rows.
 - Uses account `status` values of `enabled`, `exit_only`, and `disabled`.

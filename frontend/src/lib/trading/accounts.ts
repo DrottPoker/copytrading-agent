@@ -595,7 +595,3 @@ export function compareRowsOldestFirst(
       .localeCompare([right.accountKey, right.sourceWallet, right.coin, right.side, right.id].join("|"))
   );
 }
-
-export function latestUpdatedAt(summary: PaperTradingSummaryResponse, tradingAccounts: TradingAccountsResponse) {
-  return dateMs(tradingAccounts.updatedAt) > dateMs(summary.updatedAt) ? tradingAccounts.updatedAt : summary.updatedAt;
-}

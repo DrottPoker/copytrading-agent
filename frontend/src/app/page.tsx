@@ -83,16 +83,19 @@ export default async function OverviewPage() {
         title="Accounts"
         meta={accounts.length > 0 ? pluralize(accounts.length, "account") : undefined}
         actions={
-          <LinkButton href="/trading" size="sm" variant="ghost">
-            Open trading <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </LinkButton>
+          <>
+            <LinkButton href="/research" size="sm" variant="ghost">Forskning</LinkButton>
+            <LinkButton href="/trading" size="sm" variant="ghost">
+              Open trading <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </LinkButton>
+          </>
         }
       >
         {accounts.length === 0 ? (
           <EmptyState
             title="No trading account yet"
             action={
-              <LinkButton href="/trading?create=paper" size="sm" variant="primary">
+              <LinkButton href="/research?create=paper" size="sm" variant="primary">
                 Create a paper account
               </LinkButton>
             }
@@ -232,7 +235,7 @@ function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
             <tr key={account.key}>
               <td>
                 <Link
-                  href={`/trading?account=${encodeURIComponent(account.key)}`}
+                  href={`${account.accountType === "live" ? "/trading" : "/research"}?account=${encodeURIComponent(account.key)}`}
                   className="inline-flex items-center gap-2 font-medium text-fg hover:underline"
                 >
                   {account.label}

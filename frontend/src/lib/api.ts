@@ -418,7 +418,7 @@ export async function getTradingAccounts(): Promise<TradingAccountsResponse> {
   }
 }
 
-function emptyTradingAccounts(): TradingAccountsResponse {
+export function emptyTradingAccounts(): TradingAccountsResponse {
   return {
     accounts: [],
     liveTradingEnabled: false,

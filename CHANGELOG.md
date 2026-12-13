@@ -6,6 +6,12 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Research workspace
+
+Move paper accounts and experiments to Forskning. Keep live creation and
+controls in Trading with separate selections and drafts. Redirect legacy
+paper links and add a local viewer for study A through E comparisons.
+
 ### Selection study
 
 Freeze score, cost and estimated-return selections before a forward

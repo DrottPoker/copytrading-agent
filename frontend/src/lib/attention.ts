@@ -148,7 +148,7 @@ export function buildAttentionItems({
       title: "Paper funding awaiting settlement",
       detail: `${recovery.pendingFunding} payments pending. ${recovery.missingOracles ?? 0} lack a boundary oracle.` +
         (recovery.oldestFundingAt ? ` Oldest boundary ${recovery.oldestFundingAt}.` : ""),
-      href: "/trading",
+      href: "/research",
       tone: "warning",
     });
   }
@@ -158,7 +158,7 @@ export function buildAttentionItems({
       detail: `${recovery.unpricedBooks} account markets last lacked a usable book. ` +
         `${Math.floor((recovery.unpricedMs ?? 0) / 1000)} cumulative seconds without pricing. ` +
         `${recovery.depletedOrders ?? 0} orders encountered depleted depth.`,
-      href: "/trading",
+      href: "/research",
       tone: "warning",
     });
   }
@@ -167,7 +167,7 @@ export function buildAttentionItems({
       title: recovery.stalledPasses ? "Paper recovery needs attention" : "Paper exits are waiting for retry",
       detail: `${recovery.pendingExits} pending exits. ${recovery.stalledPasses} consecutive failed passes on the most affected source.` +
         (recovery.oldestExitAt ? ` Oldest exit pending since ${recovery.oldestExitAt}.` : ""),
-      href: "/trading",
+      href: "/research",
       tone: "warning",
     });
   }
@@ -181,14 +181,14 @@ export function buildAttentionItems({
       items.push({
         title: `${account.label} needs fresh marks`,
         detail: `${account.valuationIssue}${age}. Increases require a complete valuation. Positions can still close.`,
-        href: `/trading?account=${encodeURIComponent(account.key)}`,
+        href: `/research?account=${encodeURIComponent(account.key)}`,
         tone: "warning",
       });
     }
     if (account.ledgerBlockedAt) {
       items.push({
         detail: `Recorded cash ${account.cashBalanceUsd} USD. Ledger cash ${account.ledgerCashUsd ?? "unavailable"} USD. New entries are blocked. Positions can still close.`,
-        href: `/trading?account=${encodeURIComponent(account.key)}`,
+        href: `/research?account=${encodeURIComponent(account.key)}`,
         title: `${account.label} cash needs reconciliation`,
         tone: "negative",
       });
@@ -198,7 +198,7 @@ export function buildAttentionItems({
         detail: account.exitOnlyReason
           ? `Stopped by: ${exitOnlyReasonLabel(account.exitOnlyReason)}. Existing positions can still close.`
           : "A loss limit was reached. Existing positions can still close.",
-        href: `/trading?account=${encodeURIComponent(account.key)}`,
+        href: `/research?account=${encodeURIComponent(account.key)}`,
         title: paperEntriesPaused(account) ? `${account.label} paused new entries` : `${account.label} is exit only`,
         tone: "warning",
       });
