@@ -1,5 +1,6 @@
 """Marked risk and delayed settlement across transactions and restarts."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
@@ -15,6 +16,7 @@ from app.db.models import (
     PaperTradingAccount,
     TradingFundingPayment,
 )
+from app.services import paper_trading_service as paper
 from app.services.copy_risk_rules import HARD_STOP_RULE
 from app.services.live_order_submission import live_source_net_loss_usd
 from app.services.paper_funding import store_quotes
@@ -114,6 +116,14 @@ async def test_missing_dex_mark_blocks_increase_until_repriced(integration_sessi
         )
         await session.flush()
         assert account.valuation_issue == "Stale mark for xyz:ABC"
+        payload = await session.scalar(select(PaperCopyFill.raw_payload))
+        assert payload["diagnostics"]["signalId"]
+        issue = payload["diagnostics"]["valuation"]
+        assert issue["stage"] == "before_risk"
+        assert issue["coin"] == "xyz:ABC"
+        assert issue["reason"] == "stale_mark"
+        assert issue["ageMs"] >= 30000 > issue["maxAgeMs"]
+        assert "risk" not in payload["diagnostics"]["partMs"]
         assert (
             await session.scalar(select(PaperCopyFill.skipped_reason))
             == "paper_valuation_unavailable"
@@ -333,3 +343,43 @@ async def test_entry_checks_current_loss_before_the_next_snapshot(integration_se
         assert reason == "paper_hard_stop_drawdown"
         assert account.exit_only_reason == HARD_STOP_RULE
         assert account.peak_equity_usd == 1000
+
+
+async def test_mark_expires_during_risk_check(integration_sessionmaker, monkeypatch):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session)
+        now = datetime.now(UTC)
+        quotes = parse_contexts(
+            await Market().meta_and_asset_ctxs(dex=None),
+            dex="",
+            dex_index=None,
+            received_at=now,
+            requested_at=now,
+        )
+
+        async def expire_quote(*args, **kwargs):
+            quotes["BTC"] = replace(quotes["BTC"], requested_at=now - timedelta(seconds=30))
+
+        monkeypatch.setattr(paper, "paper_entry_risk_reason", expire_quote)
+        await sim.apply_open_part(
+            session,
+            account=await session.get(PaperTradingAccount, sim.ACCOUNT),
+            allocation=sim.allocation(),
+            fill=sim.source_fill("expire"),
+            part=sim.open_part(),
+            source_perp_equity=D(10000),
+            source_leverages={"BTC": D(10)},
+            market_prices=sim.PRICES,
+            settings=sim.settings(),
+            first_observed_at=now,
+            source_account_state=sim.source_state(holds=True),
+            risk_quotes=quotes,
+        )
+        await session.flush()
+        row = await session.scalar(select(PaperCopyFill))
+        assert row.skipped_reason == "paper_valuation_unavailable"
+        trace = row.raw_payload["diagnostics"]
+        assert trace["valuation"]["stage"] == "after_risk"
+        assert trace["valuation"]["reason"] == "stale_mark"
+        assert trace["partMs"]["risk"] >= 0
+        assert "simulation" not in trace["partMs"]

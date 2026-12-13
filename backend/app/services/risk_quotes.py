@@ -63,15 +63,17 @@ class RiskQuote:
     received_at: datetime
     requested_at: datetime
 
-    def fresh(self, now: datetime, ttl: float) -> bool:
+    def age_seconds(self, now: datetime) -> float:
         oldest = min(self.requested_at, self.source_at or self.received_at)
-        return (
-            self.requested_at <= self.received_at <= now
-            and (
-                self.source_at is None or self.source_at <= self.received_at + timedelta(seconds=1)
-            )
-            and (now - oldest).total_seconds() <= ttl
+        return (now - oldest).total_seconds()
+
+    def valid_timestamps(self, now: datetime) -> bool:
+        return self.requested_at <= self.received_at <= now and (
+            self.source_at is None or self.source_at <= self.received_at + timedelta(seconds=1)
         )
+
+    def fresh(self, now: datetime, ttl: float) -> bool:
+        return self.valid_timestamps(now) and self.age_seconds(now) <= ttl
 
 
 def parse_contexts(

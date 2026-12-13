@@ -554,6 +554,53 @@ cannot reconstruct exchange priority, intrainterval liquidations or
 alternative decisions the production engine never recorded. It cannot
 validate a wider limit, a different experiment rule or live profitability.
 
+## Paper decision diagnostics
+
+New paper decisions store a small `diagnostics` object in
+`paper_copy_fills.raw_payload`, including when decision history is disabled.
+No migration or backfill is required. Older rows lack this field. A missing
+field means unknown, including on retries of legacy synthetic IDs.
+
+- `engineVersion` records the copy engine independently of the app release.
+  Manual, reconciled and liquidation records also carry this version.
+- `signalId` hashes the lower-case wallet and external fill ID as a canonical
+  JSON pair. Both sides of a flip share the ID. Use `sequence_index` to
+  separate parts. Partial close retries inherit the ID from the previous
+  row, even when the new IOC has a synthetic external ID. Existing retry
+  replacement and deduplication rules still apply. Synthetic position
+  closures without a source trade do not have a signal ID.
+- `batch.id` groups one processing attempt. Count shared timings once per
+  batch. `batch.stagesMs` covers allocation, parallel inputs, fees, open
+  market lookup, quote loading, books and locks, and account preparation.
+  Source state and pricing durations overlap inside parallel inputs.
+- `accountScopeMs` is shared across parts for an account and fill.
+  `batchElapsedAtPartMs` includes preparation and earlier work in the batch.
+  `partMs` contains monotonic durations for reached stages only, ending at
+  payload construction before commit. Recording includes work after the
+  simulated fill or skip. Use the existing `trace` for exchange, receipt,
+  queue, pricing, decision and simulation times. Missing stages are unknown
+  or unreached. Never sum the offsets and durations as independent costs.
+- For `paper_valuation_unavailable`, `valuation` identifies the first
+  blocking market, check stage, reason, UTC check time, effective quote age
+  and configured age limit in milliseconds. Age uses the earlier of request
+  and source time (receipt when source time is absent). A missing quote has
+  null age. Reasons cover missing quotes, missing marks, missing maintenance
+  tiers, invalid timestamps, stale marks, collateral mismatch and incomplete
+  equity or source valuation. The blocking market may differ from the trade.
+
+To follow one signal across experiments, bind its ID in a read-only query.
+Restrict the time range with exchange timestamps, including the original
+trade time for retries. Each row represents a stored decision.
+
+```sql
+SELECT account_key, sequence_index, action, skipped_reason,
+       raw_payload->'diagnostics' AS diagnostics
+FROM paper_copy_fills
+WHERE filled_at >= :start_at AND filled_at < :end_at
+  AND raw_payload->'diagnostics'->>'signalId' = :signal_id
+ORDER BY sequence_index, account_key, created_at;
+```
+
 ## Changing Copy Behavior
 
 Paper trading measures the live strategy, so its results must stay comparable

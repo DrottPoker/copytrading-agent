@@ -117,6 +117,17 @@ async def test_six_orders_share_depth_per_account_across_restarts(
             await session.scalars(select(PaperCopyFill).where(PaperCopyFill.action != "skip"))
         )
         assert sorted(row.account_key for row in rows) == sorted([ACCOUNT, "experiment"])
+        traces = [row.raw_payload["diagnostics"] for row in rows]
+        assert traces[0]["signalId"] == traces[1]["signalId"] == paper.signal_id(SOURCE, "0")
+        assert traces[0]["batch"]["id"] == traces[1]["batch"]["id"]
+        for trace in traces:
+            assert trace["engineVersion"] == paper.COPY_ENGINE_VERSION
+            assert trace["batch"]["size"] == 6
+            assert trace["batch"]["stagesMs"]["booksAndLocks"] >= 0
+            assert trace["accountScopeMs"] >= 0
+            assert trace["batchElapsedAtPartMs"] >= 0
+            assert trace["partMs"]["simulation"] >= 0
+            assert trace["valuation"] is None
         for row in rows:
             assert row.action == "reduce" and row.size == Decimal("0.6")
             assert row.price == Decimal("99.9") and row.fee_usd == Decimal("0.5994")
@@ -155,6 +166,8 @@ async def test_only_the_unfilled_part_of_a_reduction_is_retried(
             Decimal("0.4"),
             Decimal("0.6"),
         ]
+        payloads = list(await session.scalars(select(PaperCopyFill.raw_payload)))
+        assert {p["diagnostics"]["signalId"] for p in payloads} == {paper.signal_id(SOURCE, "half")}
         assert await pending_exits(session, SOURCE, 25) == ([], {})
 
 
