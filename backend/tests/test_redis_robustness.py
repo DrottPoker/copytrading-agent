@@ -233,9 +233,22 @@ async def test_monitor_worker_closes_redis_after_services_stop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("research", [False, True])
 async def test_api_lifespan_closes_redis_after_embedded_worker_drains(
     monkeypatch: pytest.MonkeyPatch,
+    research: bool,
 ) -> None:
+    research_started = asyncio.Event()
+    research_stopped = asyncio.Event()
+
+    async def run_research(*args: object) -> None:
+        research_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            research_stopped.set()
+
+    monkeypatch.setattr(main.research_worker, "run", run_research)
     drained: list[bool] = []
     closed: list[bool] = []
     started = asyncio.Event()
@@ -263,6 +276,11 @@ async def test_api_lifespan_closes_redis_after_embedded_worker_drains(
         "settings",
         SimpleNamespace(
             worker_run_in_api_process=True,
+            research_trials_enabled=research,
+            live_trading_enabled=False,
+            paper_trading_enabled=True,
+            paper_copy_enabled=True,
+            decision_history_enabled=True,
             redis_url="redis://redis.example:6379/0",
             dashboard_served_over_plain_http=False,
         ),
@@ -280,6 +298,10 @@ async def test_api_lifespan_closes_redis_after_embedded_worker_drains(
 
     async with main.lifespan(main.app):
         await started.wait()
+        if research:
+            await asyncio.wait_for(research_started.wait(), timeout=2)
 
+    assert research_started.is_set() == research
+    assert research_stopped.is_set() == research
     assert closed == [True]
     assert budget_events == ["configured", "closed"]

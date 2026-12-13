@@ -3633,6 +3633,20 @@ async def set_paper_trading_account_enabled(
     if account is None:
         raise PaperAccountControlNotFoundError("Paper account was not found.")
 
+    return await change_locked_account_enabled(
+        session, account, enabled=enabled, settings=settings, now=now
+    )
+
+
+async def change_locked_account_enabled(
+    session: AsyncSession,
+    account: PaperTradingAccount,
+    *,
+    enabled: bool,
+    settings: Settings,
+    now: datetime | None = None,
+) -> PaperTradingAccount:
+    """Apply the normal controls to one locked, identity-checked paper account."""
     resolved_now = now or datetime.now(UTC)
     if (
         enabled

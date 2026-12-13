@@ -14,6 +14,7 @@ from app.api.routes_health import router as health_router
 from app.api.routes_operations import router as operations_router
 from app.api.routes_ops import router as ops_router
 from app.api.routes_paper_trading import router as paper_trading_router
+from app.api.routes_research import router as research_router
 from app.api.routes_scores import router as scores_router
 from app.api.routes_trading import router as trading_router
 from app.api.routes_wallets import router as wallets_router
@@ -27,6 +28,8 @@ from app.integrations.hyperliquid_info_budget import (
 )
 from app.integrations.redis_client import close_redis_clients, get_redis
 from app.services.job_lock_service import JobLockAlreadyHeldError
+from app.services.research_trials import unavailable as research_unavailable
+from app.workers import research_worker
 from app.workers.monitor_worker import run_monitor_services
 
 settings = get_settings()
@@ -63,9 +66,16 @@ async def lifespan(app_instance: FastAPI):
             )
             logger.info("api background worker started")
 
+    research_task = None
+    if not research_unavailable(settings) and (factory := get_sessionmaker(settings)):
+        research_task = asyncio.create_task(research_worker.run(factory, settings))
+
     try:
         yield
     finally:
+        if research_task is not None:
+            research_task.cancel()
+            await asyncio.gather(research_task, return_exceptions=True)
         if stop_event is not None:
             stop_event.set()
         try:
@@ -108,6 +118,7 @@ app.include_router(events_router)
 app.include_router(operations_router)
 app.include_router(ops_router)
 app.include_router(scores_router)
+app.include_router(research_router)
 app.include_router(paper_trading_router)
 app.include_router(trading_router)
 

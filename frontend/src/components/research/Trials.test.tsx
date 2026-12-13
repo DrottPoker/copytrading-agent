@@ -1,0 +1,69 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { ConfirmProvider } from "@/components/ui/client";
+
+import { Trials } from "./Trials";
+
+const trial = {
+  id: "fake-id", kind: "B", status: "running", trialNumber: 1, registered: 1000, stage: "paper_pair",
+  totalWeeks: 1, currentWeek: 1, completedWeeks: 0, accounts: { control: "paper/a", waiting: "paper/b" },
+  lossBudgetUsd: "20", end: 604801000, due: 604801000, result: null,
+};
+const dashboard = { trials: [], engineering: ["ledger_reconciliation"], parityGaps: ["gap"], now: 10000 };
+
+function show(fetcher: ReturnType<typeof vi.fn>) {
+  vi.stubGlobal("fetch", fetcher);
+  render(<ConfirmProvider><Trials /></ConfirmProvider>);
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it("requires a loss budget and explicit confirmation before starting a paper pair", async () => {
+  let started = false;
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      started = true;
+      return Response.json(trial);
+    }
+    return Response.json({ ...dashboard, trials: started ? [trial] : [] });
+  });
+  show(fetcher);
+  const start = await screen.findByRole("button", { name: "Start trial" });
+  expect(start).toBeDisabled();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "B" } });
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "20" } });
+  fireEvent.click(start);
+  expect(started).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm study" }));
+  const link = await screen.findByRole("link", { name: "control · paper/a" });
+  expect(link).toHaveAttribute("href", "/research?account=paper%2Fa");
+  const posts = fetcher.mock.calls.filter(([,init]) => init?.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({ kind: "B", lossBudgetUsd: "20", confirmed: true });
+  expect(fetcher.mock.calls.every(([url]) => url.endsWith("/research/trials"))).toBe(true);
+});
+
+it("requires confirmation to cancel and keeps the outcome in the register", async () => {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") return Response.json({});
+    return Response.json({ ...dashboard, trials: [trial] });
+  });
+  show(fetcher);
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel trial" }));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "End trial" }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url.endsWith("/research/trials/fake-id/cancel"))).toBe(true));
+});
+
+it("keeps historical decisions visible when enrollment is disabled", async () => {
+  const result = { verdict: "continue_paper", reasons: ["best_week_dependency"], difference: "0.015",
+    intervals: { 2: { low: "-0.012", high: "0.03" } }, lossesUsd: { base: "10" } };
+  show(vi.fn(async () => Response.json({ ...dashboard, blocked: "Disabled",
+    trials: [{ ...trial, kind: "A", status: "complete", result }] })));
+  expect(await screen.findByText("Disabled")).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "20" } });
+  expect(screen.getByRole("button", { name: "Start trial" })).toBeDisabled();
+  expect(screen.getByText("best week dependency")).toBeInTheDocument();
+  expect(screen.getByText("-1.200 pp")).toBeInTheDocument();
+});

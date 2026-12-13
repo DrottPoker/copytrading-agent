@@ -1,0 +1,93 @@
+# Controlled trials
+
+Open Forskning, then Controlled trials (`/research/trials`). Use a private
+paper installation with a separate database. Set `RESEARCH_TRIALS_ENABLED=true`
+on its API and `DECISION_HISTORY_ENABLED=true` on the API and workers.
+Keep live trading off and paper trading and copying on. Synchronize configured
+paper accounts. Run scoring, allocation, copy, risk and funding as usual.
+Check the network, available public API capacity, storage and clock
+synchronization. Confirm a fresh score generation and selection frame before
+enrollment. The default installation keeps the register read-only.
+
+Choose one comparison and an absolute review budget in USD for $1,000 of
+simulated starting equity. The budget is an evaluation threshold. Existing
+risk controls still apply. Confirm the comparison and its account effects.
+One dashboard trial can run per database. The page can close after confirmation.
+It polls every 15 seconds while visible and displays the latest 50 registrations,
+including incomplete, cancelled and rejected runs. Retuning requires a fresh
+protocol and future observations.
+
+| Study | Candidate and control | Primary difference |
+|---|---|---|
+| A | Top ten and ranks 11 through 20 | Mean weekly net return |
+| B | Wait for minimum and standard opening | Seven-day net return |
+| C24 or C72 | Timed exit and follow source | Worst rolling 24-hour return |
+| D | Capped groups and equal weights | Worst weekly return |
+| E | Shrunk return and low cost, $1,000 tier | Mean weekly net return |
+
+## Paper pairs
+
+B and C create and enable two fresh paper accounts in one transaction.
+Follow both account links and check the last common sampling time. These
+are seven-day diagnostics using the existing paired report and its coverage,
+execution, cash and funding checks. One pair can never qualify for review.
+The review compares the largest marked dollar decline from a prior peak
+with the declared budget. The dashboard stops entries for the original
+account activations on completion, cancellation or recorded failure.
+Existing positions continue to follow exit rules. Check them manually.
+Check any changed account separately. A stopped API cannot enforce the end
+of a study, and disabling the feature pauses the scheduler. Cancel a run
+before disabling it. The standalone CLI still leaves its accounts running.
+
+## Forward comparisons
+
+A, D and E use public observations and never enroll trading accounts.
+Each protocol spans 18 seven-day blocks. Allow time between blocks for a
+fresh selection frame. One calibration week is followed by 12 validation
+weeks, a seven-day gap and four reserved weeks. The gap covers a full
+forward label. The dashboard hides returns through the final block.
+Each weekly selection uses only previously received data. D and E retain
+their frozen one-week lookbacks, including during sequential evaluation.
+The passive risk calibration expands over all prior completed blocks.
+No hyperparameters are fitted on forward returns.
+
+The observer uses the ranking study's five-minute common stream, next
+mark, costs, hourly funding and weekly flat reset. One BTC mark per batch
+also supports a passive price benchmark. Scale it by the square root of
+past candidate squared equity changes divided by past squared BTC changes,
+capped at one. Use the same round-trip cost assumption, no funding on the
+passive price proxy and zero return on cash. A missing risk estimate
+blocks a positive review. BTC weekly price moves above 1%, below -1%
+and the rest define three rough regimes. These labels cannot establish
+statistical independence.
+
+- Require 100 observed closures of previously opened source positions
+  in the candidate during validation. A flip closes one lifecycle.
+  Ignore inherited inventory, partial reductions and terminal reserves.
+  Require at least two BTC regimes. A missing required selected path
+  invalidates the run. D and E also flag historical exclusions above 10%.
+- Resample paired validation weeks together, with 5,000 deterministic
+  circular block draws for each of one, two and four weeks. Report 95%
+  percentile intervals with both tails divided by the registration number
+  to account for earlier trials. Require every lower bound above zero,
+  width at most five percentage points and sufficient tail resolution.
+  This screen cannot correct for unregistered tuning.
+- Require positive net and incremental results in validation and the
+  holdout separately. For D re-evaluate the difference of the two minima.
+  For E two consecutive nonpositive differences within either block
+  trigger simplification. Across scored weeks, repeat without the best
+  candidate week and with the best contributor's weight in cash in both
+  arms. Keep every other weight fixed.
+- Stress both arms with doubled modeled slippage, added p95 observed
+  fill-to-receipt delay rounded up to a batch, and unavailable increases
+  on every fifth batch. Reductions remain available. Track cumulative
+  dollar peak losses with fixed weekly capital. These are execution
+  proxies. Actual depth, slippage, rejection and recovery evidence still
+  require separate verification before any real-funds decision.
+
+The register reports incomplete evidence, simplification, continued paper
+testing or an engineering review. Check unexplained ledger differences,
+current parity gaps, fresh reconciliation, alerts and documented recovery
+drills for rejection, stale marks, disconnects, pending orders and close-all.
+None of these human checks can be cleared by a statistical result.
+No dashboard study can authorize live trading.

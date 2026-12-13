@@ -143,6 +143,11 @@ Pages:
 - `/research` (Forskning) compares paper accounts and experiments and
   opens the selected account's controls and detailed results.
   `/paper-trading` and old Trading links to known paper accounts redirect here.
+- `/research/trials` starts, tracks and reviews [controlled trials](controlled-trials.md).
+  The opt-in dashboard uses `GET /research/trials`, `POST /research/trials`
+  and `POST /research/trials/{id}/cancel`. The start request requires a
+  UUID requestId, a supported kind, a lossBudgetUsd and confirmed=true.
+  Retrying the same enrollment with the same ID returns the existing trial.
 - `/research/studies` displays the local JSON reports for studies A through E.
 - `/activity`: the live event stream. `/live-feed` redirects here.
 - `/wallets` and `/wallets/[address]`: the wallet pool, archived wallets, and

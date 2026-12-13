@@ -12,6 +12,8 @@ from app.services.decision_study import millis, number
 from app.services.fill_import_service import external_fill_id
 from app.services.live_exchange_fetch import fetch_live_fills_by_time, fetch_live_funding_by_time
 from app.services.live_exchange_parsing import parse_live_funding_payment
+from app.services.paper_funding import fetch_rates
+from app.services.ranking_study import HOUR
 from app.services.risk_quotes import QuoteCache
 
 
@@ -119,6 +121,26 @@ async def observe(
         "marks": marks,
         "missingQuotes": sorted(coins - set(marks)),
     }
+
+
+async def ranking_observation(
+    client: HyperliquidClient, header: dict[str, Any], through: int, last: int, coins: set[str]
+) -> dict[str, Any]:
+    since = max(header["start"], through - 1000)
+    batch = await observe(client, header, since, coins)
+    now = batch["through"]
+    if now <= through:
+        raise ValueError("Observation time did not advance")
+    # Read the settled rate on the first two passes after each UTC hour.
+    hour = now // HOUR * HOUR
+    if coins and hour > header["start"] and now - hour <= 2 * header["intervalMs"]:
+        when = datetime.fromtimestamp(hour / 1000, UTC)
+        rates = await fetch_rates(client, {c: when for c in sorted(coins)})
+        batch["rates"] = {str(hour): {c: r[when] for c, r in rates.items() if when in r}}
+    batch["observed"] = clock()
+    if batch["observed"] <= last or batch["observed"] < now:
+        raise ValueError("Invalid receipt clock")
+    return batch
 
 
 async def paper_orders(

@@ -228,7 +228,10 @@ async def test_observer_resumes_only_the_frozen_universe_without_database(tmp_pa
     monkeypatch.setattr(cli, "get_settings", lambda: None)
     monkeypatch.setattr(cli, "HyperliquidClient", lambda _: nullcontext())
     monkeypatch.setattr(cli, "clock", lambda: batch(len(calls) - 1)["observed"])
-    monkeypatch.setattr(cli, "observe", read)
+    from app.services import study_observer
+
+    monkeypatch.setattr(study_observer, "clock", cli.clock)
+    monkeypatch.setattr(study_observer, "observe", read)
     await cli.observe_week(filename, once=True)
     await cli.observe_week(filename, once=True)
     assert calls == [(START, set()), (START + 4000, {"BTC"})]

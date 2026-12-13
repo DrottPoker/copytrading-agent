@@ -2172,3 +2172,32 @@ class PaperRecoveryCursor(Base):
     discovered: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     duplicates: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     stalled_passes: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class ResearchTrial(Base, TimestampMixin, UpdatedAtMixin):
+    __tablename__ = "research_trials"
+    __table_args__ = (
+        Index(
+            "uq_one_running_trial",
+            "status",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    status: Mapped[str] = mapped_column(Text)
+    protocol: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    fingerprint: Mapped[str] = mapped_column(Text)
+    progress: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class ResearchRecord(Base):
+    __tablename__ = "research_records"
+
+    trial_id: Mapped[UUID] = mapped_column(ForeignKey("research_trials.id"), primary_key=True)
+    week: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    fingerprint: Mapped[str] = mapped_column(Text)
