@@ -1,0 +1,143 @@
+"""Study A. Enroll a full pool, record one public stream and compare portfolios offline."""
+
+import argparse
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+
+from app.cli.decision_study import append, records
+from app.core.config import get_settings
+from app.db.session import get_sessionmaker
+from app.integrations.hyperliquid_client import HyperliquidClient
+from app.services.decision_history import canonical
+from app.services.decision_study import freeze_study
+from app.services.paper_funding import fetch_rates
+from app.services.ranking_study import HOUR, WEEK, eligibility, protocol, report, validate
+from app.services.study_observer import clock, observe
+
+
+async def enroll(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    factory = get_sessionmaker(settings)
+    if not factory:
+        raise ValueError("Enrollment requires recorded decision history")
+    async with factory() as session:
+        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        header = await freeze_study(
+            session,
+            start=datetime.now(UTC),
+            horizon=timedelta(milliseconds=WEEK),
+            interval=args.interval_seconds,
+            controls=0,
+            seed=args.seed,
+            ranked_universe=True,
+        )
+    header["ranking"] = protocol(
+        header,
+        fee_bps=settings.paper_copy_fee_rate * 10000,
+        slippage_bps=settings.paper_copy_slippage_bps,
+    )
+    validate(header)
+    blocked = [w for w in header["ranking"]["ranked"] if eligibility(header, w)]
+    fingerprint = append(args.file, header)
+    print(
+        canonical(
+            {
+                "manifest": fingerprint,
+                "wallets": len(header["ranking"]["ranked"]),
+                "ineligibleEvidence": blocked,
+                "end": header["end"],
+            }
+        )
+    )
+
+
+async def observe_week(path: Path, *, once: bool) -> None:
+    stream = records(path)
+    header, previous = next(stream)
+    validate(header)
+    coins: set[str] = set()
+    through = last = header["start"]
+    for batch, fingerprint in stream:
+        previous = fingerprint
+        through, last = batch["through"], batch["observed"]
+        coins.update(fill["coin"] for r in batch.get("wallets", {}).values() for fill in r["fills"])
+    if through >= header["end"]:
+        return
+    if clock() >= header["end"]:
+        print(append(path, {"through": header["end"], "observed": clock()}, previous))
+        return
+    async with HyperliquidClient(get_settings()) as client:
+        while through < header["end"]:
+            if clock() >= header["end"]:
+                print(append(path, {"through": header["end"], "observed": clock()}, previous))
+                return
+            since = max(header["start"], through - 1000)
+            batch = await observe(client, header, since, coins)
+            now = batch["through"]
+            if now <= through:
+                raise ValueError("Observation time did not advance")
+            # Read the settled rate on the first two passes after each UTC hour.
+            hour = now // HOUR * HOUR
+            if coins and hour > header["start"] and now - hour <= 2 * header["intervalMs"]:
+                when = datetime.fromtimestamp(hour / 1000, UTC)
+                rates = await fetch_rates(client, {c: when for c in sorted(coins)})
+                batch["rates"] = {str(hour): {c: r[when] for c, r in rates.items() if when in r}}
+            batch["observed"] = clock()
+            if batch["observed"] <= last or batch["observed"] < now:
+                raise ValueError("Invalid receipt clock")
+            last = batch["observed"]
+            through = now
+            previous = append(path, batch, previous)
+            print(previous, flush=True)
+            if once or through >= header["end"]:
+                return
+            if last - through > header["intervalMs"]:
+                raise ValueError("Collection exceeded the frozen interval. Check API capacity.")
+            wake = min(through + header["intervalMs"], header["end"])
+            await asyncio.sleep(max(0, wake - clock()) / 1000)
+
+
+def offline(paths: list[Path]) -> dict[str, Any]:
+    def weeks():
+        for path in paths:
+            stream = records(path)
+            header, _ = next(stream)
+            yield header, (row for row, _ in stream)
+
+    return report(weeks())
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    freeze = commands.add_parser("freeze")
+    freeze.add_argument("--seed", type=int, default=7)
+    freeze.add_argument("--interval-seconds", type=int, default=300)
+    freeze.add_argument("--file", type=Path, required=True)
+    collect = commands.add_parser("observe")
+    collect.add_argument("--file", type=Path, required=True)
+    collect.add_argument("--once", action="store_true")
+    compare = commands.add_parser("report")
+    compare.add_argument("files", type=Path, nargs="+")
+    compare.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.command == "freeze":
+        asyncio.run(enroll(args))
+    elif args.command == "observe":
+        asyncio.run(observe_week(args.file, once=args.once))
+    else:
+        result = offline(args.files)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(canonical(result) + "\n")
+            print(canonical(result["comparisons"]))
+        else:
+            print(canonical(result))
+
+
+if __name__ == "__main__":
+    main()

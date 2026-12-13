@@ -6,6 +6,12 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Ranking study
+
+Freeze weekly eligible ranks and 1,000 seeded control portfolios. Compare
+net return and drawdown offline using shared delayed observations. Report
+missing evidence and differences between active wallets and the top ten.
+
 ### Execution attribution
 
 Engine `2026-12-13.1` adds a decision-time deadline for paper and live

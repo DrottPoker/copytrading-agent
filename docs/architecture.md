@@ -1126,6 +1126,15 @@ unresolved trades and absent entries. The ranking is fixed before checking
 coverage. Missing top outcomes suppress the top return. Incomplete pool
 coverage suppresses the seeded random comparison.
 
+The [ranking study](development.md#ranking-study) reuses the decision
+frame and hash chain with a separate protocol. It freezes every eligible
+rank independently of active subscriptions. One public observer collects
+fills, marks, oracle prices and market funding for all groups. Offline
+replay streams each week once, computes a delayed equity path per wallet
+and combines synchronized paths for the two rank groups and 1,000 frozen
+draws. No portfolio requires its own worker. This diagnostic never changes
+production selection, sizing or trading state.
+
 Deeper fill history exists outside the API. Hyperliquid publishes node data in
 the requester-pays S3 bucket `hl-mainnet-node-data`: `node_fills_by_block` has
 every fill grouped by block with the trading wallet's address, and the older
