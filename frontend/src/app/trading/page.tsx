@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
 import { TradingWorkspace } from "@/components/trading/TradingWorkspace";
 import { getPaperTradingSummary, getTradingAccounts } from "@/lib/api";
@@ -12,14 +13,21 @@ export default async function TradingPage({
   searchParams?: Promise<{ account?: string | string[]; create?: string | string[] }>;
 }) {
   const params = await searchParams;
+  const account = firstParam(params?.account);
+  if (firstParam(params?.create) === "paper") redirect("/research?create=paper");
   const [summary, tradingAccounts] = await Promise.all([
-    getPaperTradingSummary({ includeMarketPrices: false, recentFillLimit: 250 }),
+    getPaperTradingSummary({ includeMarketPrices: false, recentFillLimit: 1 }),
     getTradingAccounts(),
   ]);
+  if (account && summary.accounts.some((item) => item.key === account)) {
+    redirect(`/research?account=${encodeURIComponent(account)}`);
+  }
   return (
     <TradingWorkspace
-      initialAccountKey={firstParam(params?.account)}
-      initialCreate={firstParam(params?.create) === "paper"}
+      key={account}
+      accountType="live"
+      initialAccountKey={account}
+      initialCreate={false}
       initialSummary={summary}
       initialTradingAccounts={tradingAccounts}
     />

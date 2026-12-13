@@ -59,6 +59,7 @@ describe("AppShell", () => {
     expect(within(navigation).getByText("Monitor")).toBeInTheDocument();
     expect(within(navigation).getByText("Research")).toBeInTheDocument();
     expect(within(navigation).getByRole("link", { name: "Trading" })).toHaveAttribute("aria-current", "page");
+    expect(within(navigation).getByRole("link", { name: "Forskning" })).toHaveAttribute("href", "/research");
     expect(await screen.findByText("PAPER")).toBeInTheDocument();
     expect(screen.getByText("mainnet")).toBeInTheDocument();
     expect(await screen.findByText("Wallet scoring")).toBeInTheDocument();

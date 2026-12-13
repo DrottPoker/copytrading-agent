@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       { destination: "/trading", permanent: false, source: "/accounts" },
-      { destination: "/trading", permanent: false, source: "/paper-trading" },
+      { destination: "/research", permanent: false, source: "/paper-trading" },
       { destination: "/activity", permanent: false, source: "/live-feed" },
       { destination: "/system", permanent: false, source: "/ops" },
       { destination: "/system?tab=database", permanent: false, source: "/database" },

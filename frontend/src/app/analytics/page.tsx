@@ -75,7 +75,7 @@ export default async function AnalyticsPage({
 }) {
   const params = await searchParams;
   const cookieStore = await cookies();
-  // An account in the link wins; otherwise the account last selected on the trading page.
+  // An account in the link wins; otherwise the account last selected in Forskning.
   const account =
     firstParam(params?.account) ?? accountFromCookie(cookieStore.get(SELECTED_ACCOUNT_COOKIE)?.value);
   const period = parseAnalyticsPeriod(firstParam(params?.period));
@@ -130,12 +130,12 @@ function PaperSection({ paper, scope }: { paper: AnalyticsPaper | null; scope: A
         <Callout
           title="No paper account yet"
           action={
-            <LinkButton href="/trading?create=paper" size="sm">
+            <LinkButton href="/research?create=paper" size="sm">
               Create a paper account
             </LinkButton>
           }
         >
-          Copying is measured per paper account. Create one on the Trading page to start.
+          Copying is measured per paper account. Create one in Forskning to start.
         </Callout>
       )}
     </section>
@@ -343,7 +343,7 @@ function copyingNotes(copying: AnalyticsCopying): Array<{ text: string; tone?: T
     });
   }
   if (copying.manualCloseCount > 0) {
-    notes.push({ text: `${pluralize(copying.manualCloseCount, "manual close")} from the trading page.` });
+    notes.push({ text: `${pluralize(copying.manualCloseCount, "manual close")} from Forskning.` });
   }
   const timeLimitCloses = copying.timeLimitCloseCount ?? 0;
   if (timeLimitCloses > 0) {

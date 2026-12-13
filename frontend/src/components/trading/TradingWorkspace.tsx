@@ -1,8 +1,10 @@
 "use client";
 
-import { Play, Plus, RotateCw, Square } from "lucide-react";
+import { FlaskConical, Play, Plus, RotateCw, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { ResearchAccounts } from "@/components/research/ResearchAccounts";
+import { ResearchNav } from "@/components/research/ResearchNav";
 import { Menu, RefreshControl, TimeAgo, useConfirm, type MenuItem } from "@/components/ui/client";
 import {
   Badge,
@@ -34,7 +36,6 @@ import {
   accountSummaryFor,
   buildAccountOptions,
   buildAccountView,
-  latestUpdatedAt,
 } from "@/lib/trading/accounts";
 import { buildLiveCopyDecisionActivities, liveCloseAllWarning } from "@/lib/trading/live";
 import { parityAcknowledgement } from "@/lib/trading/parity";
@@ -55,7 +56,7 @@ import {
   buildSourceMetadata,
   sumNumbers,
 } from "@/lib/trading/sources";
-import type { AccountOption, AccountSummary, CopySourceRow, PositionRow } from "@/lib/trading/types";
+import type { AccountOption, AccountSummary, AccountType, CopySourceRow, PositionRow } from "@/lib/trading/types";
 import type { PaperAccountPerformanceResponse, PaperTradingSummaryResponse } from "@/types/paper";
 import type { LiveCloseAllResponse, TradingAccount, TradingAccountsResponse } from "@/types/trading";
 
@@ -83,16 +84,20 @@ const CLOSED_TRADE_LIMIT = 200;
 type AccountAction = "start" | "stop" | "disable" | "close-all-and-stop" | "delete" | "reset" | "reconcile";
 
 export function TradingWorkspace({
+  accountType,
   initialAccountKey,
   initialCreate,
   initialSummary,
   initialTradingAccounts,
 }: {
+  accountType: AccountType;
   initialAccountKey: string | null;
   initialCreate: boolean;
   initialSummary: PaperTradingSummaryResponse;
   initialTradingAccounts: TradingAccountsResponse;
 }) {
+  const research = accountType === "paper";
+  const emptyDraft = useMemo(() => ({ ...DEFAULT_CREATE_DRAFT, accountType }), [accountType]);
   const confirm = useConfirm();
   const [summary, setSummary] = useState(initialSummary);
   const [tradingAccounts, setTradingAccounts] = useState(initialTradingAccounts);
@@ -105,14 +110,17 @@ export function TradingWorkspace({
   const [closingPositionId, setClosingPositionId] = useState<string | null>(null);
   const [closingSource, setClosingSource] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<CreateAccountDraft>(DEFAULT_CREATE_DRAFT);
+  const [draft, setDraft] = useState<CreateAccountDraft>(emptyDraft);
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const draftLoaded = useRef(false);
+  const [draftLoaded, setDraftLoaded] = useState(false);
 
-  const options = useMemo(() => buildAccountOptions(summary, tradingAccounts), [summary, tradingAccounts]);
+  const options = useMemo(
+    () => buildAccountOptions(summary, tradingAccounts).filter((option) => option.accountType === accountType),
+    [accountType, summary, tradingAccounts],
+  );
   const selected = useMemo(
-    () => options.find((option) => option.key === selectedKey) ?? options[0] ?? null,
+    () => selectedKey ? options.find((option) => option.key === selectedKey) ?? null : options[0] ?? null,
     [options, selectedKey],
   );
   const selectedPaperKey = selected?.accountType === "paper" ? selected.key : null;
@@ -124,32 +132,28 @@ export function TradingWorkspace({
   // Restore the last selected account and an unfinished create form after the first render.
   useEffect(() => {
     setLastRefreshAt(new Date());
-    if (initialAccountKey) {
-      // An account opened by link becomes the selected one, also for analytics.
-      rememberSelectedAccount(initialAccountKey);
-    } else {
-      const stored = readRememberedAccount();
-      if (stored) {
-        setSelectedKey(stored);
-        // Selections from before the cookie existed become the analytics default too.
-        rememberSelectedAccount(stored);
-      }
+    if (!initialAccountKey) {
+      const stored = readRememberedAccount(accountType);
+      const available = research ? initialSummary.accounts : initialTradingAccounts.accounts.filter((a) => a.accountType === "live");
+      if (stored && available.some((item) => item.key === stored)) setSelectedKey(stored);
     }
-    const storedDraft = readCreateDraft();
-    setDraft(initialCreate ? { ...storedDraft, accountType: "paper", open: true } : storedDraft);
-    draftLoaded.current = true;
-  }, [initialAccountKey, initialCreate]);
+    const storedDraft = readCreateDraft(accountType);
+    setDraft(initialCreate && research ? { ...storedDraft, open: true } : storedDraft);
+    setDraftLoaded(true);
+  }, [accountType, initialAccountKey, initialCreate, initialSummary, initialTradingAccounts, research]);
+
+  const resolvedKey = selected?.key;
+  useEffect(() => {
+    if (resolvedKey && resolvedKey === selectedKey) rememberSelectedAccount(resolvedKey, accountType);
+  }, [accountType, resolvedKey, selectedKey]);
 
   useEffect(() => {
-    if (draftLoaded.current) {
-      writeCreateDraft(draft);
-    }
-  }, [draft]);
+    if (draftLoaded) writeCreateDraft(draft);
+  }, [draft, draftLoaded]);
 
   const selectAccount = useCallback((key: string) => {
     setSelectedKey(key);
     setActionError(null);
-    rememberSelectedAccount(key);
     const url = new URL(window.location.href);
     url.searchParams.set("account", key);
     url.searchParams.delete("create");
@@ -159,20 +163,28 @@ export function TradingWorkspace({
   const refresh = useCallback(async () => {
     setConnection("refreshing");
     try {
-      const [paper, live] = await Promise.all([
+      const [paper, live] = await Promise.allSettled([
         apiRequest<PaperTradingSummaryResponse>("/paper-trading", {
-          params: { closed_trade_limit: SUMMARY_LIMIT, recent_fill_limit: SUMMARY_LIMIT },
+          params: {
+            closed_trade_limit: research ? SUMMARY_LIMIT : 1,
+            recent_fill_limit: research ? SUMMARY_LIMIT : 1,
+            include_market_prices: research,
+          },
         }),
-        apiRequest<TradingAccountsResponse>("/trading/accounts"),
+        research ? null : apiRequest<TradingAccountsResponse>("/trading/accounts"),
       ]);
-      setSummary(paper);
-      setTradingAccounts(live);
+      if (paper.status === "fulfilled") setSummary(paper.value);
+      if (live.status === "fulfilled" && live.value) setTradingAccounts(live.value);
+      if (paper.status === "rejected" || live.status === "rejected") {
+        setConnection("offline");
+        return;
+      }
       setLastRefreshAt(new Date());
       setConnection("live");
     } catch {
       setConnection("offline");
     }
-  }, []);
+  }, [research]);
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -229,6 +241,8 @@ export function TradingWorkspace({
       returnsPaperSummary: boolean,
       body?: unknown,
     ) => {
+      const prefix = research ? "/paper-trading/" : "/trading/";
+      if (!path.startsWith(prefix)) throw new Error("Action unavailable in this workspace.");
       const payload = await apiRequest<unknown>(path, { body, fallback, method });
       if (returnsPaperSummary && payload) {
         setSummary(payload as PaperTradingSummaryResponse);
@@ -237,7 +251,7 @@ export function TradingWorkspace({
       await Promise.all([refresh(), refreshPerformance()]);
       return payload;
     },
-    [refresh, refreshPerformance],
+    [refresh, refreshPerformance, research],
   );
 
   const runAccountAction = useCallback(
@@ -299,6 +313,9 @@ export function TradingWorkspace({
         if (kind === "delete") {
           await mutate(`${base}/${key}`, "DELETE", "Archive account failed", false);
           setSelectedKey(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete("account");
+          window.history.replaceState(null, "", url.toString());
         } else if (kind === "reconcile") {
           await mutate(`/trading/accounts/${key}/reconcile`, "POST", "Reconcile account failed", false);
         } else {
@@ -387,7 +404,7 @@ export function TradingWorkspace({
   );
 
   const createAccount = useCallback(async () => {
-    if (creating) {
+    if (creating || draft.accountType !== accountType) {
       return;
     }
     const balance = Number(draft.startingBalance);
@@ -436,14 +453,14 @@ export function TradingWorkspace({
         });
         selectAccount(created.key);
       }
-      setDraft(DEFAULT_CREATE_DRAFT);
+      setDraft(emptyDraft);
       await refresh();
     } catch (error) {
       setCreateError(errorMessage(error, "Create account failed."));
     } finally {
       setCreating(false);
     }
-  }, [creating, draft, refresh, selectAccount, summary.accounts]);
+  }, [accountType, creating, draft, emptyDraft, refresh, selectAccount, summary.accounts]);
 
   const performance = paperPerformance?.accountKey === selectedPaperKey ? paperPerformance : null;
   const view = useMemo(
@@ -503,8 +520,8 @@ export function TradingWorkspace({
     });
   }, [selected, summary, tradingAccounts]);
   const summaries = useMemo(
-    () => options.map((option) => accountSummaryFor(option, tradingAccounts)),
-    [options, tradingAccounts],
+    () => research ? [] : options.map((option) => accountSummaryFor(option, tradingAccounts)),
+    [options, research, tradingAccounts],
   );
   const paperAllocationUsd =
     selected?.accountType === "paper" && selected.paper.equityUsd !== null
@@ -516,13 +533,15 @@ export function TradingWorkspace({
       : null;
   const attribution = selected?.accountType === "paper" ? performance?.attribution : null;
 
-  const updatedAt = latestUpdatedAt(summary, tradingAccounts);
+  const updatedAt = research ? summary.updatedAt : tradingAccounts.updatedAt;
 
   return (
     <>
       <PageHeader
-        title="Trading"
-        description="Paper and live accounts that copy the top ranked wallets. Pick an account to see its positions, sources, and history."
+        title={research ? "Forskning" : "Trading"}
+        description={research
+          ? "Compare paper accounts and experiments with simulated capital."
+          : "Live accounts only. Starting an account allows real orders on Hyperliquid."}
         actions={
           <>
             {connection === "offline" ? <StatusDot tone="negative" label="Connection lost, retrying" /> : null}
@@ -536,22 +555,37 @@ export function TradingWorkspace({
               className={buttonClass({ size: "sm" })}
               onClick={() => {
                 setCreateError(null);
-                setDraft({ ...DEFAULT_CREATE_DRAFT, open: true });
+                setDraft({ ...emptyDraft, open: true });
               }}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              New account
+              {research ? "New paper account" : "New live account"}
             </button>
+            {research ? (
+              <button
+                type="button"
+                className={buttonClass({ size: "sm", variant: "primary" })}
+                onClick={() => {
+                  setCreateError(null);
+                  setDraft({ ...emptyDraft, copyRules: "experiment", open: true });
+                }}
+              >
+                <FlaskConical className="size-3.5" aria-hidden="true" />
+                New experiment
+              </button>
+            ) : null}
           </>
         }
       />
+
+      {research ? <ResearchNav active="accounts" /> : null}
 
       <CreateAccountDialog
         draft={draft}
         error={createError}
         isSubmitting={creating}
         liveTradingEnabled={tradingAccounts.liveTradingEnabled}
-        onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+        onChange={(patch) => setDraft((current) => ({ ...current, ...patch, accountType }))}
         onClose={() => {
           if (!creating) {
             setDraft((current) => ({ ...current, open: false }));
@@ -566,29 +600,26 @@ export function TradingWorkspace({
         onSubmit={() => void createAccount()}
       />
 
-      {options.length === 0 || !selected || !view ? (
+      {options.length > 0 ? (
+        research ? (
+          <ResearchAccounts accounts={summary.accounts} onSelect={selectAccount} selectedKey={selected?.key ?? null} />
+        ) : (
+          <AccountSwitcher onSelect={selectAccount} selectedKey={selected?.key ?? null} summaries={summaries} />
+        )
+      ) : null}
+
+      {!selected || !view ? (
         <section className="rounded-lg border border-line bg-surface">
-          <EmptyState
-            title="No trading accounts"
-            action={
-              <button
-                type="button"
-                className={buttonClass({ variant: "primary" })}
-                onClick={() => setDraft({ ...DEFAULT_CREATE_DRAFT, open: true })}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Create a paper account
-              </button>
-            }
-          >
-            A paper account copies the top ranked wallets with simulated money against the real order book. Start with
-            paper; live accounts need LIVE_TRADING_ENABLED on the server.
+          <EmptyState title={options.length ? "Account unavailable" : research ? "No paper accounts" : "No live accounts"}>
+            {options.length
+              ? "Select an available account to continue."
+              : research
+                ? "Create a paper account to test the standard copy rules or choose an experiment."
+                : "Create a live account to connect a wallet. New accounts start disabled."}
           </EmptyState>
         </section>
       ) : (
         <>
-          <AccountSwitcher onSelect={selectAccount} selectedKey={selected.key} summaries={summaries} />
-
           {actionError ? <Callout tone="negative" title="The action failed">{actionError}</Callout> : null}
 
           <AccountHeader
@@ -803,7 +834,7 @@ function AccountSwitcher({
   summaries,
 }: {
   onSelect: (key: string) => void;
-  selectedKey: string;
+  selectedKey: string | null;
   summaries: AccountSummary[];
 }) {
   return (
@@ -889,6 +920,7 @@ function AccountHeader({
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="text-base font-semibold">{option.label}</h2>
+          <Badge tone={accountKind(summary).tone}>{accountKind(summary).label}</Badge>
           <StatusDot
             tone={summary.stateTone}
             pulse={summary.state === "trading"}

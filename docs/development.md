@@ -183,6 +183,17 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
   warnings remain visible. Inspect per-wallet issues and cohort coverage.
   Group means require complete coverage. A partial window is provisional.
 
+## Viewing research in the dashboard
+
+Use Forskning (`/research`) for paper accounts and experiments. Trading
+(`/trading`) controls live accounts. The Study reports tab opens the JSON
+output of the commands below. For A, D and E use the report's `--output`
+file. For B and C save stdout from the report command as UTF-8 JSON.
+The viewer accepts one report up to 32 MB. It displays the published
+comparisons locally without uploading, storing or verifying the underlying
+observations. Use the CLI to check the original evidence. Opening a report
+never starts a study, modifies accounts or authorizes trading.
+
 ## Ranking study
 
 Study A isolates selection on a delayed public stream. Use the dedicated

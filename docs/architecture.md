@@ -447,9 +447,11 @@ Current pages:
 
 - `/`: Overview with accounts, the wallet pipeline, items that need attention,
   background jobs, top ranked wallets, and recent events.
-- `/trading`: one paper or live account at a time, with positions, copy
-  sources, history, and account actions. `/accounts` and `/paper-trading`
-  redirect here.
+- `/trading` manages live accounts. `/accounts` redirects here.
+- `/research` (Forskning) manages paper accounts and experiments.
+  `/paper-trading` redirects here. Trading redirects legacy paper creation
+  and known paper account links to Forskning.
+- `/research/studies` reads CLI comparison reports in the browser.
 - `/activity`: the realtime event stream. `/live-feed` redirects here.
 - `/wallets`: the wallet pool and archived wallets.
 - `/wallets/[address]`: score explanation, current account state, performance
@@ -490,8 +492,8 @@ endpoint returns pre-aggregated rows so the dashboard can render pool coverage,
 score buckets, opportunity and risk wallet lists, 30D source and coin
 performance, freshness checks, and the paper sections for that one account and
 period without issuing many browser-side API requests. Without a known account
-it describes the oldest paper account, the first one the Trading page lists.
-The dashboard sends the account last selected on the Trading page, which it
+it describes the oldest paper account, the first one Forskning lists.
+The dashboard sends the account last selected in Forskning or Analytics, which it
 keeps in local storage and in the `copyagent_selected_account` cookie so the
 server-rendered page can read it.
 
@@ -1632,16 +1634,16 @@ reductions and exits and rendered as `reduce only`. Entry readiness separately
 determines whether an empty slotted source is `waiting_for_trades` or
 `entries_paused`.
 Paper account `enabled` is database runtime state after the account has been
-created through the dashboard or API. The Trading page can create paper
-accounts with a selected USD starting balance and live accounts with a wallet
+created through the dashboard or API. Forskning creates paper accounts
+with a selected USD starting balance. Trading creates live accounts with a wallet
 name, optional wallet address, and optional vault address. Empty wallet address
 fields use and save `HYPERLIQUID_WALLET_ADDRESS`. Live account keys are
 generated internally from the wallet route, so the display name can change
-without creating a duplicate route. New accounts start disabled and reconcile
+without creating a duplicate route. New live accounts start disabled and reconcile
 the exchange wallet snapshot immediately so equity, balance, and open live
 positions are visible before trading is started. The live exchange sync
 figure can also manually refresh the selected live account snapshot. The
-Trading page adapts paper and live account sources into the same account view
+shared workspace adapts paper and live account sources into the same account view
 model (`lib/trading/accounts.ts`), so the same panels and tables render the
 selected account. `components/trading/TradingWorkspace.tsx` owns refresh,
 account selection, lifecycle actions, confirmations, and create-account
@@ -1654,7 +1656,7 @@ account's full external cash-flow ledger independently from the four-second
 account summary refresh. It has no manual action and reloads whenever the
 account's normal automatic reconciliation advances `lastReconciledAt`.
 `components/trading/PerformanceChart.tsx` owns the interactive SVG chart and
-`lib/trading/performance.ts` the closed-trade statistics. The Trading page
+`lib/trading/performance.ts` the closed-trade statistics. Each workspace
 can change enabled state for one account without disabling other accounts.
 Disabled paper accounts are excluded from new entries and adds, but are still
 included when an existing open position for the source needs a reduce or exit
@@ -2329,10 +2331,13 @@ counts fills and funding after the account's last balance reset.
 Discovery candidate source metrics use explicit unit-bearing database columns:
 `source_account_value_usd`, `source_pnl_usd`, and `source_roi_pct`.
 
-The Trading page is a client component that polls the paper summary API for
-paper marks, paper unrealized PnL, and source-wallet paper PnL, and the generic
-trading account API for live accounts, live positions, recent live fills, live
-order attempts, and live copy decisions. The selected account owns every view
+Both routes set a fixed account type on the shared workspace. Selection,
+draft restoration and write paths stay within that type. Only paper
+selections update the analytics cookie. Forskning loads the paper summary
+and selected performance without fetching live accounts. Trading loads
+live account data and a reduced paper summary for shared source allocations,
+labels and monitoring. A failed source refresh leaves live updates available.
+The selected account owns every view
 model, so accounts, copy sources, source history, open positions, closed
 trades, and executions are never mixed across paper and live rows or across
 accounts. Live source history derives realized PnL from all-time source

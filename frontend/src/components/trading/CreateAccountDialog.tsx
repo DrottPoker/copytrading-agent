@@ -80,15 +80,23 @@ export function draftExperimentProblem(draft: CreateAccountDraft): string | null
 const DRAFT_STORAGE_KEY = "copyagent.accounts.createAccountDraft";
 
 /** Keeps an unfinished account form across reloads in the same tab. */
-export function readCreateDraft(): CreateAccountDraft {
+export function readCreateDraft(accountType: CreateAccountDraft["accountType"] = "paper"): CreateAccountDraft {
+  const empty = { ...DEFAULT_CREATE_DRAFT, accountType };
   try {
-    const raw = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    const key = `${DRAFT_STORAGE_KEY}.${accountType}`;
+    const saved = window.sessionStorage.getItem(key);
+    const raw = saved ?? window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
     if (!raw) {
-      return DEFAULT_CREATE_DRAFT;
+      return empty;
     }
     const parsed = JSON.parse(raw) as Partial<CreateAccountDraft>;
+    if (parsed.accountType !== accountType) return empty;
+    if (!saved) {
+      window.sessionStorage.setItem(key, raw);
+      window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    }
     return {
-      accountType: parsed.accountType === "live" ? "live" : "paper",
+      accountType,
       copyRules: parsed.copyRules === "experiment" ? "experiment" : "live",
       experimentShareCrossMarket: parsed.experimentShareCrossMarket === true,
       experimentWaitForMinimum: parsed.experimentWaitForMinimum === true,
@@ -106,16 +114,17 @@ export function readCreateDraft(): CreateAccountDraft {
         typeof parsed.startingBalance === "string" ? parsed.startingBalance : DEFAULT_CREATE_DRAFT.startingBalance,
     };
   } catch {
-    return DEFAULT_CREATE_DRAFT;
+    return empty;
   }
 }
 
 export function writeCreateDraft(draft: CreateAccountDraft) {
   try {
+    const key = `${DRAFT_STORAGE_KEY}.${draft.accountType}`;
     if (draft.open) {
-      window.sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+      window.sessionStorage.setItem(key, JSON.stringify(draft));
     } else {
-      window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+      window.sessionStorage.removeItem(key);
     }
   } catch {
     // Session storage is optional.
@@ -152,8 +161,12 @@ export function CreateAccountDialog({
     <Dialog
       open={draft.open}
       onClose={onClose}
-      title="New trading account"
-      description="Accounts start stopped. Start one when you are ready to copy trades."
+      title={isExperiment ? "New experiment" : draft.accountType === "paper" ? "New paper account" : "New live account"}
+      description={draft.accountType === "paper"
+        ? "Simulated capital only. The account starts stopped."
+        : liveTradingEnabled
+          ? "This account starts disabled. Starting it later allows real orders on Hyperliquid."
+          : "This account starts disabled. Live trading is turned off on the server."}
       footer={
         <>
           <button type="button" className={buttonClass()} onClick={onClose} disabled={isSubmitting}>
@@ -179,26 +192,6 @@ export function CreateAccountDialog({
           onSubmit();
         }}
       >
-        <fieldset className="grid gap-2 sm:grid-cols-2">
-          <legend className="sr-only">Account type</legend>
-          <TypeOption
-            active={draft.accountType === "paper"}
-            description="Simulated money against the real order book, with fees, funding, and slippage."
-            label="Paper"
-            onSelect={() => onChange({ accountType: "paper" })}
-          />
-          <TypeOption
-            active={draft.accountType === "live"}
-            description={
-              liveTradingEnabled
-                ? "Real orders on Hyperliquid through the configured API wallet."
-                : "Real orders on Hyperliquid. Live trading is turned off on the server right now."
-            }
-            label="Live"
-            onSelect={() => onChange({ accountType: "live" })}
-          />
-        </fieldset>
-
         {draft.accountType === "paper" ? (
           <div className="grid gap-4">
             <label className="grid gap-1">
