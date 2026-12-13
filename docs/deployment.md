@@ -388,8 +388,8 @@ The script:
    the `migrate` service applies migrations while nothing else uses the
    database, and a changed Postgres or Redis definition recreates that
    container while nothing is connected to it;
-6. checks that the database is at the Alembic head and waits for the backend
-   health check;
+6. checks the Alembic head and API, then waits for fresh worker heartbeats,
+   completed recovery and paper risk marks (see [Copy operations](#copy-operations)),
 7. prunes the Docker build cache down to `BUILD_CACHE_MAX` (2 GB by default)
    and removes the images the build replaced. Without this every deployment
    leaves its layers behind, which filled 15 GB in two months.
@@ -398,6 +398,34 @@ When the migration fails, the backend and workers stay stopped. Read
 `docker compose -f docker-compose.vps.yml logs migrate`, fix the cause, and run
 the script again. A PostgreSQL deadlock is rolled back, so a rerun is safe. Use
 `bash infra/deploy-vps.sh --yes` to skip the question in step 4.
+
+### Copy operations
+
+System > Health reports paper receipt-to-decision p95 per account decision
+(including skips) on the latest 1,000 execution events within 15 minutes.
+Realtime, recovery pages and retries have separate distributions. Retries use
+the original receipt. Unclassified events, missing timestamps and reversed
+clocks do not enter the percentiles. Low sample counts make the estimate noisy.
+The ops response warns at realtime p95 >= 2 seconds, a pending manual or retry
+exit older than 10 seconds, stalled replay sources or open paper sources with
+neither fresh subscription nor exit polling. These are dashboard warnings
+visible at refresh time. They do not page an operator or alter orders.
+
+Subscription age is time since the last reported state. Stale state contributes
+zero monitored slots. An outage spans the first disconnect through the last
+required acknowledgement, including failed attempts. Only explicit session
+expiry close reasons count as expiry. Durations reset on worker restart.
+Lock waiters and swap usage are instantaneous. Compare time-separated readings
+for resource trends and use the existing rolling API weight and fallback counters.
+
+The deployment script checks up to 36 times with five seconds between attempts.
+Both roles must report healthy heartbeats started after the application stop.
+Each enabled copy engine must report a completed full recovery through its
+worker heartbeat. Paper also needs positive risk marks for BTC and every held
+market, received since restart within two risk intervals. This checks persisted
+risk coverage. Order execution still uses its own freshness limits. Failure
+holds automatic deployment for inspection without rolling back or stopping
+the restarted services. Inspect worker logs, slots and prices before retrying.
 
 ### Automatic Deployment
 
@@ -428,12 +456,15 @@ before the install command to change that. Each run:
    not succeed. A rerun that passes is deployed on the next check;
 4. holds the commit when `.env.example`, `backend/config`, or
    `frontend/config` changed, because `.env` may need edits first;
-5. runs `infra/deploy-vps.sh --yes --commit <sha>`, so a commit pushed after
-   the CI check is never deployed unchecked.
+5. fast-forwards without a rebuild for changes confined to `README.md`,
+   `CHANGELOG.md` and Markdown under `docs/`. This requires the checkout to
+   match the last successful `.deploy-state/ready-commit` with no hold or retry.
+   Running services retain their previous build version. Otherwise the timer
+   runs `infra/deploy-vps.sh --yes --commit <sha>` for the checked commit.
 
 A deployment restarts the trading worker, so copying pauses for a minute or
-two on every push to `main`. Copy recovery catches up afterwards. Every
-deployment also writes a database backup. Only the newest
+two on a full deployment. Copy recovery catches up afterwards. Every
+full deployment also writes a database backup. Only the newest
 `BACKUP_MAX_FILES` backups are kept, so many pushes in a week do not use more
 disk, but they do shorten how far back the backups reach.
 
@@ -1101,6 +1132,25 @@ dump to another machine now and then, for example from your own computer:
 ```bash
 scp "user@VPS_PUBLIC_IP:copytrading-agent/backups/postgres/copyagent-postgres-*.dump" ./
 ```
+
+Both the scheduled and pre-deploy backups write a private temporary file
+beside the destination, decode the archive with `pg_restore` and rename it
+before pruning older dumps. The validation reads the archive without executing
+SQL. Keep encrypted off-host copies and independently verify their integrity.
+On an isolated Docker host with the specified Postgres image already present,
+rehearse a trusted, decrypted dump using its expected Alembic revision, e.g.
+
+```bash
+bash infra/rehearse-restore.sh ab20e1da1846 < trusted.dump
+```
+
+The drill starts a disposable Postgres container with networking disabled and
+no application services or host mounts. It checks revision, epoch balances,
+cash events and account cash, then reports row counts, latest receipt, visible
+equity and elapsed time. Compare counts to the source backup manifest and
+record backup age and duration. Verify the authenticated dashboard on a
+separate isolated stack before accepting recovery. Never supply signing keys.
+No off-host destination or schedule is configured by these scripts.
 
 Restore a backup only while app services are stopped:
 

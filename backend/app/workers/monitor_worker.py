@@ -512,6 +512,7 @@ async def run_monitor_loops(
         tasks.append(
             asyncio.create_task(
                 run_startup_copy_recovery_once(
+                    runtime=runtime,
                     sessionmaker=sessionmaker,
                     redis=redis,
                     settings=settings,
@@ -584,6 +585,7 @@ async def run_monitor_loops(
         add_supervised(
             "paper-copy-recovery",
             lambda: run_paper_copy_recovery_loop(
+                runtime=runtime,
                 sessionmaker=sessionmaker,
                 redis=redis,
                 stop_event=stop_event,
@@ -597,6 +599,7 @@ async def run_monitor_loops(
         add_supervised(
             "live-copy-recovery",
             lambda: run_live_copy_recovery_loop(
+                runtime=runtime,
                 sessionmaker=sessionmaker,
                 redis=redis,
                 stop_event=stop_event,
@@ -741,6 +744,15 @@ async def run_monitor_loops(
                 logger.exception("failed to remove worker heartbeat during shutdown")
 
 
+def disconnect_reason(error: HyperliquidWebSocketError) -> str:
+    if isinstance(error.__cause__, TimeoutError):
+        return "heartbeat_timeout" if "heartbeat" in str(error) else "transport_timeout"
+    close = getattr(error.__cause__, "rcvd", None)
+    if close and str(close.reason).strip().lower() in {"session expired", "session timeout"}:
+        return "session_expired"
+    return "stream_error"
+
+
 async def run_realtime_monitor_loop(
     *,
     sessionmaker: Any,
@@ -841,6 +853,7 @@ async def run_realtime_monitor_loop(
                 stop_event=stop_event,
             )
         )
+        reason = None
         try:
             while not stop_event.is_set():
                 done, _ = await asyncio.wait(
@@ -849,6 +862,7 @@ async def run_realtime_monitor_loop(
                 )
                 if stream_task in done:
                     await stream_task
+                    reason = "stream_closed"
                     break
 
                 refreshed_wallet_addresses = await load_realtime_wallets(
@@ -860,6 +874,7 @@ async def run_realtime_monitor_loop(
                 # A subscription that stayed unacknowledged for a whole refresh
                 # interval gets a fresh connection.
                 if runtime is not None and runtime.realtime_subscription_status == "connecting":
+                    reason = "ack_timeout"
                     logger.warning(
                         "realtime subscription acknowledgement incomplete desired=%s monitored=%s",
                         ",".join(runtime.realtime_subscription_desired_wallets),
@@ -922,8 +937,12 @@ async def run_realtime_monitor_loop(
                     },
                 )
         except TimeoutError:
+            reason = "refresh_timeout"
             logger.info("refreshing realtime wallet subscriptions")
         except HyperliquidWebSocketError as exc:
+            reason = disconnect_reason(exc)
+            if runtime is not None:
+                runtime.mark_realtime_subscription_disconnected(reason)
             logger.warning("realtime websocket disconnected: %s", exc)
             await publish_event(
                 redis,
@@ -938,7 +957,9 @@ async def run_realtime_monitor_loop(
                 stream_task.cancel()
                 await asyncio.gather(stream_task, return_exceptions=True)
             if runtime is not None:
-                runtime.mark_realtime_subscription_disconnected()
+                runtime.mark_realtime_subscription_disconnected(
+                    None if stop_event.is_set() else reason
+                )
                 await persist_realtime_subscription_runtime(
                     sessionmaker=sessionmaker,
                     runtime=runtime,
@@ -992,6 +1013,9 @@ async def persist_realtime_subscription_runtime(
                 monitored_wallets=runtime.realtime_subscription_monitored_wallets,
                 worker_role=runtime.role,
                 worker_instance_id=runtime.instance_id,
+                reconnect_reason=runtime.last_disconnect_reason,
+                disconnected_at=runtime.disconnected_at,
+                recovery_seconds=runtime.last_recovery_seconds,
             )
             await record_wallet_monitoring_snapshot(
                 session,
@@ -1442,6 +1466,7 @@ async def run_wallet_scoring_once(
 
 async def run_paper_copy_recovery_loop(
     *,
+    runtime: WorkerRuntimeState | None = None,
     sessionmaker: Any,
     redis: Any,
     stop_event: asyncio.Event,
@@ -1451,6 +1476,7 @@ async def run_paper_copy_recovery_loop(
 ) -> None:
     async def recover(source_wallet: str | None) -> CopyBatchResult | None:
         return await run_paper_copy_recovery_once(
+            runtime=runtime,
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
@@ -1499,6 +1525,7 @@ async def run_copy_recovery_schedule(
 
 async def run_paper_copy_recovery_once(
     *,
+    runtime: WorkerRuntimeState | None = None,
     sessionmaker: Any,
     redis: Any,
     settings: Any,
@@ -1547,12 +1574,18 @@ async def run_paper_copy_recovery_once(
                     "skipReasons": result.skip_reasons,
                 },
             )
+        if runtime is not None and source_wallet is None:
+            runtime.loop("paper-copy-recovery").last_success_at = (
+                None if result.recovery_failures else datetime.now(UTC)
+            )
         return result
     except JobLockAlreadyHeldError as exc:
         log = logger.info if log_lock_contention else logger.debug
         log("paper copy recovery skipped: %s", exc)
         return None
     except Exception as exc:
+        if runtime is not None and source_wallet is None:
+            runtime.loop("paper-copy-recovery").last_success_at = None
         logger.exception("paper copy recovery failed source_wallet=%s", source_wallet or "all")
         await publish_event(
             redis,
@@ -1566,6 +1599,7 @@ async def run_paper_copy_recovery_once(
 
 async def run_live_copy_recovery_loop(
     *,
+    runtime: WorkerRuntimeState | None = None,
     sessionmaker: Any,
     redis: Any,
     stop_event: asyncio.Event,
@@ -1575,6 +1609,7 @@ async def run_live_copy_recovery_loop(
 ) -> None:
     async def recover(source_wallet: str | None) -> CopyBatchResult | None:
         return await run_live_copy_recovery_once(
+            runtime=runtime,
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
@@ -1594,6 +1629,7 @@ async def run_live_copy_recovery_loop(
 
 async def run_startup_copy_recovery_once(
     *,
+    runtime: WorkerRuntimeState | None = None,
     sessionmaker: Any,
     redis: Any,
     settings: Any,
@@ -1601,6 +1637,7 @@ async def run_startup_copy_recovery_once(
 ) -> None:
     if live_copy_processing_enabled(settings):
         await run_live_copy_recovery_once(
+            runtime=runtime,
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
@@ -1610,6 +1647,7 @@ async def run_startup_copy_recovery_once(
         )
     if settings.paper_trading_enabled and settings.paper_copy_enabled:
         await run_paper_copy_recovery_once(
+            runtime=runtime,
             sessionmaker=sessionmaker,
             redis=redis,
             settings=settings,
@@ -1620,6 +1658,7 @@ async def run_startup_copy_recovery_once(
 
 async def run_live_copy_recovery_once(
     *,
+    runtime: WorkerRuntimeState | None = None,
     sessionmaker: Any,
     redis: Any,
     settings: Any,
@@ -1660,12 +1699,16 @@ async def run_live_copy_recovery_once(
                     "enqueuedWork": result.processed_fills,
                 },
             )
+        if runtime is not None and source_wallet is None:
+            runtime.loop("live-copy-recovery").last_success_at = datetime.now(UTC)
         return result
     except JobLockAlreadyHeldError as exc:
         log = logger.info if log_lock_contention else logger.debug
         log("live copy recovery skipped: %s", exc)
         return None
     except Exception as exc:
+        if runtime is not None and source_wallet is None:
+            runtime.loop("live-copy-recovery").last_success_at = None
         logger.exception("live copy recovery failed source_wallet=%s", source_wallet or "all")
         await publish_event(
             redis,

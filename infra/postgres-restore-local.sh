@@ -26,7 +26,7 @@ if [ ! -f "$COMPOSE_FILE" ]; then
 fi
 
 docker compose -f "$COMPOSE_FILE" exec -T postgres sh -c \
-  'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-privileges' \
+  'pg_restore --exit-on-error --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-privileges' \
   < "$backup_file"
 
 echo "Restore completed from $backup_file"

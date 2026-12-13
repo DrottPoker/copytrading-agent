@@ -6,6 +6,14 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Copy operations and recovery
+
+Batch paper decisions and write only changed account mirrors and allocations.
+System reports paper decision latency by path, coverage gaps, waiting exits
+and reconnects. Validate dumps before publication, rehearse restores without
+a network, check worker recovery after deployments and skip service restarts
+for verified documentation-only updates.
+
 ### Controlled research trials
 
 Add opt-in dashboard enrollment, monitoring, cancellation and automatic

@@ -36,6 +36,7 @@ class OpsDiskStats(CamelModel):
 
 
 class OpsMemoryStats(CamelModel):
+    swap_used_bytes: int | None = None
     total_bytes: int | None
     available_bytes: int | None
     used_bytes: int | None
@@ -89,6 +90,7 @@ class OpsWorkerLoopState(CamelModel):
     last_error: str | None
     last_started_at: datetime | None
     last_progress_at: datetime | None
+    last_success_at: datetime | None = None
     updated_at: datetime | None
 
 
@@ -194,6 +196,34 @@ class OpsServiceConfig(CamelModel):
     max_realtime_wallets: int
 
 
+class OpsDecisionLatency(CamelModel):
+    samples: int
+    invalid: int
+    p95_ms: float | None
+
+
+class OpsCopyHealth(CamelModel):
+    realtime: OpsDecisionLatency
+    recovery: OpsDecisionLatency
+    retries: OpsDecisionLatency
+    unclassified: int
+    pending_exits: int
+    oldest_exit_seconds: float | None
+    stalled_sources: int
+    oldest_page_seconds: float | None
+    desired_sources: int
+    connected_sources: int
+    polled_sources: int
+    uncovered_sources: int
+    subscription_status: str
+    subscription_age_seconds: float | None
+    reconnect_reason: str | None
+    recovery_seconds: float | None
+    outage_seconds: float | None
+    lock_waiters: int
+    notes: list[str]
+
+
 class OpsHealthResponse(CamelModel):
     measured_at: datetime
     status: OpsStatus
@@ -206,6 +236,7 @@ class OpsHealthResponse(CamelModel):
     load: OpsLoadStats
     backup: OpsBackupStatus
     database: OpsDatabaseSummary
+    copy_health: OpsCopyHealth | None = None
     workers: list[OpsWorkerHeartbeat]
     operations: list[OperationStatusRead]
     discovery_sources: list[OpsDiscoverySourceHealth] = Field(default_factory=list)

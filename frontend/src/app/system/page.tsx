@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { JobsPanel } from "@/components/JobsPanel";
+import { CopyHealthPanel } from "@/components/system/CopyHealthPanel";
 import { HyperliquidBudgetPanel } from "@/components/system/HyperliquidBudgetPanel";
 import { MaintenanceTasks } from "@/components/system/MaintenanceTasks";
 import { RefreshControl, TimeAgo } from "@/components/ui/client";
@@ -151,6 +152,8 @@ function HealthContent({ ops, operations }: { ops: OpsHealthResponse; operations
       {ops.notes.map((note) => (
         <Callout key={note} tone="warning" title={note} />
       ))}
+
+      {ops.copyHealth && <CopyHealthPanel health={ops.copyHealth} swap={ops.memory.swapUsedBytes} />}
 
       <Panel title="Workers" meta={`${formatInteger(ops.workers.length)} running processes`}>
         {ops.workers.length === 0 ? (

@@ -211,6 +211,17 @@ case "$ci" in
     ;;
 esac
 
+# A previous failed deployment can leave HEAD ahead of the running image.
+ready_file="$DEPLOY_STATE_DIR/ready-commit"
+if [ "$MODE" = deploy ] && [ -z "$held_sha" ] && [ -f "$ready_file" ] &&
+  [ "$(cat "$ready_file")" = "$deployed" ] &&
+  bash infra/docs-only.sh "$deployed" "$latest"; then
+  git merge --ff-only --quiet "$latest"
+  printf '%s\n' "$latest" > "$ready_file"
+  log_once "Documentation updated to $(short "$latest") without restarting services."
+  exit 0
+fi
+
 changed_config="$(git diff --name-only "$deployed" "$latest" -- "${CONFIG_PATHS[@]}")"
 if [ -n "$changed_config" ]; then
   echo "Configuration templates changed between $(short "$deployed") and $(short "$latest"):"
