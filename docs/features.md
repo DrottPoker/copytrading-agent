@@ -1138,8 +1138,9 @@ What it does:
   record the unrounded and adjusted notional as min-order adjustment markers.
 - Skips new opens or adds when the durable first observation is more than
   `trading_copy_max_entry_age_seconds` after the source timestamp. This prevents
-  late snapshot or recovery entries from opening exposure while ensuring that
-  internal queue and retry time cannot make a promptly received fill stale.
+  late snapshot or recovery entries from opening exposure. A separate
+  source-to-decision deadline covers queueing, retries and pricing.
+  Expiry skips the opening or add. Reductions and closes bypass both gates.
   The default admission window is 20 seconds. Paper and live read the same
   first observation, the stored `wallet_fills.received_at`; paper skips a late
   entry as `source_fill_too_old` and one without a stored observation as
@@ -1243,9 +1244,19 @@ What it does:
   and min-order adjustment markers in Recent Fills when execution details are
   available.
 - Shows entry execution delay on open paper position rows. The delay is measured
-  from the source fill timestamp to when the paper position was created. Open
+  from the source timestamp to simulated execution when recorded. Open
   live position rows show the same source-to-open delay when a matching live
   fill and source wallet fill are available.
+- Shows marked equity, margin usage, gross notional headroom and pending
+  manual closes. Paper API equity and allocation budgets use cash plus
+  unrealized PnL at available marks. With incomplete marks the API leaves
+  these values null. The dashboard can still display older cash-based
+  responses that lack the `valuationBasis` field.
+- The performance response includes a sampled attribution report with
+  time, coverage gaps, return since policy switch, exposure, cash
+  reconciliation, turnover and execution coverage. The most recent 96
+  observations retain missing values. The marked report can lag live
+  quotes. Its sampling time appears on the account page.
 - Tracks open paper positions by account, source wallet, and coin.
 - Keeps stored paper position notional and margin as simulated entry exposure.
   Adds increase stored margin by the new fill margin, and partial closes reduce
@@ -1593,6 +1604,8 @@ Config:
 - `trading_copy_min_order_notional_usd`, defaults to 10 USD
 - `trading_copy_min_order_round_up_ratio`, defaults to 0.5 (round to nearest)
 - `trading_copy_max_entry_age_seconds`, defaults to 20 seconds
+- `trading_copy_max_decision_age_seconds`, configured as 20 seconds in
+  `trading.json`. Zero disables the additional deadline.
 - `trading_copy_exit_watch_seconds` (`exit_watch_seconds` in
   `trading.json`), defaults to 5 seconds; 0 turns the exit watcher off
 - `trading_copy_exit_watch_max_budget_share` (`exit_watch_max_budget_share` in

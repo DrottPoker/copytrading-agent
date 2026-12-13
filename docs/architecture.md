@@ -252,7 +252,33 @@ Trading worker responsibilities:
 - Claim durable realtime execution payloads from Postgres. The local bounded
   queue only wakes the consumer and can be rebuilt after any restart.
 
-Copy execution latency:
+### Execution evidence
+
+The exchange fill time and durable first receipt are separate from queue
+admission, claim, pricing, decision and simulation. The price timer wraps
+the existing asynchronous pricing call, including its configured delay.
+Monotonic durations measure pricing, elapsed time from pricing to decision,
+paper decision to simulation and the live submission call. The live dispatch
+trace records the call and successful response. Acknowledgment can precede
+execution. Interrupted calls may lack a response. Absent clocks stay null.
+
+An insert trigger copies the original paper decision to
+`paper_execution_events` in the same transaction. The event survives a retry
+or aggregation of the operational row. Grouping by opening ID, source, coin
+and side keeps adds and reductions together. The denominator is observed
+source openings from flat or flips while following was permitted. A later
+fill on the same lifecycle counts once. Skip reasons count individual
+events, including events outside that denominator.
+
+`paper_attribution_points` stores account and source exposure at policy and
+reset boundaries and retained risk samples, including failures. Boundary
+state records pending requests, selection, inventory origin and exit policy,
+cash, funding, available marks and trailing loss observations. Unknown
+origins and missing marks remain unknown. Both new tables reject updates
+and deletes. Storage grows with decision and sampling frequency.
+[Offline analysis](development.md#paper-attribution) consumes these records.
+
+Copy execution latency follows the existing processing order.
 
 The realtime execution, live-copy work, and source-state warm-up loops of a
 trading worker share one set of execution resources, so a source fill reaches
@@ -1365,9 +1391,10 @@ drift is allowed and recorded as 0 bps. Exits in both engines bypass the drift
 guard so price movement cannot strand copied exposure. New open or
 add fills are admitted only when their durable first observation is within
 `trading_copy_max_entry_age_seconds` of the source timestamp, so snapshot or
-recovery entries cannot open exposure minutes after the source traded. The
-immutable observation timestamp keeps internal queue, preflight, and retry time
-from turning a promptly received entry stale. Live copy stores stale-entry
+recovery entries cannot open exposure minutes after the source traded. A separate
+`trading_copy_max_decision_age_seconds` deadline counts queue and pricing
+time through the entry decision. It also applies on live retries with a
+recorded source clock. Both deadlines leave reductions and exits alone. Live copy stores stale-entry
 decisions in the per-fill lifecycle ledger and links a `TradingOrder` only when
 the result is a terminal order-level decision. Each pre-submit decision stores
 its decision time and exact reason, including source or total allocation
@@ -1432,9 +1459,9 @@ Stored paper position notional and margin represent simulated entry exposure.
 Adds increase stored margin by the new fill margin, and partial closes reduce
 stored margin proportionally. Current notional is calculated separately from mark
 price, for unrealized PnL and for the exposure caps.
-Open position summaries expose entry execution delay as `created_at - opened_at`,
-where `opened_at` is the source fill timestamp and `created_at` is when the
-paper position row was created. Live open position summaries expose the same
+For paper positions, entry delay uses the actual simulated opening clock
+minus source time. A legacy position without that clock has unknown delay.
+Live open position summaries expose the same
 source-to-open delay by matching stored live open fills back to the copied
 source wallet fill timestamp. Exchange aggregate live position rows reuse the
 matching source-position delay when available and the dashboard labels that

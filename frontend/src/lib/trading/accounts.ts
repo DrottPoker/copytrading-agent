@@ -95,18 +95,18 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
   const unrealized = toNumber(account.unrealizedPnlUsd);
   const startingBalance = decimal(account.startingBalanceUsd);
   const totalPnl = unrealized === null ? null : toNumber(account.totalPnlUsd) ?? netRealized + unrealized;
-  const state = account.ledgerBlockedAt || account.valuationIssue
-    ? account.enabled ? "exit_only" : "stopped"
-    : paperEntriesPaused(account)
-      ? "entries_paused"
-      : account.exitOnlyAt
-        ? "exit_only"
-        : account.enabled
-          ? "trading"
-          : "stopped";
+  const state = !account.enabled
+    ? "stopped"
+    : account.ledgerBlockedAt || account.valuationIssue || unrealized === null
+      ? "exit_only"
+      : paperEntriesPaused(account)
+        ? "entries_paused"
+        : account.exitOnlyAt ? "exit_only" : "trading";
   return {
     accountType: "paper",
-    equityUsd: unrealized === null ? null : decimal(account.equityUsd) + unrealized,
+    equityUsd: account.valuationBasis === "marked"
+      ? toNumber(account.equityUsd)
+      : unrealized === null ? null : decimal(account.equityUsd) + unrealized,
     experiment: Boolean(account.experiment),
     feeUsd: fees,
     fundingUsd: funding,
@@ -120,10 +120,12 @@ export function paperAccountSummary(account: PaperTradingAccount): AccountSummar
     returnLabel: "Return on starting balance",
     returnPct: toNumber(account.totalPnlPct) ?? (startingBalance > 0 && totalPnl !== null ? totalPnl / startingBalance : null),
     state,
-    stateDetail: account.ledgerBlockedAt
+    stateDetail: !account.enabled ? "Account stopped." : account.ledgerBlockedAt
       ? "Cash requires reconciliation. New entries are blocked and positions can still close."
       : account.valuationIssue
         ? `${account.valuationIssue}. Position increases require fresh marks.`
+      : unrealized === null
+        ? "Waiting for complete marks."
       : paperEntriesPaused(account)
         ? "Paused by the loss limit over a rolling 24 hours. Entries resume by themselves when the loss is back inside it."
         : account.exitOnlyAt
@@ -379,6 +381,7 @@ function paperPositionRow(position: PaperPosition, experiment: PaperExperimentRu
     accountKey: position.accountKey,
     accountType: "paper",
     addFillCount: position.addFillCount,
+    pendingClose: Boolean(position.manualCloseRequestedAt),
     closeDisabledReason: position.markPrice === null ? "No market price yet, so the position cannot be closed." : null,
     closeFillCount: position.closeFillCount,
     coin: position.coin,

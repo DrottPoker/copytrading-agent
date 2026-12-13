@@ -34,7 +34,7 @@ async def truncate_application_tables(engine: AsyncEngine) -> None:
         await connection.execute(text(f"truncate table {quoted_names} restart identity cascade"))
 
 
-@pytest_asyncio.fixture(autouse=True)
+@pytest_asyncio.fixture
 async def release_app_engine() -> AsyncIterator[None]:
     """Close the app's cached engine so its pool never outlives the test's event loop."""
 
@@ -47,7 +47,7 @@ async def release_app_engine() -> AsyncIterator[None]:
 
 
 @pytest_asyncio.fixture
-async def integration_engine() -> AsyncIterator[AsyncEngine]:
+async def integration_engine(release_app_engine: None) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(required_test_url("TEST_DATABASE_URL"), pool_pre_ping=True)
     await truncate_application_tables(engine)
     try:
@@ -65,7 +65,7 @@ async def integration_sessionmaker(
 
 
 @pytest_asyncio.fixture
-async def integration_redis() -> AsyncIterator[Redis]:
+async def integration_redis(release_app_engine: None) -> AsyncIterator[Redis]:
     client = Redis.from_url(required_test_url("TEST_REDIS_URL"), decode_responses=True)
     await client.ping()
     await client.flushdb()

@@ -116,6 +116,17 @@ class CloseDecision:
         return self.reason is None and not self.needs_aggregation
 
 
+def decision_expired(
+    fill: dict[str, Any], settings: Settings, *, now: datetime | None = None
+) -> bool:
+    """Called for risk increases only, independently of first receipt and intent TTL."""
+    limit = settings.trading_copy_max_decision_age_seconds
+    if not limit:
+        return False
+    source = int(fill.get("timestampMs") or 0)
+    return source <= 0 or int((now or datetime.now(UTC)).timestamp() * 1000) - source > limit * 1000
+
+
 def entry_admission_reason(
     fill: dict[str, Any],
     *,

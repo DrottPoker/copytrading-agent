@@ -23,7 +23,11 @@ export type PaperTradingAccount = {
   label: string;
   startingBalanceUsd: string;
   cashBalanceUsd: string;
-  equityUsd: string;
+  equityUsd: string | null;
+  valuationBasis?: "marked";
+  marginUsagePct?: string | null;
+  notionalHeadroomUsd?: string | null;
+  pendingCloseCount?: number;
   realizedPnlUsd: string;
   unrealizedPnlUsd: string | null;
   totalPnlUsd: string | null;
@@ -55,9 +59,9 @@ export type PaperCopyAllocation = {
   poolRank: number | null;
   score: string | null;
   allocationPct: string;
-  allocationUsd: string;
+  allocationUsd: string | null;
   openMarginUsd: string;
-  remainingAllocationUsd: string;
+  remainingAllocationUsd: string | null;
   pocketUsedPct: string | null;
   maxTotalAllocationPct: string;
   active: boolean;
@@ -99,6 +103,7 @@ export type PaperPosition = {
   joinedPreexisting?: boolean;
   /** When an experiment's time limit first saw the source reduce only; null while it is copied. */
   sourceRetainedAt?: string | null;
+  manualCloseRequestedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -323,6 +328,20 @@ export type PaperPolicySegment = {
 
 /** Equity history and round trip statistics of one paper account since its last reset. */
 export type PaperAccountPerformanceResponse = {
+  attribution?: {
+    at: string;
+    portfolio: { equity: string | null; issue: string | null; retained: string | null; carried: string | null };
+    gaps: number;
+    history: Array<{ at: string; equity: string | null }>;
+    policyStart: string | null;
+    policyResult: { return: string | null; residual: string; equityChange: string; fees: string;
+      funding: string; realized: string; unrealizedChange: string } | null;
+    maxDrawdown: string | null;
+    worst24h: string | null;
+    underwaterSeconds: number;
+    execution?: { openings: number; filled: number; rejected: number; turnover: string;
+      shortfall: string | null; missingPrices: number };
+  } | null;
   accountKey: string;
   startingBalanceUsd: string;
   statsStartedAt: string;

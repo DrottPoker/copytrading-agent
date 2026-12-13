@@ -257,7 +257,8 @@ def test_paper_position_read_exposes_position_pnl_and_fill_counts() -> None:
         realized_pnl_usd=Decimal("1.23"),
         fee_usd=Decimal("0.02"),
         opened_at=opened_at,
-        created_at=created_at,
+        simulated_open_at=created_at,
+        created_at=created_at + timedelta(seconds=7),
         updated_at=created_at,
     )
 

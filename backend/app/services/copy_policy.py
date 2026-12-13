@@ -32,7 +32,7 @@ from app.services.paper_experiments import PaperExperimentRules, experiment_rule
 # or how a wallet is scored, so results before and after the change get
 # different fingerprints. The value is the date of the change, with .2, .3 for
 # later changes that day.
-COPY_ENGINE_VERSION = "2026-12-12.3"
+COPY_ENGINE_VERSION = "2026-12-13.1"
 
 POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_", "scoring_")
 # Include live execution constraints when comparing a control to live.
@@ -226,6 +226,15 @@ async def record_copy_policy(
     for account in accounts:
         fingerprint = wanted[account.key]
         if account.policy_fingerprint != fingerprint:
+            from app.services.paper_attribution import boundary
+
+            await boundary(
+                session,
+                account,
+                fingerprint,
+                now or datetime.now(UTC),
+                settings.trading_copy_market_price_cache_stale_seconds,
+            )
             account.policy_fingerprint = fingerprint
             account.policy_started_at = observed_at
         account.app_version = stamp.app_version

@@ -73,6 +73,7 @@ class TradeIntent:
     created_at: datetime
     margin_mode: MarginMode = "cross"
     sizing_audit: dict[str, Any] | None = None
+    execution_trace: dict[str, Any] | None = None
 
 
 def build_client_order_id(
@@ -450,6 +451,7 @@ def trade_intent_payload(intent: TradeIntent | None) -> dict[str, Any] | None:
         "sourceExposurePct": (
             str(intent.source_exposure_pct) if intent.source_exposure_pct is not None else None
         ),
+        **({"executionTrace": intent.execution_trace} if intent.execution_trace else {}),
         **({"sizing": intent.sizing_audit} if intent.sizing_audit is not None else {}),
         "createdAt": intent.created_at.isoformat(),
     }

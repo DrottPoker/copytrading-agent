@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from time import monotonic_ns
 from typing import Any
 
 from sqlalchemy import exists, func, or_, select
@@ -27,6 +28,7 @@ from app.integrations.hyperliquid_live_client import (
     HyperliquidLiveTradingConfigurationError,
     LiveOrderResult,
 )
+from app.services.copy_decision import decision_expired
 from app.services.job_lock_service import (
     JobLockAlreadyHeldError,
     job_lock,
@@ -936,8 +938,18 @@ async def submit_live_trade_intent_under_account_lock(
                 dispatch=dispatch,
             )
             exchange_intent = replace(intent, client_order_id=dispatch.client_order_id)
+            started = monotonic_ns()
+            dispatch.execution_trace = {
+                **(intent.execution_trace or {}),
+                "submittedAt": datetime.now(UTC).isoformat(),
+            }
             try:
                 result = await live_client.submit_order(account=account, intent=exchange_intent)
+                dispatch.execution_trace = {
+                    **dispatch.execution_trace,
+                    "confirmedAt": datetime.now(UTC).isoformat(),
+                    "submissionMs": (monotonic_ns() - started) / 1e6,
+                }
             except (
                 HyperliquidLiveOrderRejectedError,
                 HyperliquidLiveTradingConfigurationError,
@@ -1173,12 +1185,20 @@ async def ensure_live_entry_intent_is_fresh(
     ttl_reference = order.created_at if order is not None else intent.created_at
     if ttl_reference.tzinfo is None:
         ttl_reference = ttl_reference.replace(tzinfo=UTC)
-    if datetime.now(UTC) - ttl_reference.astimezone(UTC) <= timedelta(
+    if intent.reduce_only:
+        return
+    expired = bool(
+        intent.execution_trace
+        and decision_expired({"timestampMs": intent.execution_trace.get("exchangeMs")}, settings)
+    )
+    if not expired and datetime.now(UTC) - ttl_reference.astimezone(UTC) <= timedelta(
         seconds=settings.live_trading_entry_intent_ttl_seconds
     ):
         return
 
-    expiry_error = live_entry_expiry_error(order)
+    expiry_error = (
+        "Live entry expired at decision deadline." if expired else live_entry_expiry_error(order)
+    )
     if order is not None and (
         order.status in {"planned", "ready", "failed", "canceled"}
         or (order.status == "rejected" and is_retryable_live_order_submit_failure(order))

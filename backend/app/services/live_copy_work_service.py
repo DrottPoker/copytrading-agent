@@ -32,6 +32,7 @@ class ClaimedLiveCopyWork:
     origin: LiveCopyProcessingOrigin
     claimed_at: datetime
     attempt_count: int
+    admitted_at: datetime | None = None
 
 
 def live_copy_work_retry_delay_seconds(
@@ -78,6 +79,7 @@ def live_copy_work_record(
         }
     )
     return {
+        "created_at": datetime.now(UTC),
         "wallet_fill_id": fill.id,
         "wallet_address": str(fill.wallet_address).lower(),
         "source_fill_id": source_fill_id,
@@ -119,6 +121,7 @@ async def claim_next_live_copy_work(
             source_fill_id=work.source_fill_id,
             origin=work.origin,
             claimed_at=now,
+            admitted_at=work.created_at,
             attempt_count=work.attempt_count,
         )
 

@@ -341,6 +341,7 @@ def trade_intent_from_order(order: TradingOrder) -> TradeIntent:
         source_perp_equity_usd=optional_decimal(raw_intent.get("sourcePerpEquityUsd")),
         source_exposure_pct=optional_decimal(raw_intent.get("sourceExposurePct")),
         created_at=created_at,
+        execution_trace=raw_intent.get("executionTrace"),
         sizing_audit=raw_intent.get("sizing")
         if isinstance(raw_intent.get("sizing"), dict)
         else None,

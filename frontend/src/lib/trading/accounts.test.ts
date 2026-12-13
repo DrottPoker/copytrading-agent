@@ -36,6 +36,15 @@ describe("paper account summary", () => {
     expect(summary.state).toBe("exit_only");
   });
 
+  it("uses marked equity once when cash rises and an open position falls", () => {
+    const result = paperAccountSummary(paperAccount({
+      cashBalanceUsd: "1020", valuationBasis: "marked", equityUsd: "950",
+      unrealizedPnlUsd: "-70", totalPnlUsd: "-50", totalPnlPct: "-0.05",
+    }));
+    expect(result.equityUsd).toBe(950);
+    expect(result.returnPct).toBe(-0.05);
+  });
+
   it("nets fees and funding out of realized PnL", () => {
     const summary = paperAccountSummary(paperAccount());
 

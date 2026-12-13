@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -60,7 +60,11 @@ class PaperTradingAccountRead(CamelModel):
     label: str
     starting_balance_usd: Decimal
     cash_balance_usd: Decimal
-    equity_usd: Decimal
+    equity_usd: Decimal | None
+    valuation_basis: str = "marked"
+    margin_usage_pct: Decimal | None = None
+    notional_headroom_usd: Decimal | None = None
+    pending_close_count: int = 0
     realized_pnl_usd: Decimal
     unrealized_pnl_usd: Decimal | None = None
     total_pnl_usd: Decimal | None = None
@@ -92,9 +96,9 @@ class PaperCopyAllocationRead(CamelModel):
     pool_rank: int | None = None
     score: Decimal | None
     allocation_pct: Decimal
-    allocation_usd: Decimal
+    allocation_usd: Decimal | None
     open_margin_usd: Decimal = Decimal("0")
-    remaining_allocation_usd: Decimal = Decimal("0")
+    remaining_allocation_usd: Decimal | None = Decimal("0")
     pocket_used_pct: Decimal | None = None
     max_total_allocation_pct: Decimal
     active: bool
@@ -108,6 +112,7 @@ class PaperCopyAllocationRead(CamelModel):
 
 
 class PaperPositionRead(CamelModel):
+    manual_close_requested_at: datetime | None = None
     id: UUID
     account_key: str
     source_wallet: str
@@ -362,6 +367,7 @@ class PaperPolicySegmentRead(CamelModel):
 
 
 class PaperAccountPerformanceResponse(CamelModel):
+    attribution: dict[str, Any] | None = None
     """Equity history and round trip statistics of one paper account since its last reset."""
 
     account_key: str
