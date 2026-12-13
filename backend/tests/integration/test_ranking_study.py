@@ -1,18 +1,22 @@
-"""Study A reads frozen rank order without occupying any trading slots."""
+"""Studies A and D read frozen ranks without occupying any trading slots."""
 
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
 from app.cli import ranking_study
-from app.cli.decision_study import load
+from app.cli.decision_study import append, load
 from app.core.config import Settings
 from app.db.models import ScoreRun, ScoreRunMember, SelectionFrame
 from app.services.decision_history import digest
-from app.services.ranking_study import eligibility
+from app.services.diversification_study import validate_plan
+from app.services.ranking_study import HOUR, WEEK, eligibility, protocol
+from tests.test_diversification_study import past
+from tests.test_ranking_study import POOL, date
 
 pytestmark = pytest.mark.integration
 
@@ -83,5 +87,38 @@ async def test_freeze_enrolls_every_rank_without_a_live_subscription(
     assert all(not eligibility(header, w) for w in pool)
     with pytest.raises(FileExistsError):
         await ranking_study.enroll(args)
+
+    before = (header["start"] // HOUR - 1) * HOUR - WEEK
+    header.update(
+        start=before,
+        end=before + WEEK,
+        effective=date(before - 2000),
+        observed=date(before - 1000),
+        intervalMs=900000,
+    )
+    header["runs"][str(run)].update(completed=date(before - 3000), cutoff=date(before - 4000))
+    rules = header["ranking"]
+    header["ranking"] = protocol(
+        header, fee_bps=Decimal(rules["feeBps"]), slippage_bps=Decimal(rules["slippageBps"])
+    )
+    prior = tmp_path / "past.study.jsonl"
+    previous = append(prior, header)
+    for row in past(before):
+        if "wallets" in row:
+            row["wallets"] = {
+                w: row["wallets"][POOL[i]] if i < len(POOL) else {"issues": [], "fills": []}
+                for i, w in enumerate(pool)
+            }
+        previous = append(prior, row, previous)
+    args.file = tmp_path / "next.study.jsonl"
+    args.diversification_history = prior
+    args.interval_seconds = 900
+    await ranking_study.enroll(args)
+    enrolled, batches, _ = load(args.file)
+    plan = validate_plan(enrolled)
+    assert not batches
+    assert plan["clusters"][0]["members"] == pool[:4]
+    assert Decimal(plan["cash"]) == Decimal("0.15")
+    assert plan["history"]["manifest"] == digest(header)
     async with integration_sessionmaker() as session:
         assert (await session.scalar(select(SelectionFrame))).state == state

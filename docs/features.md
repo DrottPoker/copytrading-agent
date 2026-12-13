@@ -2512,6 +2512,11 @@ Score history and evaluation
   top ten with ranks 11-20 and 1,000 seeded portfolios on the same
   delayed observations. Its offline report includes paired weekly returns
   after modeled costs, drawdown, exclusions and active selection differences.
+- The [diversification study](development.md#diversification-study) uses
+  the same top ten and price observations. Compare equal shares with
+  capped groups of similar traders. Inspect hours on each side of shared
+  markets, paired correlations, cash, stress losses and each source's
+  contribution to portfolio returns.
 - `python -m app.cli.score_backtest` compares the previous UTC day's top
   scores with later outcomes. Both `auto` and `snapshots` require that day's
   row. Explicit `--source recompute` uses assumed base fees and is limited

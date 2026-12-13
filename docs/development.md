@@ -241,6 +241,78 @@ This is a selection diagnostic. It approximates execution and funding
 and omits order book depth, minimum order sizes, deadlines, margin and
 shared risk limits. Do not treat the estimate as paper or live performance.
 
+## Diversification study
+
+Study D asks whether limiting similar exposures improves the worst
+weekly return of the frozen top ten. Use the private research setup and
+cost model in the [ranking study](#ranking-study). Collect one complete
+ranking week first. Wait for a new selection frame after the final receipt.
+The previous week must end within 24 hours before that frame. Keep the
+network, policy, engine, costs and cadence unchanged.
+
+Run from `backend`. Supply the earlier file when freezing the new week,
+before collecting outcomes. One observer supplies both studies.
+
+```bash
+python -m app.cli.ranking_study freeze --file week-02.study.jsonl --diversification-history week-01.study.jsonl --interval-seconds 300
+python -m app.cli.ranking_study observe --file week-02.study.jsonl
+python -m app.cli.ranking_study report week-02.study.jsonl --diversification --output week-02.ranking.json
+```
+
+Save the printed hashes separately. For subsequent weeks use the most
+recent completed file as history. Supply the non-overlapping forward
+files together to `report`. The report runs offline and needs no history
+files beyond the embedded evidence. A plain ranking week can serve as
+history but cannot acquire a diversification plan after observation.
+
+### Frozen research assumptions
+
+- At each receipt, mark the previously observed source quantities at
+  current prices before changing the quantities. The first receipt in
+  each hour of the prior study starts a new interval. Sum price PnL to
+  the next boundary and divide by frozen source equity. These are gross
+  price returns on observable positions. Pre-existing inventory, deposits,
+  source fees and funding are outside this estimate. A missing required
+  mark or incomplete source week removes that wallet's historical evidence.
+- The 45 pairs use hours starting with known exposure in both wallets.
+  At least 48 aligned hours are required to link a pair. Shrink the
+  Pearson correlation toward zero by multiplying by `n / (n + 24)`.
+  Constant returns leave correlation unknown. Report shared hours by
+  exact market and side. One hour can include both aligned and opposing
+  positions. Normalize each market's signed notional by gross notional.
+  Overlap is the smaller absolute share per common market. Signed overlap
+  subtracts opposing shares from aligned shares, averaged across joint hours.
+- Link a pair at 0.60 or higher on either shrunk correlation or signed
+  overlap. Connected wallets form one group, including indirect links.
+  The control assigns 10% to each source. A group can start with at most
+  25% in the capped portfolio. Divide its weight equally and leave the
+  balance in cash. This starting cap can drift with prices. A third
+  portfolio, `cashMatched`, spreads the same invested amount equally.
+- Sparse pairs add no links. Review `sparsePairs`, historical issues
+  and `activeHours` before interpreting groups. A lack of observations
+  cannot establish independence. Stress moves all markets up or down
+  10% at 1x gross exposure per funded slot. Use the worst prior hourly
+  mix, assigning absent books and wallets with fewer than 48 hours the
+  adverse direction. `equalAllAdverse` and `cappedAllAdverse` assume
+  every slot loses together. Sparse losses isolate the budget touching
+  any sparse pair. All stress losses are hypothetical fractions.
+
+### Reading the report
+
+Weekly accounts start flat. Gross exposure limits, next-observation
+pricing, funding, trading costs and exit reserves are identical across
+allocations. `cappedMinusEqual.worstWeek` compares the minimum weekly
+net returns. A positive difference favors the cap. Negative differences
+in maximum weekly drawdown mean less downside. Check the same metrics
+in `cappedMinusCashMatched` to separate the effect of holding cash.
+The largest contribution is the signed weekly return contribution with
+the greatest absolute magnitude. Means use independent weekly starts.
+
+No pair meeting the coverage threshold or a missing selected outcome
+suppresses the comparison for that week. An incomplete supplied week
+also suppresses aggregate comparisons. All selected wallets retain their
+slots. This analysis changes no production weights or trading behavior.
+
 ## Rounding study
 
 Study B measures the effect of waiting for a proportional opening to
