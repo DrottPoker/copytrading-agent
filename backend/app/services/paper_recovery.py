@@ -337,12 +337,14 @@ async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
     oldest_ms = summary[1]
     exposure = PaperFundingExposure
     hour = PaperFundingHour
-    pending, oldest, missing = (
+    pending, oldest, missing, missing_rates, boundaries = (
         await session.execute(
             select(
                 func.count(),
                 func.min(exposure.boundary),
                 func.count().filter(hour.oracle.is_(None)),
+                func.count().filter(hour.rate.is_(None)),
+                func.count(func.distinct(exposure.boundary)),
             )
             .select_from(exposure)
             .outerjoin(hour, (hour.coin == exposure.coin) & (hour.boundary == exposure.boundary))
@@ -356,6 +358,8 @@ async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
         pending_funding=pending,
         oldest_funding_at=oldest,
         missing_oracles=missing,
+        missing_rates=missing_rates,
+        pending_funding_hours=boundaries,
         depleted_orders=depleted or 0,
         unpriced_books=unpriced,
         unpriced_ms=int(duration or 0),

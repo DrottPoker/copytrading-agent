@@ -15,7 +15,14 @@ const experiment = paperAccount({
   label: "Trial X",
   experiment: { joinPreexistingOnAdd: false, waitForMinimum: true, retainedSourceMaxHoldHours: null },
 });
-const paper = paperSummary({ accounts: [paperAccount(), experiment] });
+const paper = paperSummary({
+  accounts: [paperAccount(), experiment],
+  recovery: {
+    pendingFunding: 108, missingOracles: 108, missingRates: 0, pendingFundingHours: 3,
+    pendingExits: 0, oldestExitAt: null, oldestPendingAt: null,
+    duplicateRate: "0", replayAgeSeconds: null, stalledPasses: 0,
+  },
+});
 const live = tradingAccounts({ accounts: [liveAccount({ status: "disabled" })] });
 
 function mount(accountType: "live" | "paper", key: string | null = null) {
@@ -43,6 +50,11 @@ afterEach(() => {
 });
 
 describe("account workspaces", () => {
+  it.each(["live", "paper"] as const)("scopes the funding warning in %s", (type) => {
+    mount(type);
+    expect(Boolean(screen.queryByText("Paper funding is incomplete"))).toBe(type === "paper");
+  });
+
   it("isolates experiments and keeps the selected live account out of analytics", async () => {
     rememberSelectedAccount(experiment.key);
     writeCreateDraft({ ...DEFAULT_CREATE_DRAFT, copyRules: "experiment", open: true });

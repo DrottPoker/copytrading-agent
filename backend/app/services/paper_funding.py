@@ -51,25 +51,38 @@ async def store_quotes(
                 where=PaperRiskQuote.received_at < q.received_at,
             )
         )
-        observed = q.source_at or q.received_at
-        boundary = observed.replace(minute=0, second=0, microsecond=0)
-        if observed > boundary:
-            boundary += timedelta(hours=1)
-        if q.oracle is None or boundary - observed > OBSERVATION_WINDOW or q.received_at > boundary:
-            continue
-        quote = insert(Hour).values(
-            coin=coin, boundary=boundary, oracle=q.oracle, observed_at=observed
+        await store_oracle(session, q)
+
+
+def observation_boundary(q: RiskQuote) -> datetime | None:
+    observed = q.source_at or q.received_at
+    boundary = observed.replace(minute=0, second=0, microsecond=0)
+    if observed > boundary:
+        boundary += timedelta(hours=1)
+    if q.oracle is None or boundary - observed > OBSERVATION_WINDOW or q.received_at > boundary:
+        return None
+    return boundary
+
+
+async def store_oracle(session: AsyncSession, q: RiskQuote) -> None:
+    boundary = observation_boundary(q)
+    if boundary is None:
+        return
+    observed = q.source_at or q.received_at
+    quote = insert(Hour).values(
+        coin=q.coin, boundary=boundary, oracle=q.oracle, observed_at=observed
+    )
+    await session.execute(
+        quote.on_conflict_do_update(
+            index_elements=["coin", "boundary"],
+            set_={"oracle": q.oracle, "observed_at": observed},
+            where=and_(
+                Hour.checked_at.is_(None),
+                Hour.rate.is_(None),
+                or_(Hour.observed_at.is_(None), Hour.observed_at < observed),
+            ),
         )
-        await session.execute(
-            quote.on_conflict_do_update(
-                index_elements=["coin", "boundary"],
-                set_={"oracle": q.oracle, "observed_at": observed},
-                where=and_(
-                    Hour.checked_at.is_(None),
-                    or_(Hour.observed_at.is_(None), Hour.observed_at < observed),
-                ),
-            )
-        )
+    )
 
 
 async def stage_hours(

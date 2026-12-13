@@ -72,12 +72,14 @@ describe("buildAttentionItems", () => {
         updatedAt: "2026-12-12T00:00:25Z",
         accounts: [paperAccount({ valuationIssue: "Stale mark for BTC", valuationIssueSince: "2026-12-12T00:00:00Z" })],
         recovery: { pendingExits: 0, oldestExitAt: null, oldestPendingAt: null,
-          duplicateRate: "0", replayAgeSeconds: null, stalledPasses: 0, pendingFunding: 3, missingOracles: 2 },
+          duplicateRate: "0", replayAgeSeconds: null, stalledPasses: 0, pendingFunding: 3, missingOracles: 2, missingRates: 1, pendingFundingHours: 2 },
       }),
       tradingAccounts: tradingAccounts(),
     });
     expect(items.some(({ detail }) => detail.includes("Stale mark for BTC for 25s"))).toBe(true);
     expect(items.some(({ detail }) => detail.includes("2 lack a boundary oracle"))).toBe(true);
+    expect(items.some(({ detail }) => detail.includes("1 lacks a funding rate"))).toBe(true);
+    expect(items.some(({ detail }) => detail.includes("Affected hourly boundaries: 2"))).toBe(true);
   });
 
   it("flags a ledger mismatch without a loss limit breach", () => {

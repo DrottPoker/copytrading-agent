@@ -250,6 +250,8 @@ export type PaperTradingSummaryResponse = {
     pendingExits: number;
     pendingFunding?: number;
     missingOracles?: number;
+    missingRates?: number;
+    pendingFundingHours?: number;
     oldestFundingAt?: string | null;
     oldestExitAt: string | null;
     oldestPendingAt: string | null;

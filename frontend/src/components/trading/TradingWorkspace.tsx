@@ -19,6 +19,7 @@ import {
   StatStrip,
   StatusDot,
 } from "@/components/ui/primitives";
+import { fundingDetail } from "@/lib/attention";
 import { cx } from "@/lib/cx";
 import {
   formatDateTime,
@@ -579,6 +580,11 @@ export function TradingWorkspace({
       />
 
       {research ? <ResearchNav active="accounts" /> : null}
+      {research && summary.recovery?.pendingFunding ? (
+        <Callout tone="warning" title="Paper funding is incomplete">
+          {fundingDetail(summary.recovery)} Results may change after settlement.
+        </Callout>
+      ) : null}
 
       <CreateAccountDialog
         draft={draft}

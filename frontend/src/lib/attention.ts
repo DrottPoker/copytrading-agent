@@ -146,8 +146,7 @@ export function buildAttentionItems({
   if (recovery?.pendingFunding) {
     items.push({
       title: "Paper funding awaiting settlement",
-      detail: `${recovery.pendingFunding} payments pending. ${recovery.missingOracles ?? 0} lack a boundary oracle.` +
-        (recovery.oldestFundingAt ? ` Oldest boundary ${recovery.oldestFundingAt}.` : ""),
+      detail: fundingDetail(recovery),
       href: "/research",
       tone: "warning",
     });
@@ -237,4 +236,15 @@ export function buildAttentionItems({
 
 function capitalize(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+export function fundingDetail(recovery: NonNullable<PaperTradingSummaryResponse["recovery"]>) {
+  const hours = recovery.pendingFundingHours;
+  return [
+    `${recovery.pendingFunding} ${recovery.pendingFunding === 1 ? "payment" : "payments"} pending across all paper accounts.`,
+    hours !== undefined && `Affected hourly boundaries: ${hours}.`,
+    recovery.missingOracles !== undefined && `${recovery.missingOracles} ${recovery.missingOracles === 1 ? "lacks" : "lack"} a boundary oracle.`,
+    recovery.missingRates !== undefined && `${recovery.missingRates} ${recovery.missingRates === 1 ? "lacks" : "lack"} a funding rate.`,
+    recovery.oldestFundingAt && `Oldest boundary ${recovery.oldestFundingAt}.`,
+  ].filter(Boolean).join(" ");
 }

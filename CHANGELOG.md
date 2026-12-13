@@ -4,6 +4,16 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-14
+
+### Paper funding and decision diagnostics
+
+Engine `2026-12-14` adds independent pre-hour oracle sampling for held
+paper markets. Report missing prices, rates and affected hours in Forskning.
+Compare overdue payments with archived observations using a read-only audit.
+Paper decisions also record signal identity, stage durations and valuation
+failure details. Historical records remain unchanged.
+
 ## 2026-12-13
 
 ### Paper dashboard upgrade compatibility

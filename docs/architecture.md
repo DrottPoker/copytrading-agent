@@ -1820,6 +1820,20 @@ and `paper_risk_service.py` applies them to stored paper state.
   entries even if the rate arrives after a close. Positive rates debit
   longs and credit shorts. Source loss includes signed funding. Live assigns
   a payment only if one source's reconstructed signed size matches it.
+- The trading worker supervises `paper-funding-observer` when paper trading,
+  copying and funding are enabled. It starts 30 seconds before a UTC hour
+  and repeats at eight-second intervals, normally at 30, 22, 14 and 6 seconds
+  before settlement. It joins a window already in progress on startup.
+  Each attempt reads distinct held markets and releases the session before
+  requesting contexts concurrently by DEX. Each DEX can persist independently.
+  Requests share the normal API budget and are bounded by the quote TTL,
+  five seconds and the remaining window. An attempt has an eight-second
+  deadline. The observer tests freshness at receipt and writes only hourly
+  oracle observations. Risk and entry samples remain eligible. The latest
+  eligible observation wins until the rate is checked or recorded.
+  The observer takes no account locks and never creates payments. The
+  existing risk pass owns settlement. API outages, timeouts, worker downtime
+  and positions opened after the last sample can still leave gaps.
 - With `paper_copy_liquidation_enabled`, the mark triggers a
   [liquidation](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations).
   Maintenance sums each [tier](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/margin-tiers)
