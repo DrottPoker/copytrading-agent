@@ -34,4 +34,5 @@ backups/
 *.study.jsonl
 *.ranking.json
 *.rounding.json
+*.retained.json
 *.attribution.json

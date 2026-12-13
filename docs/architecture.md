@@ -1882,6 +1882,17 @@ changes; SQL NULL keeps the account on the live rules.
   market through `close_paper_position_manually` with the `time-limit:` close
   once the account's limit has passed, each close in a transaction of its own.
   Marking locks the account row before it updates positions, in key order.
+  Allocation refresh clears timers for reselected sources even between
+  risk passes. After pricing, the close verifies the original timer and
+  takes a shared row lock on the inactive source before consuming depth.
+  A locked or missing source defers execution. A new eligibility epoch
+  cancels the previous deadline.
+- [Study C](development.md#retained-risk-study) reuses the paired study
+  enrollment, attribution export and common-input checks from study B.
+  With decision history enabled, the risk loop records source activity
+  for positions held by either account, including controls without timers.
+  Timeout events include the actual timer start. The offline report
+  separates sampled exposure from timing and cost of recorded fills.
 - Live never applies these rules, so they are not in `PARITY_GAPS`, and the
   dashboard labels an experiment's results as no forecast for live.
 

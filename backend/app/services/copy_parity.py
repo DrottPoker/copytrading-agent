@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-13.1"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-13.2"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 

@@ -11,13 +11,13 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 
-from app.cli import rounding_study as cli
+from app.cli import paired_study as cli
 from app.db.models import PaperPosition, PaperTradingAccount
-from app.services import rounding_study
+from app.services import paired_study
 from app.services.copy_signal_service import ExecutionMarketPrices
+from app.services.paired_report import report
 from app.services.paper_attribution import sample
 from app.services.paper_trading_service import apply_paper_fill_part
-from app.services.rounding_report import report
 
 from . import test_paper_simulation as sim
 from .test_paper_experiments import add_part
@@ -85,7 +85,7 @@ async def test_pair_uses_real_decisions_and_same_clock(
         ]
         assert all(a.enabled and a.copy_started_at == end - timedelta(days=1) for a in pair)
         with pytest.raises(ValueError, match="still open"):
-            await rounding_study.export(session, identity)
+            await paired_study.export(session, identity)
         signals = [("initial", "0", "2")]
         if crosses:
             signals.append(("cross", "2", "4"))
@@ -117,7 +117,7 @@ async def test_pair_uses_real_decisions_and_same_clock(
         def now(cls, tz=None):
             return end + timedelta(hours=2)
 
-    monkeypatch.setattr(rounding_study, "datetime", AfterWindow)
+    monkeypatch.setattr(paired_study, "datetime", AfterWindow)
     path = tmp_path / "pair.rounding.json"
     await cli.run(Namespace(command="export", study=identity, file=path))
     capsys.readouterr()
@@ -183,9 +183,9 @@ async def test_enrollment_rolls_back_both_accounts_on_failure(
     async def fail(*args, **kwargs):
         raise RuntimeError("no policy")
 
-    monkeypatch.setattr(rounding_study, "record_copy_policy", fail)
+    monkeypatch.setattr(paired_study, "record_copy_policy", fail)
     with pytest.raises(RuntimeError, match="no policy"):
         async with integration_sessionmaker.begin() as session:
-            await rounding_study.start(session, config(), D(1000), 7)
+            await paired_study.start(session, config(), D(1000), 7)
     async with integration_sessionmaker() as session:
         assert not await session.scalar(select(PaperTradingAccount))

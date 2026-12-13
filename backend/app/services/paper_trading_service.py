@@ -601,6 +601,7 @@ async def close_paper_position_manually(
     client: HyperliquidClient | None = None,
     mark_price: Decimal | None = None,
     close: PaperMarketClose = DASHBOARD_MARKET_CLOSE,
+    expected_retained_at: datetime | None = None,
 ) -> CopyBatchResult:
     """Close one paper position at market. A positive `mark_price` skips the price fetch.
 
@@ -617,6 +618,7 @@ async def close_paper_position_manually(
                 client=hyperliquid_client,
                 mark_price=mark_price,
                 close=close,
+                expected_retained_at=expected_retained_at,
             )
 
     snapshot = (
@@ -653,6 +655,22 @@ async def close_paper_position_manually(
         await session.commit()
 
     assert account is not None and position is not None
+    if close == TIME_LIMIT_MARKET_CLOSE:
+        # Pricing releases locks. A new eligibility epoch cancels the old deadline.
+        if expected_retained_at is None or position.source_retained_at != expected_retained_at:
+            return CopyBatchResult(pending_closes=1)
+        source = (
+            await session.execute(
+                select(WatchedWallet.copy_eligibility_started_at)
+                .where(WatchedWallet.address == position.source_wallet.lower())
+                .with_for_update(read=True, skip_locked=True)
+            )
+        ).one_or_none()
+        if source is None:
+            return CopyBatchResult(pending_closes=1)
+        if source.copy_eligibility_started_at is not None:
+            position.source_retained_at = None
+            return CopyBatchResult(pending_closes=1)
     if close == DASHBOARD_MARKET_CLOSE and account.exit_only_reason != HARD_STOP_RULE:
         position.manual_close_requested_at = position.manual_close_requested_at or datetime.now(UTC)
         position.updated_at = datetime.now(UTC)
@@ -904,7 +922,7 @@ async def run_paper_retained_source_time_limits(
     if not settings.paper_trading_enabled or not settings.paper_copy_enabled:
         return 0
     resolved_now = now or datetime.now(UTC)
-    due: list[tuple[UUID, str]] = []
+    due: list[tuple[UUID, str, datetime]] = []
     async with sessionmaker() as session:
         experiment_accounts = await session.scalars(
             select(PaperTradingAccount).where(PaperTradingAccount.experiment_rules.is_not(None))
@@ -944,7 +962,7 @@ async def run_paper_retained_source_time_limits(
             elif not retained and row.source_retained_at is not None:
                 clears.setdefault(row.account_key, []).append(row.id)
             elif retained and resolved_now - row.source_retained_at >= limits[row.account_key]:
-                due.append((row.id, row.coin))
+                due.append((row.id, row.coin, row.source_retained_at))
         await session.commit()
 
         for account_key in sorted(marks.keys() | clears.keys()):
@@ -954,11 +972,20 @@ async def run_paper_retained_source_time_limits(
                 .with_for_update()
             )
             if marks.get(account_key):
+                inactive = (
+                    select(WatchedWallet.address)
+                    .where(
+                        WatchedWallet.address == PaperPosition.source_wallet,
+                        WatchedWallet.copy_eligibility_started_at.is_(None),
+                    )
+                    .with_for_update(read=True, skip_locked=True)
+                )
                 await session.execute(
                     update(PaperPosition)
                     .where(
                         PaperPosition.id.in_(marks[account_key]),
                         PaperPosition.source_retained_at.is_(None),
+                        inactive.exists(),
                     )
                     .values(source_retained_at=resolved_now)
                 )
@@ -971,7 +998,7 @@ async def run_paper_retained_source_time_limits(
             await session.commit()
 
     closed = 0
-    for position_id, coin in due:
+    for position_id, coin, retained_at in due:
         async with sessionmaker() as session:
             try:
                 outcome = await close_paper_position_manually(
@@ -980,6 +1007,7 @@ async def run_paper_retained_source_time_limits(
                     settings=settings,
                     client=client,
                     close=TIME_LIMIT_MARKET_CLOSE,
+                    expected_retained_at=retained_at,
                 )
                 await session.commit()
             except PaperPositionNotFoundError:
@@ -2701,6 +2729,7 @@ async def execute_paper_market_close(
             fill=dict(
                 fill,
                 _origin=position.origin_policy,
+                _retained_at=position.source_retained_at,
                 _depth=order_book if settings.decision_history_enabled else None,
             ),
             part=part,
@@ -2997,6 +3026,16 @@ async def refresh_copy_allocations(
             WatchedWallet.address.not_in(active_source_wallets)
         )
     await session.execute(inactive_source_epoch_update.values(copy_eligibility_started_at=None))
+    # A source can return and leave again between two timeout passes.
+    if active_source_wallets:
+        await session.execute(
+            update(PaperPosition)
+            .where(
+                PaperPosition.source_wallet.in_(active_source_wallets),
+                PaperPosition.source_retained_at.is_not(None),
+            )
+            .values(source_retained_at=None)
+        )
     await session.execute(
         update(PaperCopyFill)
         .where(
@@ -4852,6 +4891,9 @@ def paper_copy_fill(
                     {
                         "sequence": part.sequence_index,
                         "exitRetry": bool(fill.get("_exit_retry")),
+                        "retainedAt": fill["_retained_at"].isoformat()
+                        if fill.get("_retained_at")
+                        else None,
                         "activation": activation.isoformat() if activation else None,
                         "sourceSize": str(part.source_size),
                         "sourceEquity": str(source_perp_equity),

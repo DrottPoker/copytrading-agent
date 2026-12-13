@@ -318,7 +318,14 @@ pair and compares recorded fills and skipped openings on a fixed window.
 It checks input alignment and reports executed excess separately from
 order excess. Existing experiments cannot supply a prospective baseline.
 Run on an isolated paper deployment and review coverage before drawing
-conclusions. Study C covers retained risk separately.
+conclusions.
+
+[Study C tooling](development.md#retained-risk-study) compares the
+standard exit policy with one timeout per fresh pair. It reports sampled
+retained hours, marked downside and realized exit costs. Run 24 hours
+first and 72 hours in a separate trial. Engine `2026-12-13.2` protects
+against stale deadlines on reselection. No timeout is promoted to live.
+Study D covers diversification separately.
 
 Run these comparisons in order. Settings below are proposed research
 choices. Freeze them in a manifest before observing the test period.

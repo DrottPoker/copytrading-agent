@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Retained-source risk
+
+Engine `2026-12-13.2` cancels stale paper timeout exits on reselection,
+including returns during pricing. Add separate paired 24 and 72 hour
+studies with marked downside, sampled retained exposure, partial fills,
+exit costs and delay. Standard paper and live exit rules are unchanged.
+
 ### Paired minimum-order study
 
 Start two fresh paper accounts together and compare standard rounding

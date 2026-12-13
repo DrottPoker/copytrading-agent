@@ -8,14 +8,16 @@ from app.services.copy_outcomes import (
     ENTRY_FILL_ACTIONS,
     MANUAL_CLOSE_FILL_ID_PREFIX,
     RECOVERY_CLOSE_FILL_ID_PREFIX,
+    TIME_LIMIT_CLOSE_FILL_ID_PREFIX,
 )
 from app.services.copy_policy import policy_fingerprint
 from app.services.decision_history import canonical, digest
 from app.services.decision_study import number
+from app.services.paired_study import RETAINED, ROUNDING, Row, variant
 from app.services.paper_attribution import curve_stats, reconcile
 from app.services.paper_experiments import EXPERIMENT_POLICY_PREFIX
 from app.services.paper_opportunities import execution_stats
-from app.services.rounding_study import WAIT, Row
+from app.services.retained_risk import retained_metrics
 
 ZERO = Decimal(0)
 type Key = tuple[str, str, int]
@@ -34,25 +36,29 @@ SIZING_OUTPUTS = {
 }
 
 
-def validate(protocol: Row) -> None:
+def validate(protocol: Row, version: str) -> str:
     base = protocol["settings"]
-    if protocol["version"] != "rounding-v1" or any(
+    if protocol["version"] != version or any(
         name.startswith(EXPERIMENT_POLICY_PREFIX) for name in base
     ):
         raise ValueError("Invalid control protocol")
     pair = protocol["accounts"]
+    role_name, experiment = variant(version, protocol.get("timeoutHours"))
+    if set(pair) != {"control", role_name}:
+        raise ValueError("Invalid study accounts")
     if (
-        pair["control"]["id"] == pair["waiting"]["id"]
-        or pair["control"]["key"] == pair["waiting"]["key"]
+        pair["control"]["id"] == pair[role_name]["id"]
+        or pair["control"]["key"] == pair[role_name]["key"]
     ):
         raise ValueError("Two distinct accounts required")
-    for role, rules in (("control", None), ("waiting", WAIT)):
+    for role, rules in (("control", None), (role_name, experiment)):
         spec = pair[role]
         settings = base | (rules.policy_settings() if rules else {})
         if spec["rules"] != (rules.payload() if rules else None) or spec[
             "policy"
         ] != policy_fingerprint(protocol["engine"], settings):
-            raise ValueError("Only wait_for_minimum may differ")
+            raise ValueError(f"Only {next(iter(experiment.payload()))} may differ")
+    return role_name
 
 
 def source_inputs(rows: list[Row], issues: set[str]) -> dict[Key, str]:
@@ -61,7 +67,14 @@ def source_inputs(rows: list[Row], issues: set[str]) -> dict[Key, str]:
         source_id = row["sourceId"]
         if source_id.startswith(MANUAL_CLOSE_FILL_ID_PREFIX):
             issues.add("manual_intervention")
-        if source_id.startswith(("liquidation:", "ioc-retry:", RECOVERY_CLOSE_FILL_ID_PREFIX)):
+        if source_id.startswith(
+            (
+                "liquidation:",
+                "ioc-retry:",
+                RECOVERY_CLOSE_FILL_ID_PREFIX,
+                TIME_LIMIT_CLOSE_FILL_ID_PREFIX,
+            )
+        ):
             continue
         data = row.get("research") or {}
         if data.get("exitRetry"):
@@ -208,6 +221,8 @@ def account_result(protocol: Row, role: str, evidence: Row) -> tuple[Row, dict[K
     if curve["gaps"] or len(points) < 2 or (end - path[-1][0]).total_seconds() > 2 * interval:
         issues.add("incomplete_window")
     for row in rows:
+        if role != "timeout" and row["sourceId"].startswith(TIME_LIMIT_CLOSE_FILL_ID_PREFIX):
+            issues.add("unexpected_timeout")
         if row["policy"] != spec["policy"]:
             issues.add("policy_changed")
         if not start <= datetime.fromisoformat(row["recorded"]) <= path[-1][0]:
@@ -227,6 +242,8 @@ def account_result(protocol: Row, role: str, evidence: Row) -> tuple[Row, dict[K
             issues.add("unsettled_funding")
     sources = source_inputs(rows, issues)
     metrics, filled = entries(rows, issues)
+    if protocol["version"] == RETAINED:
+        metrics.update(retained_metrics(evidence, protocol["timeoutHours"], issues))
     return (
         {
             "issues": sorted(issues),
@@ -244,15 +261,13 @@ def account_result(protocol: Row, role: str, evidence: Row) -> tuple[Row, dict[K
     )
 
 
-def report(study: Row) -> Row:
+def report(study: Row, *, version: str = ROUNDING) -> Row:
     protocol = study["protocol"]
-    validate(protocol)
+    role = validate(protocol, version)
     control, left, a = account_result(protocol, "control", study["control"])
-    waiting, right, b = account_result(protocol, "waiting", study["waiting"])
-    issues = set(control["issues"]) | set(waiting["issues"])
-    if [p["at"] for p in study["control"]["points"]] != [
-        p["at"] for p in study["waiting"]["points"]
-    ]:
+    treatment, right, b = account_result(protocol, role, study[role])
+    issues = set(control["issues"]) | set(treatment["issues"])
+    if [p["at"] for p in study["control"]["points"]] != [p["at"] for p in study[role]["points"]]:
         issues.add("unaligned_samples")
     mismatches = [k for k in left.keys() & right.keys() if left[k] != right[k]]
     if left != right:
@@ -261,18 +276,32 @@ def report(study: Row) -> Row:
         issues.add("different_source_order")
     if not control["sourceOpenings"]:
         issues.add("no_source_openings")
+    if version == RETAINED:
+        for first, second in zip(study["control"]["points"], study[role]["points"], strict=False):
+            x = first["state"].get("sourceActivity") or {}
+            y = second["state"].get("sourceActivity") or {}
+            if any(x[s] != y[s] for s in x.keys() & y.keys()):
+                issues.add("different_selection")
+        if not treatment["forcedExecutions"] and not treatment["overdueSamples"]:
+            issues.add("no_timeout_observed")
+        if any(result["curve"]["worst24h"] is None for result in (treatment, control)):
+            issues.add("missing_24h_history")
     difference = None
     if not issues:
         difference = {
-            k: waiting[k] - control[k]
+            k: treatment[k] - control[k]
             for k in ("netReturn", "executedExcessUsd", "wireExcessUsd", "unfilledAtCutoff")
         }
         difference["maxDrawdown"] = (
-            waiting["curve"]["maxDrawdown"] - control["curve"]["maxDrawdown"]
+            treatment["curve"]["maxDrawdown"] - control["curve"]["maxDrawdown"]
         )
         difference["partialExecutions"] = (
-            waiting["execution"]["partialExecutions"] - control["execution"]["partialExecutions"]
+            treatment["execution"]["partialExecutions"] - control["execution"]["partialExecutions"]
         )
+        if version == RETAINED:
+            difference["worst24h"] = treatment["curve"]["worst24h"] - control["curve"]["worst24h"]
+            for name in ("retainedPositionHours", "retainedNotionalHoursUsd", "forcedExitCostUsd"):
+                difference[name] = treatment[name] - control[name]
     return json.loads(
         canonical(
             {
@@ -280,17 +309,18 @@ def report(study: Row) -> Row:
                 "protocolHash": digest(protocol),
                 "issues": sorted(issues),
                 "control": control,
-                "waiting": waiting,
-                "waitingMinusControl": difference,
+                role: treatment,
+                f"{role}MinusControl": difference,
+                **({"timeoutHours": protocol["timeoutHours"]} if version == RETAINED else {}),
                 "sourceParts": {
                     "controlOnly": sorted(left.keys() - right.keys()),
-                    "waitingOnly": sorted(right.keys() - left.keys()),
+                    f"{role}Only": sorted(right.keys() - left.keys()),
                     "different": sorted(mismatches),
                     "matched": len(left.keys() & right.keys()) - len(mismatches),
                 },
                 "entries": {
                     "controlOnly": sorted(a - b),
-                    "waitingOnly": sorted(b - a),
+                    f"{role}Only": sorted(b - a),
                     "both": len(a & b),
                 },
             }

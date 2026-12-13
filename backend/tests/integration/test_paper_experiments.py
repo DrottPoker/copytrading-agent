@@ -2,12 +2,14 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import PaperCopyFill, PaperPosition, PaperTradingAccount, WatchedWallet
+from app.services import paper_trading_service
 from app.services.copy_policy import copy_policy_fingerprint
 from app.services.copy_signal_service import SourceFillPart
 from app.services.copy_types import CopyBatchResult
@@ -244,6 +246,55 @@ async def test_the_time_limit_starts_over_when_the_source_is_copied_again(
     assert await retained_at() == NOW + timedelta(hours=3)
     assert await run_time_limits(integration_sessionmaker, NOW + timedelta(hours=4)) == 0
     assert await run_time_limits(integration_sessionmaker, NOW + timedelta(hours=5)) == 1
+
+
+@pytest.mark.asyncio
+async def test_reactivation_during_pricing_cancels_the_due_exit(integration_sessionmaker):
+    held = position(account_key=EXPERIMENT)
+    async with integration_sessionmaker() as session:
+        await seed(session, rules=TWO_HOURS, copied=False, items=(held,))
+    assert await run_time_limits(integration_sessionmaker, NOW) == 0
+
+    class ReturningSource(MidsClient):
+        async def all_mids(self):
+            async with integration_sessionmaker.begin() as session:
+                await session.execute(
+                    update(WatchedWallet).values(
+                        copy_eligibility_started_at=NOW + timedelta(hours=2)
+                    )
+                )
+            return await super().all_mids()
+
+    assert (
+        await run_time_limits(
+            integration_sessionmaker, NOW + timedelta(hours=2), client=ReturningSource()
+        )
+        == 0
+    )
+    async with integration_sessionmaker() as session:
+        assert (await session.get(PaperPosition, held.id)).source_retained_at is None
+        assert not await session.scalar(select(PaperCopyFill))
+
+
+@pytest.mark.asyncio
+async def test_brief_reselection_between_timeout_passes_restarts_the_clock(
+    integration_sessionmaker, monkeypatch
+):
+    held = position(account_key=EXPERIMENT)
+    async with integration_sessionmaker() as session:
+        await seed(session, rules=TWO_HOURS, copied=False, items=(held,))
+    assert await run_time_limits(integration_sessionmaker, NOW) == 0
+
+    sources = AsyncMock(side_effect=[[allocation()], []])
+    monkeypatch.setattr(paper_trading_service, "load_copy_source_allocations", sources)
+    for _ in range(2):
+        async with integration_sessionmaker.begin() as session:
+            await paper_trading_service.refresh_copy_allocations(session, settings=settings())
+    assert await run_time_limits(integration_sessionmaker, NOW + timedelta(hours=3)) == 0
+    async with integration_sessionmaker() as session:
+        assert (await session.get(PaperPosition, held.id)).source_retained_at == NOW + timedelta(
+            hours=3
+        )
 
 
 class EthMidsClient:

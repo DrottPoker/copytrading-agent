@@ -29,6 +29,7 @@ from app.db.models import (
     PaperFundingPayment,
     PaperPosition,
     PaperTradingAccount,
+    WatchedWallet,
 )
 from app.integrations.hyperliquid_client import HyperliquidClient
 from app.services.copy_policy import copy_policy_stamp
@@ -502,6 +503,14 @@ async def record_paper_equity_snapshots(
             await session.scalars(select(PaperPosition).execution_options(populate_existing=True))
         ).all()
     )
+    source_activity = None
+    if retain and settings and settings.decision_history_enabled and positions:
+        states = await session.execute(
+            select(WatchedWallet.address, WatchedWallet.copy_eligibility_started_at).where(
+                WatchedWallet.address.in_({p.source_wallet for p in positions})
+            )
+        )
+        source_activity = {address: since is not None for address, since in states}
     btc_price = mark_prices.get(BENCHMARK_COIN)
     recorded = 0
     for account in accounts:
@@ -535,7 +544,9 @@ async def record_paper_equity_snapshots(
             )
         if not retain:
             continue
-        sample(session, account, account_positions, mark_prices, now)
+        sample(
+            session, account, account_positions, mark_prices, now, source_activity=source_activity
+        )
         session.add(
             PaperAccountEquitySnapshot(
                 account_key=account.key,
