@@ -94,6 +94,7 @@ from app.services.operation_status_service import (
     mark_operation_started,
     mark_operation_succeeded,
 )
+from app.services.paper_funding_observer import run_funding_observer
 from app.services.paper_risk_service import PaperRiskLoopState, run_paper_risk_once
 from app.services.paper_trading_service import (
     process_paper_copy_fills,
@@ -575,6 +576,11 @@ async def run_monitor_loops(
     paper_recovery_requests = CopyRecoveryRequests()
     live_recovery_requests = CopyRecoveryRequests()
     if runs_trading and settings.paper_trading_enabled and settings.paper_copy_enabled:
+        if settings.paper_copy_funding_enabled:
+            add_supervised(
+                "paper-funding-observer",
+                lambda: run_funding_observer(sessionmaker, stop_event, settings),
+            )
         add_supervised(
             "paper-risk",
             lambda: run_paper_risk_loop(

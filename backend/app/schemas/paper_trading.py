@@ -294,6 +294,8 @@ class PaperRecoveryHealth(CamelModel):
     depleted_orders: int = 0
     pending_funding: int = 0
     missing_oracles: int = 0
+    missing_rates: int = 0
+    pending_funding_hours: int = 0
     oldest_funding_at: datetime | None = None
     unpriced_books: int = 0
     unpriced_ms: int = 0

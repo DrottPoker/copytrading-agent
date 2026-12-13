@@ -554,6 +554,36 @@ cannot reconstruct exchange priority, intrainterval liquidations or
 alternative decisions the production engine never recorded. It cannot
 validate a wider limit, a different experiment rule or live profitability.
 
+## Paper funding audit
+
+Forskning and the operations warning report payments pending for at least
+one minute across all paper accounts. Affected hours count distinct UTC
+boundaries. Missing rates and missing oracles count payments and may overlap.
+A pending payment can also have both inputs while waiting for settlement.
+Check the trading worker's `paper-funding-observer` status and per-DEX logs
+for sample counts, request failures and latency. Multiple samples can
+cover the same market. A failed sample alone does not imply a missed hour.
+
+Run the following from the backend directory with a configured database.
+The first invocation lists overdue payments grouped by market and boundary.
+The second runs against a separate, restored archive from the same
+deployment after switching the local database configuration to that copy.
+Use UTF-8 for the report. Both commands use read-only transactions.
+
+```sh
+python -m app.cli.funding_audit > funding-gaps.json
+python -m app.cli.funding_audit --check-archive funding-gaps.json
+```
+
+Only missing oracles are compared. An archive candidate requires an exact
+market and UTC hour, a finite positive oracle and a stored observation in
+the preceding 30 seconds up to the boundary. Verify the archive's origin,
+network and capture policy independently. The stored hour does not preserve
+the original request and receipt timestamps. A match is evidence for review,
+never automatic permission to book a payment. A snapshot taken after an
+observation was missed may contain the same gap. Neither command changes
+balances or reconstructs a price from a mark, candle or later quote.
+
 ## Paper decision diagnostics
 
 New paper decisions store a small `diagnostics` object in
