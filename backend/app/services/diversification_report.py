@@ -6,8 +6,8 @@ from decimal import Decimal
 
 from app.services.decision_history import canonical, digest
 from app.services.decision_study import number
-from app.services.diversification_study import RULES, SHARE, conditions, validate_plan
-from app.services.ranking_study import ONE, ZERO, Row, replay_paths
+from app.services.diversification_study import RULES, SHARE, validate_plan
+from app.services.ranking_study import ONE, ZERO, Row, conditions, replay_paths
 
 
 def portfolio(paths: dict[str, list[Decimal]], weights: dict[str, Decimal]) -> Row:

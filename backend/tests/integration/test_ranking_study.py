@@ -1,4 +1,4 @@
-"""Studies A and D read frozen ranks without occupying any trading slots."""
+"""Studies A, D and E read frozen ranks without occupying any trading slots."""
 
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta
@@ -12,6 +12,7 @@ from app.cli import ranking_study
 from app.cli.decision_study import append, load
 from app.core.config import Settings
 from app.db.models import ScoreRun, ScoreRunMember, SelectionFrame
+from app.services import selection_study
 from app.services.decision_history import digest
 from app.services.diversification_study import validate_plan
 from app.services.ranking_study import HOUR, WEEK, eligibility, protocol
@@ -112,10 +113,18 @@ async def test_freeze_enrolls_every_rank_without_a_live_subscription(
         previous = append(prior, row, previous)
     args.file = tmp_path / "next.study.jsonl"
     args.diversification_history = prior
+    args.selection_history = prior
+    args.family_map = tmp_path / "families.ranking.json"
+    args.family_map.write_text('{"' + pool[0] + '": "alpha"}', encoding="utf-8")
     args.interval_seconds = 900
     await ranking_study.enroll(args)
     enrolled, batches, _ = load(args.file)
     plan = validate_plan(enrolled)
+    selection = selection_study.validate_plan(enrolled)
+    assert selection["families"] == {pool[0]: "alpha"}
+    assert selection["history"]["observations"] == plan["history"]["observations"]
+    assert selection["tiers"]["1000"]["selected"]["score"] == pool[:10]
+    assert len(selection["tiers"]["1000"]["scores"]) == 5
     assert not batches
     assert plan["clusters"][0]["members"] == pool[:4]
     assert Decimal(plan["cash"]) == Decimal("0.15")

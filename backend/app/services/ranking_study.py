@@ -4,7 +4,7 @@ import hashlib
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -199,6 +199,9 @@ class Slot:
             self.value -= paid
             del self.due[hour, coin]
 
+    def execution_target(self, target: dict[str, Decimal]) -> dict[str, Decimal]:
+        return target
+
     def advance(self, batch: Row, previous: int, interval: int) -> None:
         self.settle(batch, previous)
         prices = {}
@@ -225,7 +228,7 @@ class Slot:
         if self.pending is not None:
             gross = sum((abs(q) * prices[c] for c, q in self.pending.items()), ZERO)
             scale = min(ONE, max(ZERO, self.value) / gross) if gross else ONE
-            target = {c: q * scale for c, q in self.pending.items()}
+            target = self.execution_target({c: q * scale for c, q in self.pending.items()})
             traded = sum(
                 (abs(target.get(c, ZERO) - self.held.get(c, ZERO)) * prices[c] for c in prices),
                 ZERO,
@@ -292,25 +295,43 @@ def mean(rows: list[Row]) -> Row | None:
     return {k: sum((row[k] for row in rows), ZERO) / len(rows) for k in rows[0]}
 
 
+type Factory = Callable[[Decimal, Decimal], Slot]
+type Book = tuple[list[list[Decimal]], Row]
+type Sample = Callable[[str, Slot, Row, int], None]
+
+
 def replay_paths(
     study: Row,
     batches: Iterable[Row],
     *,
     addresses: list[str] | None = None,
-    on_sample: Callable[[str, Slot, Row, int], None] | None = None,
+    on_sample: Sample | None = None,
 ) -> tuple[list[list[Decimal]], Row, str]:
-    """Stream one week once. Keep marked equity, not the complete raw tape, per wallet."""
+    ranked = study["ranking"]["ranked"] if addresses is None else addresses
+    books, fingerprint = replay_books(study, batches, ranked, {"base": Slot}, on_sample)
+    paths, details = books["base"]
+    return paths, details, fingerprint
+
+
+def replay_books(
+    study: Row,
+    batches: Iterable[Row],
+    ranked: list[str],
+    factories: dict[str, Factory],
+    on_sample: Sample | None = None,
+) -> tuple[dict[str, Book], str]:
+    """Stream one week once, keeping independent marked equity for each sizing rule."""
     rules = study["ranking"]
     cost = (number(rules["feeBps"]) + number(rules["slippageBps"])) / 10000
-    wallets: Row = {}
+    details: dict[str, Row] = {key: {} for key in factories}
     slots = {}
-    ranked = rules["ranked"] if addresses is None else addresses
     for address in ranked:
         issues = eligibility(study, address)
-        if issues:
-            wallets[address] = {"issues": issues}
-        else:
-            slots[address] = Slot(capital(study["members"][address]), cost)
+        for key, factory in factories.items():
+            if issues:
+                details[key][address] = {"issues": issues}
+            else:
+                slots[key, address] = factory(capital(study["members"][address]), cost)
 
     prior = through = study["start"]
     interval = study["intervalMs"]
@@ -333,7 +354,7 @@ def replay_paths(
         if at - prior > 2 * interval or at - batch["through"] > interval:
             issue = "observation_gap"
             continue
-        for address, slot in list(slots.items()):
+        for (key, address), slot in list(slots.items()):
             if slot.value == ZERO:
                 slot.values.append(ZERO)
                 continue
@@ -348,23 +369,83 @@ def replay_paths(
                     if on_sample is not None:
                         on_sample(address, slot, batch, prior)
             except Unavailable as exc:
-                wallets[address] = {"issues": str(exc).split(",")}
-                del slots[address]
+                details[key][address] = {"issues": str(exc).split(",")}
+                del slots[key, address]
         prior, through = at, batch["through"]
 
     if not issue and (not complete or study["end"] - through > 2 * interval):
         issue = "incomplete_week"
     if issue:
         slots.clear()
-        wallets = {address: {"issues": [issue]} for address in rules["ranked"]}
-    for address, slot in list(slots.items()):
+        for key in factories:
+            details[key] = {address: {"issues": [issue]} for address in ranked}
+    for (key, address), slot in list(slots.items()):
         try:
-            wallets[address] = slot.finish(study["end"], prior)
+            details[key][address] = slot.finish(study["end"], prior)
         except Unavailable as exc:
-            wallets[address] = {"issues": [str(exc)]}
-            del slots[address]
-    paths = [slots[w].values if w in slots else [] for w in ranked]
-    return paths, wallets, fingerprint.hexdigest()
+            details[key][address] = {"issues": [str(exc)]}
+            del slots[key, address]
+    books = {}
+    for key in factories:
+        paths = [slots[key, w].values if (key, w) in slots else [] for w in ranked]
+        books[key] = (paths, details[key])
+    return books, fingerprint.hexdigest()
+
+
+def conditions(study: Row) -> Row:
+    return {
+        k: v for k, v in study["ranking"].items() if k not in {"draws", "ranked", "seed", "primary"}
+    }
+
+
+def cutoff(study: Row) -> int:
+    return millis(datetime.fromisoformat(study["effective"]))
+
+
+def prior_books(
+    study: Row,
+    prior: Row,
+    batches: Iterable[Row],
+    sources: list[str],
+    factories: dict[str, Factory],
+    on_sample: Sample | None = None,
+) -> tuple[Row, dict[str, Book]]:
+    validate(study)
+    validate(prior)
+    if conditions(study) != conditions(prior):
+        raise ValueError("Historical network, policy, costs or cadence differ")
+    before = cutoff(study)
+    if not 0 < before - prior["end"] <= 24 * HOUR:
+        raise ValueError("Use the preceding complete week ending before selection")
+    observed = 0
+    closed = False
+
+    def checked() -> Iterator[Row]:
+        nonlocal observed, closed
+        for batch in batches:
+            if batch["observed"] >= before:
+                raise ValueError("Historical evidence arrived after the selection cutoff")
+            observed = max(observed, batch["observed"])
+            closed |= batch["through"] == prior["end"] and batch["observed"] >= prior["end"]
+            yield batch
+
+    books, fingerprint = replay_books(
+        prior,
+        checked(),
+        [w for w in sources if w in prior["frame"]["eligible"]],
+        factories,
+        on_sample,
+    )
+    if not closed:
+        raise ValueError("Historical week has no end record")
+    return {
+        "manifest": digest(prior),
+        "observations": fingerprint,
+        "conditions": conditions(prior),
+        "start": prior["start"],
+        "end": prior["end"],
+        "observed": observed,
+    }, books
 
 
 def evaluate(study: Row, batches: Iterable[Row]) -> Row:

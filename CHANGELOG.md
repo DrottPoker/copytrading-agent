@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Selection study
+
+Freeze score, cost and estimated-return selections before a forward
+ranking week. Compare net results at three capital levels on the same
+observations. Report exclusions, trading costs, turnover, concentrated
+exposure and repeated failures to improve on each control.
+
 ### Diversification study
 
 Freeze groups from prior hourly marked returns and signed exposure.

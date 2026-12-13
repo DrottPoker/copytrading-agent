@@ -1,13 +1,12 @@
 """Study D. Freeze exposure groups from one prior marked week before opening a new tape."""
 
 import json
-from collections.abc import Iterable, Iterator
-from datetime import datetime
+from collections.abc import Iterable
 from decimal import ROUND_DOWN, Decimal
 from itertools import combinations
 
-from app.services.decision_history import canonical, digest
-from app.services.decision_study import millis, number
+from app.services.decision_history import canonical
+from app.services.decision_study import number
 from app.services.ranking_study import (
     HOUR,
     ONE,
@@ -17,7 +16,9 @@ from app.services.ranking_study import (
     Row,
     Slot,
     Unavailable,
-    replay_paths,
+    conditions,
+    cutoff,
+    prior_books,
     validate,
 )
 
@@ -39,12 +40,6 @@ RULES = {
     "selection": "frozen_top_ten",
     "unallocated": "cash",
 }
-
-
-def conditions(study: Row) -> Row:
-    return {
-        k: v for k, v in study["ranking"].items() if k not in {"draws", "ranked", "seed", "primary"}
-    }
 
 
 class SourceHistory:
@@ -91,43 +86,15 @@ class SourceHistory:
         self.held, self.marks = current, prices
 
 
-def cutoff(study: Row) -> int:
-    return millis(datetime.fromisoformat(study["effective"]))
-
-
 def history(study: Row, prior: Row, batches: Iterable[Row]) -> Row:
-    validate(study)
-    validate(prior)
-    if conditions(study) != conditions(prior):
-        raise ValueError("Historical network, policy, costs or cadence differ")
-    before = cutoff(study)
-    if not 0 < before - prior["end"] <= 24 * HOUR:
-        raise ValueError("Use the preceding complete week ending before selection")
     sources = study["selected"]
     traces = {w: SourceHistory(prior["start"], prior["intervalMs"]) for w in sources}
-    observed = 0
-    closed = False
-
-    def checked() -> Iterator[Row]:
-        nonlocal observed, closed
-        for batch in batches:
-            if batch["observed"] >= before:
-                raise ValueError("Historical evidence arrived after the selection cutoff")
-            observed = max(observed, batch["observed"])
-            closed |= batch["through"] == prior["end"] and batch["observed"] >= prior["end"]
-            yield batch
 
     def record(wallet: str, slot: Slot, batch: Row, previous: int) -> None:
         traces[wallet].record(slot, batch, previous)
 
-    _, details, fingerprint = replay_paths(
-        prior,
-        checked(),
-        addresses=[w for w in sources if w in prior["frame"]["eligible"]],
-        on_sample=record,
-    )
-    if not closed:
-        raise ValueError("Historical week has no end record")
+    metadata, books = prior_books(study, prior, batches, sources, {"base": Slot}, record)
+    _, details = books["base"]
     issues = {}
     samples = {}
     for w in sources:
@@ -137,12 +104,7 @@ def history(study: Row, prior: Row, batches: Iterable[Row]) -> Row:
             issues[w] = reasons
         samples[w] = {} if reasons else traces[w].samples
     return {
-        "manifest": digest(prior),
-        "observations": fingerprint,
-        "conditions": conditions(prior),
-        "start": prior["start"],
-        "end": prior["end"],
-        "observed": observed,
+        **metadata,
         "samples": samples,
         "issues": issues,
     }
