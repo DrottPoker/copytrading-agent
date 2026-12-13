@@ -12,6 +12,7 @@ from app.db.models import PaperPosition, PaperRiskQuote
 from app.db.session import get_sessionmaker
 from app.services.ops_monitoring_service import load_worker_heartbeats
 from app.services.paper_risk_service import BENCHMARK_COIN
+from app.services.paper_trading_service import get_paper_trading_summary
 
 
 async def deployment_issues(
@@ -53,6 +54,15 @@ async def deployment_issues(
         )
         if missing := markets - marked:
             issues.append(f"{len(missing)} markets without fresh risk marks")
+    if settings.paper_trading_enabled and not issues:
+        # Exercise the dashboard schema with actual pre-upgrade positions.
+        await get_paper_trading_summary(
+            session,
+            settings=settings,
+            recent_fill_limit=250,
+            include_market_prices=False,
+            refresh_allocations=False,
+        )
     return issues
 
 

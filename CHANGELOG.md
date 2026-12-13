@@ -6,6 +6,11 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Paper dashboard upgrade compatibility
+
+Keep older positions visible in Forskning when the simulation timestamp is
+unknown. Validate the dashboard summary against stored positions on deployment.
+
 ### Copy operations and recovery
 
 Batch paper decisions and write only changed account mirrors and allocations.

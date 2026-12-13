@@ -423,7 +423,11 @@ Both roles must report healthy heartbeats started after the application stop.
 Each enabled copy engine must report a completed full recovery through its
 worker heartbeat. Paper also needs positive risk marks for BTC and every held
 market, received since restart within two risk intervals. This checks persisted
-risk coverage. Order execution still uses its own freshness limits. Failure
+risk coverage. Order execution still uses its own freshness limits.
+Before reporting success, the check also reads the paper dashboard summary
+without fetching market prices or refreshing allocations. Positions opened
+before simulation timestamps were stored return null for `entryExecutionDelayMs`.
+Keep these positions and exclude their unknown delays from timing statistics. Failure
 holds automatic deployment for inspection without rolling back or stopping
 the restarted services. Inspect worker logs, slots and prices before retrying.
 

@@ -98,7 +98,7 @@ export type PaperPosition = {
   addFillCount: number;
   closeFillCount: number;
   openedAt: string;
-  entryExecutionDelayMs: number;
+  entryExecutionDelayMs: number | null;
   /** An experiment joined the source's earlier position on an add; its adds copy their own size only. */
   joinedPreexisting?: boolean;
   /** When an experiment's time limit first saw the source reduce only; null while it is copied. */
