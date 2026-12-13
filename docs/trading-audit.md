@@ -268,6 +268,14 @@ execution simulator and execution-stage clocks remain outside this study.
 
 ### 8. P1 - Attribute performance and skipped opportunities
 
+Engine `2026-12-13.1` adds a shared entry deadline, execution clocks,
+policy boundaries, attributed equity, opening coverage and a
+[fixed-request replay](development.md#paper-attribution). The checklist
+below describes the original audit. Further validation needs forward
+depth coverage, storage and latency measurements, and comparison of the
+approximate branch with a full alternate policy run. Previously collected
+data cannot supply these clocks or missing books.
+
 - Store event times for exchange fill, first receipt, queue admission, pricing,
   decision, submission, confirmation and actual simulated execution. Store
   monotonic stage durations for latency. `load_execution_market_prices`

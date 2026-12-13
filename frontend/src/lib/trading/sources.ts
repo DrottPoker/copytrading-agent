@@ -242,7 +242,7 @@ export function buildPaperSourceRows(summary: PaperTradingSummaryResponse, accou
         openPositionCount: positions.length,
         reason,
       });
-      const allocationUsd = sumNumbers(allocations.map((allocation) => allocation.allocationUsd));
+      const allocationUsd = allocations.some((a) => a.allocationUsd === null) ? null : sumNumbers(allocations.map((a) => a.allocationUsd));
       const openMarginUsd = sumNumbers(allocations.map((allocation) => allocation.openMarginUsd));
       const realizedPnlUsd = decimal(performance?.netRealizedPnlUsd);
       const unrealizedPnlUsd = sumNumbers(positions.map((position) => position.unrealizedPnlUsd));
@@ -270,7 +270,7 @@ export function buildPaperSourceRows(summary: PaperTradingSummaryResponse, accou
         rank: minNumber(allocations.map((allocation) => allocation.rank)) ?? performance?.rank ?? null,
         realizedPnlPerHourUsd: pnlPerMonitoredHour(realizedPnlUsd, monitoredSeconds),
         realizedPnlUsd,
-        remainingAllocationUsd: sumNumbers(allocations.map((allocation) => allocation.remainingAllocationUsd)),
+        remainingAllocationUsd: allocationUsd === null ? null : sumNumbers(allocations.map((allocation) => allocation.remainingAllocationUsd)),
         score: firstString(allocations.map((allocation) => allocation.score)) ?? performance?.score ?? null,
         skippedFillCount: performance?.skippedFillCount ?? fills.filter((fill) => fill.action === "skip").length,
         sourceLabel:
@@ -289,7 +289,7 @@ export function buildPaperSourceRows(summary: PaperTradingSummaryResponse, accou
         sourceWallet: source,
         totalPnlUsd: realizedPnlUsd + unrealizedPnlUsd,
         unrealizedPnlUsd,
-        usedPct: allocationUsd > 0 ? openMarginUsd / allocationUsd : null,
+        usedPct: allocationUsd !== null && allocationUsd > 0 ? openMarginUsd / allocationUsd : null,
       } satisfies CopySourceRow;
     })
     .sort(compareCopySourcesByAllocationUsed);

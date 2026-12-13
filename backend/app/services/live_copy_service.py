@@ -45,6 +45,7 @@ from app.services.copy_decision import (
     aggregate_below_min_close,
     decide_close,
     decide_entry,
+    decision_expired,
     entry_admission_reason,
     entry_margin_issue,
     entry_precheck,
@@ -80,6 +81,7 @@ from app.services.copy_types import (
     CopySourceAllocation,
     combine_skip_reasons,
 )
+from app.services.execution_trace import PricingClock, decision_trace
 from app.services.live_account_access import load_live_account
 from app.services.live_account_state import (
     live_reconciliation_is_fresh,
@@ -618,12 +620,15 @@ async def process_live_copy_fills(
         fills=fills,
         cache=source_state_cache,
     )
-    market_prices_task = load_execution_market_prices(
-        client=client,
-        fills=fills,
-        latency_ms=0,
-        settings=resolved_settings,
-        price_cache=price_cache,
+    pricing_clock = PricingClock()
+    market_prices_task = pricing_clock.measure(
+        load_execution_market_prices(
+            client=client,
+            fills=fills,
+            latency_ms=0,
+            settings=resolved_settings,
+            price_cache=price_cache,
+        )
     )
     source_account_states, market_prices = await gather_two(
         source_account_states_task,
@@ -724,6 +729,12 @@ async def process_live_copy_fills(
             continue
         source_fill_id = str(fill.get("externalFillId") or "")
         first_observed_at = resolved_first_observed_at_by_fill_id.get(source_fill_id)
+        fill = dict(
+            fill,
+            _pricing_clock=pricing_clock,
+            _first_observed=first_observed_at,
+            _claimed_at=execution_claimed_at.isoformat() if execution_claimed_at else None,
+        )
         entry_admission = (
             evaluate_live_entry_admission(
                 fill,
@@ -2796,10 +2807,12 @@ async def apply_live_open_part(
                 price_drift_bps=execution_context.price_drift_bps,
                 price_source=execution_context.price_source,
             )
+        if decision_expired(fill, settings):
+            raise LiveCopyPartTerminal("live_decision_deadline_exceeded")
         return await submit_live_copy_intent(
             session,
             account=account,
-            intent=intent,
+            intent=replace(intent, execution_trace=decision_trace(fill)),
             settings=settings,
             trading_client=trading_client,
         )
@@ -3021,6 +3034,14 @@ async def apply_live_open_part(
             sized=sizing is not None,
         )
 
+    if decision_expired(fill, settings):
+        return await skip(
+            "live_decision_deadline_exceeded",
+            limit_price=limit_price,
+            decision_context=sizing_context,
+            sized=True,
+        )
+
     intent = build_copy_trade_intent(
         account_key=account.key,
         account_type="live",
@@ -3049,7 +3070,7 @@ async def apply_live_open_part(
     return await submit_live_copy_intent(
         session,
         account=account,
-        intent=intent,
+        intent=replace(intent, execution_trace=decision_trace(fill)),
         settings=settings,
         trading_client=trading_client,
     )
@@ -3196,7 +3217,7 @@ async def apply_live_close_part(
     result = await submit_live_copy_intent(
         session,
         account=account,
-        intent=intent,
+        intent=replace(intent, execution_trace=decision_trace(fill)),
         settings=settings,
         trading_client=trading_client,
     )
@@ -3319,6 +3340,8 @@ def live_submit_failure_reason(error: LiveOrderSubmitError) -> str:
         return "live_reconciliation_incomplete"
     if "fresh exchange reconciliation snapshot" in message:
         return "live_reconciliation_stale"
+    if "expired at decision deadline" in message:
+        return "live_decision_deadline_exceeded"
     if "live entry" in message and "expired" in message:
         return "live_entry_intent_expired"
     if "24 hour loss guard" in message:
@@ -3421,6 +3444,7 @@ async def record_live_skip(
         "decisionAt": datetime.now(UTC).isoformat(),
         "marginMode": margin_mode,
         "skipReason": reason,
+        "executionTrace": decision_trace(fill),
         "sourceFill": {
             "externalFillId": source_fill_id,
             "coin": coin,

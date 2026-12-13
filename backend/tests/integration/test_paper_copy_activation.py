@@ -866,3 +866,67 @@ async def test_replay_observes_an_earlier_revision_committed_after_a_later_one(
                 await first.commit()
             page = task.result()
             assert page and [item["externalFillId"] for item in page.fills] == ["1", "2"]
+
+
+async def test_attribution_preserves_rejection_and_records_the_next_book(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    copy_market: None,
+) -> None:
+    from sqlalchemy import delete
+
+    from app.cli.paper_attribution import export
+    from app.services.copy_policy import record_copy_policy
+    from app.services.paper_attribution import attribution
+    from app.services.paper_risk_service import record_paper_equity_snapshots
+
+    config = settings(trading_copy_max_decision_age_seconds=1, decision_history_enabled=True)
+    old = source_fill("delayed", at=datetime.now(UTC) - timedelta(seconds=30))
+    async with integration_sessionmaker() as session:
+        await seed(session, stored_fill(old))
+        await record_copy_policy(session, settings=config)
+        await session.commit()
+        await process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=[old],
+            settings=config,
+            client=object(),
+            fee_schedule=NoFees(),
+        )
+        fill = await session.scalar(select(PaperCopyFill))
+        assert fill and fill.skipped_reason == "decision_deadline_exceeded"
+        trace = fill.raw_payload["trace"]
+        assert trace["firstReceivedAt"] and trace["pricedAt"] and trace["pricingMs"] >= 0
+        assert trace["simulatedAt"] is None
+        await session.execute(delete(PaperCopyFill))
+        await record_paper_equity_snapshots(
+            session, mark_prices={}, now=datetime.now(UTC), settings=config
+        )
+        await session.commit()
+        saved = await session.get(PaperTradingAccount, ACCOUNT)
+        data = await export(session, saved)
+        assert data["events"][0]["nextBook"]["asks"]
+        assert data["execution"]["rejected"] == data["execution"]["openings"] == 1
+        report = await attribution(session, saved, 300)
+        assert report["execution"]["rejected"] == 1
+        assert Decimal(report["policyResult"]["residual"]) == 0
+
+
+async def test_decision_deadline_never_suppresses_a_close(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    copy_market: None,
+) -> None:
+    close = source_fill("exit", at=AFTER, direction="Close Long", start_position="1")
+    async with integration_sessionmaker() as session:
+        await seed(session, stored_fill(close), position(opened_at=BEFORE))
+        await process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=[close],
+            settings=settings(trading_copy_max_decision_age_seconds=1),
+            client=object(),
+            fee_schedule=NoFees(),
+        )
+        fill = await session.scalar(select(PaperCopyFill))
+        assert fill and fill.action == "close"
+        assert fill.raw_payload["trace"]["simulatedAt"]

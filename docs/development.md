@@ -183,6 +183,62 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
   warnings remain visible. Inspect per-wallet issues and cohort coverage.
   Group means require complete coverage. A partial window is provisional.
 
+## Paper attribution
+
+The account performance endpoint includes `attribution` after the first
+recorded point. It reports the latest sample in the current balance epoch.
+Realized change plus unrealized change minus fees plus signed funding must
+equal the equity change. A nonzero residual deserves investigation. Fills
+already include execution shortfall. Subtracting it again double counts it.
+
+- Gross exposure is absolute marked notional. Net is long minus short.
+  Concentration uses gross shares by direction, source, market and the
+  ticker after any DEX prefix. A shared ticker is a proxy for common
+  underlying exposure. Check instrument specifications before combining it.
+- Carried exposure has an opening policy different from the current policy.
+  Retained exposure belongs to sources already marked as retained.
+  Incomplete baseline or terminal pricing suppresses policy returns.
+  Worst rolling loss compares to the last continuous observation at or
+  before the 24 hour boundary. Underwater time sums observed intervals
+  starting below the sampled peak. Gaps over twice the interval break
+  continuity. An unmarked portfolio never supplies a zero observation.
+- Turnover sums executed notional in USD. Positive shortfall is adverse
+  signed price movement times actual size. The arrival and execution
+  components use the observed price between the source and execution.
+  This decomposition cannot identify how much drift was caused by latency.
+  Legacy rows without an execution event stay outside execution coverage.
+
+### Investigate a missed opening
+
+Use a private isolated research deployment. Enable decision history for
+book capture before the test period. A post-commit public read records
+the next observed book for skipped entries. This adds request load. There
+is no historical depth backfill. From `backend`, export the current epoch
+through its last sampled portfolio, then use an ID printed by the export.
+
+```bash
+python -m app.cli.paper_attribution export --account ACCOUNT --file run.attribution.json
+python -m app.cli.paper_attribution replay --file run.attribution.json --miss OPENING_ID
+```
+
+Export reads a repeatable, read-only snapshot. Keep the file private.
+Replay verifies its digest and recorded policy offline. It constructs a
+separate account from the preceding sample. The alternative attempts the
+original requested size against the following book at the configured IOC
+limit. It applies observed depth depletion, fees, subsequent adds, partial
+exits, hourly funding, market conflicts, exposure caps and sampled loss
+pauses across the portfolio. It compares terminal marked equity with the
+recorded account, including displaced trades. A missing size, unsafe time
+gap, policy change, absent book, missing funding or required mark makes
+the difference unknown.
+
+This is a fixed-request sensitivity test for the standard single-owner
+account. Subsequent requests stay at recorded sizes. The model blocks an
+order that no longer fits, holds unrelated skipped openings fixed and
+cannot reconstruct exchange priority, intrainterval liquidations or
+alternative decisions the production engine never recorded. It cannot
+validate a wider limit, a different experiment rule or live profitability.
+
 ## Changing Copy Behavior
 
 Paper trading measures the live strategy, so its results must stay comparable
@@ -242,6 +298,11 @@ account on the live rules.
   payload's `paper.experimentRule`.
 
 ## Test Suites
+
+The root test configuration registers `tests.integration_fixtures` so mixed
+unit and integration file lists resolve the same fixtures in any order.
+Only tests requesting the integration database or Redis fixture connect to
+the disposable services. Both fixtures release the cached application engine.
 
 Install the backend development tools once:
 

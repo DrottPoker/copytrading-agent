@@ -24,6 +24,7 @@ from app.db.models import (
 )
 from app.services.copy_outcomes import TIME_LIMIT_CLOSE_FILL_ID_PREFIX
 from app.services.copy_policy import copy_policy_changes, copy_policy_fingerprint
+from app.services.paper_attribution import attribution
 from app.services.paper_experiments import account_experiment_rules
 
 ZERO = Decimal("0")
@@ -555,6 +556,9 @@ async def build_paper_account_performance(
     return {
         "account_key": account.key,
         "starting_balance_usd": account.starting_balance_usd,
+        "attribution": await attribution(
+            session, account, settings.paper_copy_equity_snapshot_seconds
+        ),
         "stats_started_at": paper_stats_since(account) or account.created_at,
         "snapshot_interval_seconds": settings.paper_copy_equity_snapshot_seconds,
         "equity_points": [

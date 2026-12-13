@@ -354,6 +354,7 @@ TRADING_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("copy", "max_coin_exposure_multiple"): "trading_copy_max_coin_exposure_multiple",
     ("copy", "min_order_notional_usd"): "trading_copy_min_order_notional_usd",
     ("copy", "min_order_round_up_ratio"): "trading_copy_min_order_round_up_ratio",
+    ("copy", "max_decision_age_seconds"): "trading_copy_max_decision_age_seconds",
     ("copy", "max_entry_age_seconds"): "trading_copy_max_entry_age_seconds",
     ("copy", "max_price_drift_bps"): "trading_copy_max_price_drift_bps",
     ("copy", "use_live_mid_price"): "trading_copy_use_live_mid_price",
@@ -490,6 +491,7 @@ class Settings(BaseSettings):
     trading_copy_max_coin_exposure_multiple: Decimal = Field(default=Decimal("0.5"), gt=0, le=100)
     trading_copy_min_order_notional_usd: Decimal = Field(default=Decimal("10"), ge=0)
     trading_copy_min_order_round_up_ratio: Decimal = Field(default=Decimal("0.5"), ge=0, le=1)
+    trading_copy_max_decision_age_seconds: int = Field(default=0, ge=0, le=3600)
     trading_copy_max_entry_age_seconds: int = Field(default=20, ge=0, le=3600)
     trading_copy_max_price_drift_bps: Decimal = Field(default=Decimal("30"), ge=0, le=10000)
     trading_copy_use_live_mid_price: bool = True

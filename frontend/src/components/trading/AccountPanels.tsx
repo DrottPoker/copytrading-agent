@@ -262,7 +262,7 @@ export function AccountDetailsPanel({
   riskLimits,
   view,
 }: {
-  allocationUsd: number;
+  allocationUsd: number | null;
   lastRefreshAt: Date | null;
   liveTradingEnabled: boolean;
   option: AccountOption;
@@ -284,7 +284,10 @@ export function AccountDetailsPanel({
           },
           { label: "Starting balance", value: formatUsd(option.paper.startingBalanceUsd) },
           { label: "Cash balance", value: formatUsd(option.paper.cashBalanceUsd) },
-          { label: "Equity before open PnL", value: formatUsd(option.paper.equityUsd) },
+          { label: "Marked equity", value: formatUsd(view.summary.equityUsd) },
+          { label: "Margin / equity", value: formatPercent(option.paper.marginUsagePct) },
+          { label: "Gross notional headroom", value: formatUsd(option.paper.notionalHeadroomUsd) },
+          { label: "Pending closes", value: option.paper.pendingCloseCount ?? "-" },
           { label: "Total allocated to sources", value: formatUsd(allocationUsd) },
           { label: "Fees paid", value: formatUsd(option.paper.feeUsd) },
           { label: "Funding", value: formatSignedUsd(decimal(option.paper.fundingUsd)) },

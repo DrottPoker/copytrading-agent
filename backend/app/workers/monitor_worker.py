@@ -2270,10 +2270,13 @@ async def run_live_copy_work_loop(
                     )
                     if wallet_fill is None:
                         raise RuntimeError("Claimed live-copy work is missing its wallet fill.")
+                    claimed_fill = source_fill_from_wallet_fill(wallet_fill)
+                    if claimed.admitted_at:
+                        claimed_fill["queueAdmittedAt"] = claimed.admitted_at.isoformat()
                     live_result = await process_live_copy_fills(
                         session,
                         source_wallet=claimed.wallet_address,
-                        fills=[source_fill_from_wallet_fill(wallet_fill)],
+                        fills=[claimed_fill],
                         settings=settings,
                         price_cache=price_cache,
                         origin=claimed.origin,

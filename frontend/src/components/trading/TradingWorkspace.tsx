@@ -507,13 +507,14 @@ export function TradingWorkspace({
     [options, tradingAccounts],
   );
   const paperAllocationUsd =
-    selected?.accountType === "paper"
+    selected?.accountType === "paper" && selected.paper.equityUsd !== null
       ? sumNumbers(
           summary.allocations
             .filter((allocation) => allocation.accountKey === selected.key)
             .map((allocation) => allocation.allocationUsd),
         )
-      : 0;
+      : null;
+  const attribution = selected?.accountType === "paper" ? performance?.attribution : null;
 
   const updatedAt = latestUpdatedAt(summary, tradingAccounts);
 
@@ -654,7 +655,7 @@ export function TradingWorkspace({
               value={formatUsd(view.summary.openMarginUsd)}
               sub={
                 selected.accountType === "paper"
-                  ? paperAllocationUsd > 0
+                  ? paperAllocationUsd === null ? "missing marks" : paperAllocationUsd > 0
                     ? `${formatPercent(view.summary.openMarginUsd / paperAllocationUsd, { decimals: 0 })} of allocations`
                     : "no allocations"
                   : view.summary.openMarginUsd > 0
@@ -705,6 +706,54 @@ export function TradingWorkspace({
             <RiskPanel view={view} />
           </div>
 
+          {attribution ? (
+            <section className="rounded-lg border border-line p-4" aria-label="Portfolio attribution">
+              <h3 className="text-sm font-semibold">Portfolio at {formatDateTime(attribution.at)}</h3>
+              <p className="mt-1 text-xs text-fg-2">
+                {attribution.portfolio.issue ?? "Marked equity"} · {attribution.gaps} observation gaps
+                {attribution.policyStart ? ` · Current policy since ${formatDateTime(attribution.policyStart)}` : " · Policy baseline unavailable"}
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+                <Stat label="Marked equity" value={formatUsd(attribution.portfolio.equity)} sub={`${formatUsd(attribution.portfolio.retained)} retained exposure`} />
+                <Stat label="Policy return" value={formatPercent(attribution.policyResult?.return)} sub={`${formatUsd(attribution.portfolio.carried)} carried exposure`} />
+                <Stat label="Worst 24 hours" value={formatPercent(attribution.worst24h)} sub={`${formatPercent(attribution.maxDrawdown)} peak drawdown`} />
+                <Stat label="Time below peak" value={`${(attribution.underwaterSeconds / 3600).toFixed(1)} h`} sub="Observed intervals" />
+              </div>
+              {attribution.policyResult ? (
+                <p className="mt-3 text-xs tabular-nums text-fg-2">
+                  Since switch · Realized {formatUsd(attribution.policyResult.realized)} · Open PnL change {formatUsd(attribution.policyResult.unrealizedChange)}
+                  {" · "}Fees {formatUsd(attribution.policyResult.fees)} · Funding {formatUsd(attribution.policyResult.funding)}
+                  {" · "}Unexplained {formatUsd(attribution.policyResult.residual)}
+                </p>
+              ) : null}
+              {attribution.execution ? (
+                <p className="mt-2 text-xs tabular-nums text-fg-2">
+                  Since reset · {attribution.execution.filled} of {attribution.execution.openings} openings filled · {attribution.execution.rejected} rejected
+                  {" · "}Turnover {formatUsd(attribution.execution.turnover)} · Execution shortfall {formatUsd(attribution.execution.shortfall)}
+                  {" · "}{attribution.execution.missingPrices} without price comparison
+                </p>
+              ) : null}
+              <details className="mt-3 text-xs">
+                <summary className="cursor-pointer">Recent portfolio marks</summary>
+                <div className="mt-2 max-h-56 overflow-y-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr><th>Observation</th><th className="num">Equity</th><th>Coverage</th></tr>
+                    </thead>
+                    <tbody>
+                      {attribution.history.slice().reverse().map((sample, index) => (
+                        <tr key={`${sample.at}-${index}`}>
+                          <td>{formatDateTime(sample.at)}</td>
+                          <td className="num">{formatUsd(sample.equity)}</td>
+                          <td>{sample.equity === null ? "Incomplete" : "Priced"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
+          ) : null}
           <PositionsPanel
             closingAll={action === "close-all-and-stop"}
             closingId={closingPositionId}

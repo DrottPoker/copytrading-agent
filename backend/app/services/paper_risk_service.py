@@ -53,6 +53,7 @@ from app.services.market_fees import (
     paper_fee_usd,
 )
 from app.services.market_price_cache import MarketPriceCache
+from app.services.paper_attribution import sample
 from app.services.paper_execution_simulator import (
     OrderBook,
     SimulatedPosition,
@@ -509,10 +510,21 @@ async def record_paper_equity_snapshots(
             ttl = settings.trading_copy_market_price_cache_stale_seconds
             issue = missing_mark_reason({p.coin for p in account_positions}, quotes, ttl)
             if issue:
+                if retain:
+                    sample(session, account, account_positions, mark_prices, now, issue)
                 valuation_gap(account, issue, now)
                 continue
         equity = paper_marked_equity(account, account_positions, mark_prices)
         if equity is None:
+            if retain:
+                sample(
+                    session,
+                    account,
+                    account_positions,
+                    mark_prices,
+                    now,
+                    "Incomplete mark coverage",
+                )
             valuation_gap(account, "Incomplete mark coverage", now)
             continue
         equity = max(equity, ZERO)
@@ -523,6 +535,7 @@ async def record_paper_equity_snapshots(
             )
         if not retain:
             continue
+        sample(session, account, account_positions, mark_prices, now)
         session.add(
             PaperAccountEquitySnapshot(
                 account_key=account.key,
@@ -760,6 +773,9 @@ async def liquidate_paper_position(
             realized_pnl_usd=realized_pnl,
             filled_at=now,
             raw_payload={
+                "originPolicy": position.origin_policy,
+                "trace": {"simulatedAt": datetime.now(UTC).isoformat()},
+                "requestedSize": str(execution.requested_size if execution else size),
                 "liquidation": {
                     "marginMode": position.margin_mode,
                     "markPrice": str(mark_price),

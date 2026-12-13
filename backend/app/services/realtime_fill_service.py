@@ -193,6 +193,10 @@ async def store_realtime_fills(
         oldest_fill_time_ms=oldest_fill_time_ms,
     )
     if is_snapshot or execution_rows:
+        admitted_at = datetime.now(UTC).isoformat()
+        stored.execution_rows = [
+            dict(row, queueAdmittedAt=admitted_at) for row in stored.rows_for_execution
+        ]
         inbox = RealtimeExecutionInbox(
             wallet_address=normalized_address,
             payload=stored.execution_payload(),

@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Execution attribution
+
+Engine `2026-12-13.1` adds a decision-time deadline for paper and live
+risk increases. Preserve execution traces, policy baselines and paper
+opportunities. Show marked portfolio values, exposure and reconciliation
+on the dashboard. Add isolated fixed-request analysis for missed openings.
+
 ### Decision history and study replay
 
 - Add opt-in immutable score and selection history, frozen control cohorts,

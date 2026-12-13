@@ -99,6 +99,7 @@ export function PositionsPanel({
                 <tr key={position.id}>
                   <td>
                     <span className="font-medium">{position.coin}</span>
+                    {position.pendingClose ? <span className="sub text-warning">Close pending</span> : null}
                     <span className="sub">
                       <Side side={position.side} suffix={formatLeverage(position.leverage, position.marginMode)} />
                     </span>

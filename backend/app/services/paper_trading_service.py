@@ -19,6 +19,7 @@ from app.db.models import (
     PaperCashEpoch,
     PaperCopyAllocation,
     PaperCopyFill,
+    PaperExecutionEvent,
     PaperPosition,
     PaperQuarantine,
     PaperTradingAccount,
@@ -53,6 +54,7 @@ from app.services.copy_decision import (
     aggregate_below_min_close,
     decide_close,
     decide_entry,
+    decision_expired,
     entry_admission_reason,
     entry_follows_activation,
     entry_margin_issue,
@@ -112,6 +114,7 @@ from app.services.copy_types import (
     combine_batch_results,
 )
 from app.services.decision_history import append_selection
+from app.services.execution_trace import PricingClock, paper_decision, paper_trace
 from app.services.live_copy_state_service import (
     POSITION_EPSILON as LIVE_POSITION_EPSILON,
 )
@@ -127,6 +130,7 @@ from app.services.market_fees import (
     paper_fee_usd,
 )
 from app.services.market_price_cache import MarketPriceCache
+from app.services.paper_attribution import boundary
 from app.services.paper_execution_simulator import (
     IocFill,
     OrderBook,
@@ -146,6 +150,7 @@ from app.services.paper_liquidity import (
     consume_paper_book,
     current_book,
     effective_leverage,
+    encode_levels,
     load_paper_order_books,
     reduce_paper_position,
 )
@@ -483,7 +488,12 @@ async def get_paper_trading_summary(
     return PaperTradingSummaryResponse(
         recovery=await recovery_health(session),
         policy=paper_trading_policy(resolved_settings),
-        accounts=paper_account_reads(accounts=accounts, positions=position_rows, ledger=ledger),
+        accounts=paper_account_reads(
+            accounts=accounts,
+            positions=position_rows,
+            ledger=ledger,
+            exposure_multiple=resolved_settings.trading_copy_max_total_exposure_multiple,
+        ),
         allocations=paper_allocation_reads(
             accounts=accounts,
             allocations=allocations,
@@ -1098,8 +1108,11 @@ def paper_position_read(
         "close_fill_count": fill_counts[1],
         "joined_preexisting": position.joined_preexisting is True,
         "source_retained_at": position.source_retained_at,
+        "manual_close_requested_at": position.manual_close_requested_at,
         "opened_at": position.opened_at,
-        "entry_execution_delay_ms": duration_between_ms(position.opened_at, position.created_at),
+        "entry_execution_delay_ms": duration_between_ms(
+            position.opened_at, position.simulated_open_at
+        ),
         "created_at": position.created_at,
         "updated_at": position.updated_at,
     }
@@ -1157,6 +1170,7 @@ def paper_unrealized_pnl(
 def paper_account_reads(
     *,
     ledger: Mapping[str, Decimal | None] | None = None,
+    exposure_multiple: Decimal | None = None,
     accounts: list[PaperTradingAccount],
     positions: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -1172,10 +1186,12 @@ def paper_account_reads(
         )
         projected = (ledger or {}).get(account.key)
         priced = all(item.get("mark_price") is not None for item in account_positions)
-        # Net like live: realized PnL minus fees plus funding, then open positions.
-        total_pnl = (
-            account.realized_pnl_usd - account.fee_usd + account.funding_usd + unrealized_pnl
+        equity = account.cash_balance_usd + unrealized_pnl if priced else None
+        gross = (
+            sum_decimal(p["current_notional_usd"] for p in account_positions) if priced else None
         )
+        margin = sum_decimal(p["margin_usd"] for p in account_positions)
+        total_pnl = equity - account.starting_balance_usd if equity is not None else None
         rows.append(
             {
                 "key": account.key,
@@ -1191,13 +1207,21 @@ def paper_account_reads(
                 "last_marked_at": getattr(account, "last_marked_at", None),
                 "ledger_blocked_at": account.ledger_blocked_at,
                 "balance_epoch": account.balance_epoch or 1,
-                "equity_usd": account.equity_usd,
+                "equity_usd": equity,
+                "valuation_basis": "marked",
+                "pending_close_count": sum(
+                    bool(p.get("manual_close_requested_at")) for p in account_positions
+                ),
+                "margin_usage_pct": margin / equity if equity and equity > ZERO else None,
+                "notional_headroom_usd": max(ZERO, equity * exposure_multiple - gross)
+                if equity is not None and gross is not None and exposure_multiple
+                else None,
                 "realized_pnl_usd": account.realized_pnl_usd,
                 "unrealized_pnl_usd": unrealized_pnl if priced else None,
                 "total_pnl_usd": total_pnl if priced else None,
                 "total_pnl_pct": (
                     total_pnl / account.starting_balance_usd
-                    if priced and account.starting_balance_usd > ZERO
+                    if total_pnl is not None and account.starting_balance_usd > ZERO
                     else None
                 ),
                 "open_position_count": len(account_positions),
@@ -1244,7 +1268,23 @@ def paper_allocation_reads(
     source_labels: dict[str, str],
     realtime_monitoring: RealtimeSubscriptionSnapshot,
 ) -> list[dict[str, Any]]:
-    account_enabled_by_key = {account.key: account.enabled for account in accounts}
+    values: dict[str, Decimal | None] = {a.key: a.cash_balance_usd for a in accounts}
+    pending = set()
+    for pos in positions:
+        key_id = str(pos["account_key"])
+        base = values.get(key_id)
+        pnl = pos.get("unrealized_pnl_usd")
+        values[key_id] = (
+            base + decimal_or_zero(pnl) if base is not None and pnl is not None else None
+        )
+        if pos.get("manual_close_requested_at"):
+            pending.add((key_id, str(pos["source_wallet"]).lower()))
+    account_enabled_by_key = {
+        a.key: bool(
+            a.enabled and not a.exit_only_at and not a.ledger_blocked_at and not a.valuation_issue
+        )
+        for a in accounts
+    }
     open_margin_by_allocation: dict[tuple[str, str], Decimal] = {}
     open_position_count_by_source: dict[str, int] = {}
     for position in positions:
@@ -1280,7 +1320,15 @@ def paper_allocation_reads(
         source_can_open_new_positions = (
             source_allocation.active if source_allocation is not None else allocation.active
         )
-        can_open_new_positions = account_enabled is not False and source_can_open_new_positions
+        equity = values.get(allocation.account_key)
+        amount = max(equity, ZERO) * allocation.allocation_pct if equity is not None else None
+        can_open_new_positions = bool(
+            account_enabled
+            and source_can_open_new_positions
+            and key not in pending
+            and amount
+            and amount > 0
+        )
         monitor_status = paper_monitor_status(
             source_wallet=source_wallet,
             has_realtime_slot=has_realtime_slot,
@@ -1292,7 +1340,7 @@ def paper_allocation_reads(
             open_position_count=open_position_count,
         )
         is_realtime_monitored = source_wallet in realtime_monitoring.monitored_wallets
-        remaining = max(allocation.allocation_usd - open_margin, ZERO)
+        remaining = max(amount - open_margin, ZERO) if amount is not None else None
         rows.append(
             {
                 "id": allocation.id,
@@ -1303,14 +1351,10 @@ def paper_allocation_reads(
                 "pool_rank": pool_rank,
                 "score": allocation.score,
                 "allocation_pct": allocation.allocation_pct,
-                "allocation_usd": allocation.allocation_usd,
+                "allocation_usd": amount,
                 "open_margin_usd": open_margin,
                 "remaining_allocation_usd": remaining,
-                "pocket_used_pct": (
-                    open_margin / allocation.allocation_usd
-                    if allocation.allocation_usd > ZERO
-                    else None
-                ),
+                "pocket_used_pct": (open_margin / amount if amount and amount > ZERO else None),
                 "max_total_allocation_pct": allocation.max_total_allocation_pct,
                 "active": allocation.active,
                 "has_realtime_slot": has_realtime_slot,
@@ -1789,12 +1833,15 @@ async def process_paper_copy_fills(
             cache=source_state_cache,
         )
     )
+    pricing_clock = PricingClock()
     market_prices_task = asyncio.create_task(
-        load_execution_market_prices(
-            client=client,
-            fills=fills,
-            settings=resolved_settings,
-            price_cache=price_cache,
+        pricing_clock.measure(
+            load_execution_market_prices(
+                client=client,
+                fills=fills,
+                settings=resolved_settings,
+                price_cache=price_cache,
+            )
         )
     )
     source_account_states, market_prices = await asyncio.gather(
@@ -1885,8 +1932,25 @@ async def process_paper_copy_fills(
             )
         )
         completed = {(key, external, index) for key, external, index in results}
+    followups: list[PaperCopyFill] = []
     for fill in sorted_source_fills(fills):
-        fill = dict(fill, _selected_at=source_selected_at)
+        fill = dict(
+            fill,
+            _selected_at=source_selected_at,
+            _mid=market_prices.prices.get(str(fill.get("coin") or "")),
+            _fee_rate=paper_fee_usd(
+                ONE,
+                coin=str(fill.get("coin") or ""),
+                fee_terms=fee_terms,
+                settings=resolved_settings,
+            ),
+            _followups=followups if resolved_settings.decision_history_enabled else None,
+            _pricing_clock=pricing_clock,
+            _depth=order_books.get(str(fill.get("coin") or ""))
+            if resolved_settings.decision_history_enabled
+            else None,
+            _first_observed=first_observed_at.get(str(fill.get("externalFillId") or "")),
+        )
         parts = plan_source_fill(fill)
         external_id = str(fill.get("externalFillId") or "")
         if external_id in changed:
@@ -2045,6 +2109,12 @@ async def process_paper_copy_fills(
     if recovery_page:
         await acknowledge_page(session, recovery_page, duplicates)
     await session.commit()
+    if followups:
+        try:
+            await record_followups(session, client, followups, resolved_settings)
+        except Exception:
+            await session.rollback()
+            logger.warning("Follow-up evidence unavailable for %d skipped entries", len(followups))
     return CopyBatchResult(
         processed_fills=processed,
         skipped_fills=skipped,
@@ -2052,6 +2122,36 @@ async def process_paper_copy_fills(
         realized_pnl_usd=realized_pnl,
         fee_usd=fee_usd,
     )
+
+
+def depth_payload(book: OrderBook | None) -> dict[str, Any] | None:
+    if not book or not book.received_at:
+        return None
+    return {
+        "bids": encode_levels(book.bids),
+        "asks": encode_levels(book.asks),
+        "exchange": book.exchange_ms,
+        "received": book.received_at.isoformat(),
+    }
+
+
+async def record_followups(
+    session: AsyncSession,
+    client: HyperliquidClient,
+    skipped: list[PaperCopyFill],
+    settings: Settings,
+) -> None:
+    """Optional research read after releasing all trading locks."""
+    books = await load_paper_order_books(client, coins={f.coin for f in skipped}, settings=settings)
+    for f in skipped:
+        session.add(
+            PaperExecutionEvent(
+                account_key=f.account_key,
+                balance_epoch=f.balance_epoch,
+                data={"followup": str(f.id), "book": depth_payload(books.get(f.coin))},
+            )
+        )
+    await session.commit()
 
 
 async def load_paper_first_observations(
@@ -2598,7 +2698,11 @@ async def execute_paper_market_close(
         paper_copy_fill(
             account=account,
             allocation=allocation,
-            fill=fill,
+            fill=dict(
+                fill,
+                _origin=position.origin_policy,
+                _depth=order_book if settings.decision_history_enabled else None,
+            ),
             part=part,
             action="reduce" if remaining else "close",
             book_fill=book_fill,
@@ -3417,6 +3521,13 @@ async def reset_paper_trading_account_balance(
     account.balance_epoch += 1
     account.ledger_blocked_at = None
     clear_paper_account_exit_only(account)
+    await boundary(
+        session,
+        account,
+        account.policy_fingerprint,
+        account.balance_reset_at,
+        settings.trading_copy_market_price_cache_stale_seconds,
+    )
     # Loss limits restart from the new balance.
     await session.execute(
         delete(PaperAccountEquitySnapshot).where(
@@ -3787,7 +3898,7 @@ async def apply_paper_fill_part(
         source_fill_id=source_fill_id,
         sequence_index=part.sequence_index,
     )
-    fill = dict(fill, _retry_size=None, _retry_started_at=None)
+    fill = dict(fill, _retry_size=None, _retry_started_at=None, _first_observed=first_observed_at)
     if existing_fill is not None:
         if existing_fill.action == "reduce" and not retrying:
             return CopyBatchResult()
@@ -4047,6 +4158,7 @@ async def apply_open_part(
         source_state=source_account_state,
         slippage_bps=paper_order_book_limit_bps(settings),
     )
+    fill = dict(fill, _requested_size=decision.size)
     execution_context = decision.execution_context
     if decision.reason is not None or execution_context is None or decision.sizing is None:
         return await skip(decision.reason or "execution_price_unavailable", execution_context)
@@ -4074,6 +4186,9 @@ async def apply_open_part(
 
     price = execution_context.execution_price
     paper_size = decision.size
+    paper_decision(fill)
+    if decision_expired(fill, settings):
+        return await skip("decision_deadline_exceeded", execution_context)
     book_fill = await consume_paper_book(
         session,
         order_book,
@@ -4085,6 +4200,8 @@ async def apply_open_part(
         observed_price=execution_context.observed_price,
         settings=settings,
     )
+    if book_fill is None or book_fill.average_price is not None:
+        fill["_executed_trace"] = paper_trace(fill, executed=True)
     if book_fill is not None:
         if book_fill.average_price is None:
             return await skip(
@@ -4140,6 +4257,10 @@ async def apply_open_part(
 
     if position is None:
         position = PaperPosition(
+            simulated_open_at=datetime.fromisoformat(fill["_executed_trace"]["simulatedAt"]),
+            origin_policy=copy_policy_stamp(
+                settings, account_experiment_rules(account)
+            ).fingerprint,
             account_key=account.key,
             source_wallet=allocation.source_wallet,
             coin=coin,
@@ -4180,7 +4301,7 @@ async def apply_open_part(
         paper_copy_fill(
             account=account,
             allocation=allocation,
-            fill=fill,
+            fill=dict(fill, _origin=position.origin_policy),
             part=part,
             action=action,
             price=price,
@@ -4322,6 +4443,8 @@ async def apply_close_part(
 
     price = execution_context.execution_price
     close_size = decision.close_size
+    fill = dict(fill, _requested_size=close_size)
+    paper_decision(fill)
     book_fill = await consume_paper_book(
         session,
         order_book,
@@ -4332,6 +4455,8 @@ async def apply_close_part(
         observed_price=execution_context.observed_price,
         settings=settings,
     )
+    if book_fill is None or book_fill.average_price is not None:
+        fill["_executed_trace"] = paper_trace(fill, executed=True)
     if book_fill is not None:
         if book_fill.average_price is None:
             return await skip(
@@ -4394,7 +4519,7 @@ async def apply_close_part(
     close_fill = paper_copy_fill(
         account=account,
         allocation=allocation,
-        fill=fill,
+        fill=dict(fill, _origin=position.origin_policy),
         part=part,
         action=action,
         price=price,
@@ -4628,6 +4753,7 @@ async def record_skip(
         skipped_fill.raw_payload = {
             **(skipped_fill.raw_payload or {}),
             "requestedCloseSize": str(requested_close_size),
+            "requestedSize": str(requested_close_size),
         }
     if reason in RETRIABLE_EXIT_SKIP_REASONS and part.action in {"close", "flip_close", "reduce"}:
         position = await load_paper_position(
@@ -4641,6 +4767,8 @@ async def record_skip(
             skipped_fill.retry_size = requested_close_size or fill.get("_retry_size")
             skipped_fill.retry_started_at = fill.get("_retry_started_at") or datetime.now(UTC)
     session.add(skipped_fill)
+    if fill.get("_followups") is not None and part.action in {"open", "flip_open"}:
+        fill["_followups"].append(skipped_fill)
     return CopyBatchResult(skipped_fills=1, skip_reasons={reason: 1})
 
 
@@ -4673,6 +4801,7 @@ def paper_copy_fill(
         part.source_notional_usd / source_perp_equity if source_perp_equity > ZERO else None
     )
     stamp = copy_policy_stamp(settings, account_experiment_rules(account))
+    depth = fill.get("_depth")
     return PaperCopyFill(
         account_key=account.key,
         source_wallet=allocation.source_wallet,
@@ -4700,18 +4829,36 @@ def paper_copy_fill(
         allocation_usd=allocation_usd,
         skipped_reason=skipped_reason,
         filled_at=fill_datetime(fill),
-        raw_payload=paper_fill_payload(
-            fill=fill,
-            settings=settings,
-            execution_context=execution_context,
-            trade_intent=trade_intent,
-            leverage=leverage,
-            margin_usd=margin_usd,
-            min_order_adjustment=min_order_adjustment,
-            opened_at=opened_at,
-            book_fill=book_fill,
-            experiment_rule=experiment_rule,
-        ),
+        raw_payload={
+            "trace": fill.get("_executed_trace") or paper_trace(fill, executed=action != "skip"),
+            "originPolicy": fill.get("_origin"),
+            "research": {
+                "mid": str(fill["_mid"]) if fill.get("_mid") else None,
+                "feeRate": str(fill["_fee_rate"]) if fill.get("_fee_rate") is not None else None,
+                "allocation": str(allocation.allocation_pct),
+            },
+            "depth": depth_payload(depth),
+            "requestedSize": str(
+                book_fill.requested_size if book_fill else fill.get("_requested_size") or size or ""
+            )
+            or None,
+            "opening": part.action == "flip_open"
+            or (part.action == "open" and part.start_position == ZERO),
+            "sourceStart": str(part.start_position) if part.start_position is not None else None,
+            "sourceCloseRatio": str(part.close_ratio) if part.close_ratio is not None else None,
+            **paper_fill_payload(
+                fill=fill,
+                settings=settings,
+                execution_context=execution_context,
+                trade_intent=trade_intent,
+                leverage=leverage,
+                margin_usd=margin_usd,
+                min_order_adjustment=min_order_adjustment,
+                opened_at=opened_at,
+                book_fill=book_fill,
+                experiment_rule=experiment_rule,
+            ),
+        },
         app_version=stamp.app_version,
         policy_fingerprint=stamp.fingerprint,
     )

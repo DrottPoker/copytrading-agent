@@ -317,7 +317,9 @@ and add the parts of reality that paper would otherwise skip:
 A strategy that only works on paper because paper ignores one of these is not
 a strategy we want live.
 
-Both engines also judge an entry's age from the same first observation of
+Both engines check a 20 second decision deadline on risk increases in the
+standard configuration. The live intent TTL remains separate. Both engines
+also judge an entry's age from the same first observation of
 the source fill, copy a source's entries only from when the account began
 copying it, close a copy whose source went flat only after the same
 60 second grace period, and give the realtime slots in the same order.

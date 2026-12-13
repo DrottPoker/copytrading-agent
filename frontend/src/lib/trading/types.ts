@@ -36,6 +36,7 @@ export type AccountSummary = {
 };
 
 export type PositionRow = {
+  pendingClose?: boolean;
   accountKey: string;
   accountType: AccountType;
   addFillCount: number;
@@ -121,7 +122,7 @@ export type SourceState =
 
 export type CopySourceRow = {
   allocationPct: number | null;
-  allocationUsd: number;
+  allocationUsd: number | null;
   canOpenNewPositions: boolean;
   closedTradeCount: number;
   copiedFillCount: number;
@@ -139,7 +140,7 @@ export type CopySourceRow = {
   realizedPnlPerHourUsd: number | null;
   /** Paper: net of fees and funding since the account's last reset. Live: gross realized PnL. */
   realizedPnlUsd: number;
-  remainingAllocationUsd: number;
+  remainingAllocationUsd: number | null;
   score: string | null;
   skippedFillCount: number;
   sourceLabel: string | null;

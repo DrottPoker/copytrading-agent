@@ -33,6 +33,7 @@ MISSED_SKIP_REASONS = frozenset(
     {
         "source_fill_first_observation_missing",
         "source_fill_too_old",
+        "decision_deadline_exceeded",
         "price_drift_too_high",
         "invalid_price",
         "invalid_order_precision",

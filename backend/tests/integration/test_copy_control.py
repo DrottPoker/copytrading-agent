@@ -320,3 +320,16 @@ async def test_live_reserves_unconfirmed_order_until_reconciliation(
         else:
             assert reason == "live_market_reserved_by_other_source" and not intents
             assert "live_order_reservations" in {gap.key for gap in current_parity_gaps()}
+
+
+async def test_fresh_receipt_cannot_bypass_decision_deadline(integration_sessionmaker, monkeypatch):
+    event = snapshot()
+    event["settings"] = event["settings"].model_copy(
+        update={"trading_copy_max_decision_age_seconds": 1}
+    )
+    event["fill"]["timestampMs"] = int(event["first_observed_at"].timestamp() * 1000) - 5000
+    async with integration_sessionmaker() as session:
+        row, intents, reason = await replay(session, monkeypatch, event)
+        assert not intents
+        assert row.skipped_reason == "decision_deadline_exceeded"
+        assert reason == "live_decision_deadline_exceeded"

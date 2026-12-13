@@ -598,6 +598,20 @@ write the same `request_id` to the frontend container log. The dashboard shows
 that identifier with failed mutations. Use it to correlate a browser error
 with the upstream backend response without logging credentials or request bodies.
 
+### Execution attribution upgrade
+
+Revision `925c2f71d848` follows `87b429e6a10c`. It adds immutable paper
+execution and valuation history, a per-dispatch trace, position origin and
+simulation time. No timestamp or origin is inferred for historical rows.
+Back up the tables before downgrade. The downgrade discards new evidence.
+The engine version changes to `2026-12-13.1`, including a shared 20 second
+decision deadline for entries and adds. Deploy at a measurement boundary.
+Wait for a complete portfolio mark before interpreting policy returns.
+Do not enable decision history on ongoing experiments. It also enables
+research book capture, which adds public reads after paper skips and
+increases storage. Measure API budget, database growth and worker latency
+on a separate research installation before enabling it.
+
 ### Decision history upgrade
 
 Revision `87b429e6a10c` follows `15cf8e710da2`. It adds three empty history

@@ -1318,6 +1318,7 @@ class LiveCopyFillState(Base, TimestampMixin, UpdatedAtMixin):
 
 class TradingOrderDispatch(Base, TimestampMixin, UpdatedAtMixin):
     __tablename__ = "trading_order_dispatches"
+    execution_trace: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     __table_args__ = (
         CheckConstraint(
             "status in ('pending', 'dispatching', 'uncertain', 'completed', 'canceled')",
@@ -1726,6 +1727,32 @@ class CopyPolicy(Base):
     )
 
 
+class PaperExecutionEvent(Base):
+    __tablename__ = "paper_execution_events"
+    __table_args__ = (Index("ix_paper_execution_epoch", "account_key", "balance_epoch", "id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    account_key: Mapped[str] = mapped_column(Text)
+    balance_epoch: Mapped[int] = mapped_column(BigInteger)
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class PaperAttributionPoint(Base):
+    __tablename__ = "paper_attribution_points"
+    __table_args__ = (
+        Index("ix_paper_attribution_epoch", "account_key", "balance_epoch", "observed_at", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    account_key: Mapped[str] = mapped_column(Text)
+    balance_epoch: Mapped[int] = mapped_column(BigInteger)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    policy: Mapped[str | None] = mapped_column(Text)
+    boundary: Mapped[bool] = mapped_column(Boolean)
+    state: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class PaperAccountEquitySnapshot(Base):
     """Marked-to-market paper equity used for the paper account loss limits.
 
@@ -1900,6 +1927,8 @@ class PaperBookDepth(Base):
 class PaperPosition(Base, TimestampMixin, UpdatedAtMixin):
     manual_close_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __tablename__ = "paper_positions"
+    origin_policy: Mapped[str | None] = mapped_column(Text)
+    simulated_open_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     released_funding_usd: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
     funding_through: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
