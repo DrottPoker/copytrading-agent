@@ -4,7 +4,7 @@ import hashlib
 import json
 import random
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -292,13 +292,20 @@ def mean(rows: list[Row]) -> Row | None:
     return {k: sum((row[k] for row in rows), ZERO) / len(rows) for k in rows[0]}
 
 
-def replay_paths(study: Row, batches: Iterable[Row]) -> tuple[list[list[Decimal]], Row, str]:
+def replay_paths(
+    study: Row,
+    batches: Iterable[Row],
+    *,
+    addresses: list[str] | None = None,
+    on_sample: Callable[[str, Slot, Row, int], None] | None = None,
+) -> tuple[list[list[Decimal]], Row, str]:
     """Stream one week once. Keep marked equity, not the complete raw tape, per wallet."""
     rules = study["ranking"]
     cost = (number(rules["feeBps"]) + number(rules["slippageBps"])) / 10000
     wallets: Row = {}
     slots = {}
-    for address in rules["ranked"]:
+    ranked = rules["ranked"] if addresses is None else addresses
+    for address in ranked:
         issues = eligibility(study, address)
         if issues:
             wallets[address] = {"issues": issues}
@@ -338,6 +345,8 @@ def replay_paths(study: Row, batches: Iterable[Row]) -> tuple[list[list[Decimal]
                 # A signal learned here can trade only on a later observation.
                 if slot.value > ZERO:
                     slot.signals(record, batch)
+                    if on_sample is not None:
+                        on_sample(address, slot, batch, prior)
             except Unavailable as exc:
                 wallets[address] = {"issues": str(exc).split(",")}
                 del slots[address]
@@ -354,7 +363,7 @@ def replay_paths(study: Row, batches: Iterable[Row]) -> tuple[list[list[Decimal]
         except Unavailable as exc:
             wallets[address] = {"issues": [str(exc)]}
             del slots[address]
-    paths = [slots[w].values if w in slots else [] for w in rules["ranked"]]
+    paths = [slots[w].values if w in slots else [] for w in ranked]
     return paths, wallets, fingerprint.hexdigest()
 
 

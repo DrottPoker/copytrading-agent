@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Diversification study
+
+Freeze groups from prior hourly marked returns and signed exposure.
+Compare equal weights, capped groups and an equal-weight portfolio with
+the same cash reserve on one forward ranking tape. Show market overlap,
+stress losses, weekly downside and individual return contributions.
+
 ### Retained-source risk
 
 Engine `2026-12-13.2` cancels stale paper timeout exits on reselection,

@@ -325,7 +325,13 @@ standard exit policy with one timeout per fresh pair. It reports sampled
 retained hours, marked downside and realized exit costs. Run 24 hours
 first and 72 hours in a separate trial. Engine `2026-12-13.2` protects
 against stale deadlines on reselection. No timeout is promoted to live.
-Study D covers diversification separately.
+
+[Study D tooling](development.md#diversification-study) freezes groups
+before a forward ranking week using the preceding week's common tape.
+The experimental cap is 25% of initial equity per connected group.
+Inspect coverage and the comparison at equal cash before attributing a
+change in downside to diversification. These settings are research choices.
+Study E covers selection features separately.
 
 Run these comparisons in order. Settings below are proposed research
 choices. Freeze them in a manifest before observing the test period.

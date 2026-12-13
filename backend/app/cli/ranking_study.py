@@ -1,4 +1,4 @@
-"""Study A. Enroll a full pool, record one public stream and compare portfolios offline."""
+"""Studies A and D. Freeze the pool, observe once and compare portfolios offline."""
 
 import argparse
 import asyncio
@@ -14,6 +14,8 @@ from app.db.session import get_sessionmaker
 from app.integrations.hyperliquid_client import HyperliquidClient
 from app.services.decision_history import canonical
 from app.services.decision_study import freeze_study
+from app.services.diversification_report import report as diversification_report
+from app.services.diversification_study import allocation, history, validate_plan
 from app.services.paper_funding import fetch_rates
 from app.services.ranking_study import HOUR, WEEK, eligibility, protocol, report, validate
 from app.services.study_observer import clock, observe
@@ -41,6 +43,16 @@ async def enroll(args: argparse.Namespace) -> None:
         slippage_bps=settings.paper_copy_slippage_bps,
     )
     validate(header)
+    extra = {}
+    if path := getattr(args, "diversification_history", None):
+        stream = records(path)
+        prior, _ = next(stream)
+        evidence = history(header, prior, (row for row, _ in stream))
+        plan = allocation(header, evidence)
+        header["diversification"] = plan
+        if clock() - header["start"] > header["intervalMs"]:
+            raise ValueError("History processing exceeded one interval. No study created.")
+        extra = {k: plan[k] for k in ("clusters", "cash", "sparsePairs")}
     blocked = [w for w in header["ranking"]["ranked"] if eligibility(header, w)]
     fingerprint = append(args.file, header)
     print(
@@ -50,6 +62,7 @@ async def enroll(args: argparse.Namespace) -> None:
                 "wallets": len(header["ranking"]["ranked"]),
                 "ineligibleEvidence": blocked,
                 "end": header["end"],
+                **extra,
             }
         )
     )
@@ -58,7 +71,10 @@ async def enroll(args: argparse.Namespace) -> None:
 async def observe_week(path: Path, *, once: bool) -> None:
     stream = records(path)
     header, previous = next(stream)
-    validate(header)
+    if "diversification" in header:
+        validate_plan(header)
+    else:
+        validate(header)
     coins: set[str] = set()
     through = last = header["start"]
     for batch, fingerprint in stream:
@@ -101,14 +117,14 @@ async def observe_week(path: Path, *, once: bool) -> None:
             await asyncio.sleep(max(0, wake - clock()) / 1000)
 
 
-def offline(paths: list[Path]) -> dict[str, Any]:
+def offline(paths: list[Path], *, diversification: bool = False) -> dict[str, Any]:
     def weeks():
         for path in paths:
             stream = records(path)
             header, _ = next(stream)
             yield header, (row for row, _ in stream)
 
-    return report(weeks())
+    return diversification_report(weeks()) if diversification else report(weeks())
 
 
 def main() -> None:
@@ -118,19 +134,29 @@ def main() -> None:
     freeze.add_argument("--seed", type=int, default=7)
     freeze.add_argument("--interval-seconds", type=int, default=300)
     freeze.add_argument("--file", type=Path, required=True)
+    freeze.add_argument(
+        "--diversification-history",
+        type=Path,
+        help="Freeze Study D from the preceding completed Study A week",
+    )
     collect = commands.add_parser("observe")
     collect.add_argument("--file", type=Path, required=True)
     collect.add_argument("--once", action="store_true")
     compare = commands.add_parser("report")
     compare.add_argument("files", type=Path, nargs="+")
     compare.add_argument("--output", type=Path)
+    compare.add_argument(
+        "--diversification",
+        action="store_true",
+        help="Compare frozen exposure groups instead of rank bands",
+    )
     args = parser.parse_args()
     if args.command == "freeze":
         asyncio.run(enroll(args))
     elif args.command == "observe":
         asyncio.run(observe_week(args.file, once=args.once))
     else:
-        result = offline(args.files)
+        result = offline(args.files, diversification=args.diversification)
         if args.output:
             with args.output.open("x", encoding="utf-8") as stream:
                 stream.write(canonical(result) + "\n")

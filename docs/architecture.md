@@ -1135,6 +1135,16 @@ and combines synchronized paths for the two rank groups and 1,000 frozen
 draws. No portfolio requires its own worker. This diagnostic never changes
 production selection, sizing or trading state.
 
+[Study D](development.md#diversification-study) optionally extends the
+ranking header. During enrollment, a read-only replay of the preceding
+week marks known source quantities at each receipt. It retains aligned
+hourly returns and normalized signed market exposure for the newly selected
+ten. The header includes prior evidence hashes, coverage, pair statistics,
+connected groups, stress scenarios and starting weights. The observer
+and report recompute the plan from these frozen inputs. Forward replay
+computes each selected path once and combines the synchronized values
+under three allocations. This adds no subscriptions or per-group workers.
+
 Deeper fill history exists outside the API. Hyperliquid publishes node data in
 the requester-pays S3 bucket `hl-mainnet-node-data`: `node_fills_by_block` has
 every fill grouped by block with the trading wallet's address, and the older
