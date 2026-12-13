@@ -291,6 +291,60 @@ python -m app.cli.rounding_study report --file pair.rounding.json
    signals. The report cannot detect a signal missed by both accounts or
    guarantee identical processing latency. Validate collection separately.
 
+## Retained risk study
+
+Study C uses the same isolated research environment and paper workers
+as the [rounding study](#rounding-study). Enable paper trading, copying
+and decision history. Keep live trading disabled. Use one fresh pair per
+trial. Run the 24 hour trial first and the 72 hour trial separately.
+From `backend`, run the first command once and save the returned UUID,
+keys, hash and end time. The example uses seven days. The window must
+exceed the selected timeout.
+
+```bash
+python -m app.cli.retained_study start --hours 24 --balance-usd 1000 --days 7
+python -m app.cli.retained_study export --study STUDY_UUID --file trial24.retained.json
+python -m app.cli.retained_study report --file trial24.retained.json
+```
+
+**Start creates and enables two new paper accounts in one transaction.**
+Both follow the same sources and entry policy. The control keeps following
+source exits subject to normal risk controls. The experiment also attempts
+a market exit after a continuous period outside the active set. The timer
+starts when the risk loop first observes the inactive source. Reselection
+cancels it. Missing prices, competing locks and partial fills can delay
+completion.
+
+After the window, export by UUID and stop the two paper accounts through
+the dashboard. Manage remaining positions there. The cutoff bounds the
+analysis only. Report verifies the export offline. Compare `protocolHash`
+with the saved enrollment hash. Repeat with `--hours 72`, the new UUID
+and a separate file. Compare each treatment with its own control. Market
+conditions can differ between trials.
+
+- `timeoutMinusControl.worst24h` is the primary difference in worst
+  sampled rolling daily return, capped at zero for paths without a loss.
+  Positive values mean less downside with the timeout. Check net return
+  and peak-to-trough drawdown alongside it. Values are fractions.
+- `retainedPositionHours` sums time across inactive-source positions.
+  `retainedNotionalHoursUsd` weights each interval by gross marked USD
+  notional. Both use the start of each sample interval. The last sample
+  records remaining positions without extending their duration. Short
+  changes between samples can be missed. These measures describe gross
+  exposure. `overdueSamples` counts position observations at or
+  beyond the deadline, including outstanding partial exits.
+- `forcedExecutions` counts individual fills and `forcedCompletions`
+  counts final closes. `forcedExitCostUsd` sums fees and signed shortfall
+  from the observed mid at execution. Price improvement reduces this cost.
+  Net equity already includes it. `maxExitDelaySeconds` measures the
+  longest delay from a deadline to a recorded fill.
+- Inspect `issues` before using the paired result. It is unavailable
+  without a recorded timeout fill or overdue sample, sufficient history,
+  consistent source activity, complete timing and reconciled accounts.
+  Time-limit executions are experimental outcomes and stay outside the
+  common source-input comparison. A zero count of exits alone cannot
+  establish that waiting or closing was preferable.
+
 ## Paper attribution
 
 The account performance endpoint includes `attribution` after the first

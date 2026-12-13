@@ -598,6 +598,15 @@ write the same `request_id` to the frontend container log. The dashboard shows
 that identifier with failed mutations. Use it to correlate a browser error
 with the upstream backend response without logging credentials or request bodies.
 
+### Retained risk upgrade
+
+Engine `2026-12-13.2` changes eligibility checks for experimental paper
+timeouts. It uses revision `925c2f71d848` without an additional migration.
+Deploy between measurement windows. The engine version changes all
+policy fingerprints. Earlier samples lack the shared source activity
+needed for [study C](development.md#retained-risk-study). Use a separate
+research deployment and fresh accounts for each trial.
+
 ### Execution attribution upgrade
 
 Revision `925c2f71d848` follows `87b429e6a10c`. It adds immutable paper

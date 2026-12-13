@@ -1068,12 +1068,13 @@ What it does:
     never copied. The position shows that it joined late.
   - `retained_source_max_hold_hours`, 0.25 to 720: once a source is reduce
     only, kept only to close its copies, the paper risk loop marks the
-    experiment's copies of it and closes each at the live mid when the limit
-    has passed (fill id `time-limit:`, price source `time_limit_live_mid`). A
+    experiment's copies and attempts a market exit when the limit has
+    passed (fill id `time-limit:`, price source `time_limit_live_mid`). A
     source that is copied again clears the mark, and a close without a price
     waits for the next pass. The position shows when the limit closes it,
     closed trades carry a Time limit flag, and Analytics counts these closes
-    apart from copied exits.
+    apart from copied exits. The [retained risk study](development.md#retained-risk-study)
+    measures 24 and 72 hour limits in separate pairs with fresh controls.
   - Every fill a rule makes names it in `raw_payload.paper.experimentRule`. The
     rules are part of the account's policy fingerprint as `experiment.`
     settings, so experiment fills never share a policy with the accounts on

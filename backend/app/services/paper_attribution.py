@@ -122,6 +122,8 @@ def sample(
     marks: dict[str, Decimal],
     now: datetime,
     issue: str | None = None,
+    *,
+    source_activity: dict[str, bool] | None = None,
 ) -> None:
     session.add(
         PaperAttributionPoint(
@@ -141,6 +143,11 @@ def sample(
                             issue=issue,
                         ),
                         marks=marks if not issue else {},
+                        sourceActivity={
+                            p.source_wallet: source_activity.get(p.source_wallet) for p in positions
+                        }
+                        if source_activity is not None
+                        else None,
                     )
                 )
             ),
