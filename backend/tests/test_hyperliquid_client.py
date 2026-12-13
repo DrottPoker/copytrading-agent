@@ -20,6 +20,7 @@ from app.integrations.hyperliquid_info_budget import (
     RequestPriority,
     SharedInfoBudget,
     SharedInfoBudgetUnavailableError,
+    info_priority,
 )
 
 
@@ -482,6 +483,7 @@ async def test_shared_take_leaves_the_execution_reserve_to_copy_execution() -> N
     )
 
     await shared.take(20, priority="execution")
+    await shared.take(2, priority="exit")
     await shared.take(120, priority="background")
     await shared.take(500, priority="background")
     await shared.adjust(-15)
@@ -489,7 +491,74 @@ async def test_shared_take_leaves_the_execution_reserve_to_copy_execution() -> N
     # A take larger than the bucket is capped so it can still be granted.
     assert calls == [
         ("take", 20, 0),
+        ("take", 2, 0),
         ("take", 120, 60),
         ("take", 275, 0),
         ("adjust", -15, 0),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+async def test_exit_reads_precede_entries_and_release_priority_on_cancel(shared: bool) -> None:
+    clock = FakeClock()
+    ready = asyncio.Event()
+    entered = asyncio.Event()
+    granted = []
+
+    async def poll(seconds: float) -> None:
+        entered.set()
+        await ready.wait()
+        await asyncio.sleep(0)
+
+    class Bucket(FakeSharedBudget):
+        async def take(self, weight: int, *, priority: RequestPriority) -> float:
+            return 0 if ready.is_set() else 1
+
+    limiter = HyperliquidInfoRateLimiter(clock=clock, sleep=poll)
+    await limiter.acquire(15, priority="background", weight_per_minute=60)
+    budget = HyperliquidInfoBudget(limiter=limiter, sleep=poll, clock=clock)
+    if shared:
+        budget.use_shared(Bucket())  # type: ignore[arg-type]
+
+    async def read(priority: RequestPriority):
+        grant = await budget.acquire(
+            2, priority=priority, request_type="l2Book", weight_per_minute=60
+        )
+        granted.append(grant.priority)
+
+    async with asyncio.timeout(2):
+        background = asyncio.create_task(read("background"))
+        await entered.wait()
+        entry = asyncio.create_task(read("execution"))
+        async with info_priority("exit"):
+            cancelled = asyncio.create_task(read("background"))
+            close = asyncio.create_task(read("execution"))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        clock.now = 10
+        ready.set()
+        await asyncio.gather(background, entry, close)
+        await read("background")
+    assert granted == ["exit", "execution", "background", "background"]
+
+
+def test_exit_usage_counts_towards_execution_and_preserves_page_order() -> None:
+    from app.services.copy_signal_service import fill_read_priority
+
+    clock = FakeClock()
+    meter = InfoUsageMeter(clock=clock)
+    meter.record_request(priority="exit", wait_seconds=0.25)
+    meter.record_weight(priority="exit", request_type="l2Book", weight=15)
+    clock.now = 60
+    stats = meter.snapshot(budget_mode="shared", budget_weight_per_minute=1000)
+    assert stats["executionWeightPerMinute15m"] == 1
+    assert stats["executionWaitSeconds15m"] == 0.25
+    entry = {"price": "100", "size": "1", "rawJson": {"dir": "Open Long"}}
+    close = {"price": "100", "size": "1", "rawJson": {"dir": "Close Long", "startPosition": "1"}}
+    page = [entry, close]
+    assert fill_read_priority([entry]) == "execution"
+    assert fill_read_priority(page) == "exit"
+    assert page == [entry, close]

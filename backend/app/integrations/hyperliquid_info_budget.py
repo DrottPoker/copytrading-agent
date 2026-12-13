@@ -11,6 +11,9 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -23,11 +26,28 @@ from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
-RequestPriority = Literal["execution", "background"]
+RequestPriority = Literal["exit", "execution", "background"]
 BudgetMode = Literal["shared", "local"]
 # Hyperliquid's REST weight limit per IP address, shared by every process on the host.
 HYPERLIQUID_IP_WEIGHT_LIMIT_PER_MINUTE = 1200
-PRIORITIES: tuple[RequestPriority, ...] = ("execution", "background")
+_priority: ContextVar[RequestPriority | None] = ContextVar("info_priority", default=None)
+
+
+@asynccontextmanager
+async def info_priority(priority: RequestPriority) -> AsyncIterator[None]:
+    """Scope shared clients to this task and the pricing tasks it spawns."""
+    token = _priority.set(priority)
+    try:
+        yield
+    finally:
+        _priority.reset(token)
+
+
+def should_yield(priority: RequestPriority, waiting: Counter[RequestPriority]) -> bool:
+    if priority == "exit":
+        return False
+    return waiting["exit"] > 0 or (priority == "background" and waiting["execution"] > 0)
+
 
 USAGE_HISTORY_MINUTES = 60
 RECENT_USAGE_MINUTES = 15
@@ -82,8 +102,7 @@ return wait_ms
 class HyperliquidInfoRateLimiter:
     """Weight-based token bucket where execution requests go before background work.
 
-    Background callers yield while an execution request is waiting, so copy
-    execution never queues behind imports or reconciliation in the same process.
+    Exit and reconciliation reads precede entries, which precede imports.
     """
 
     def __init__(self, *, clock: Any = time.monotonic, sleep: Any = asyncio.sleep) -> None:
@@ -92,7 +111,7 @@ class HyperliquidInfoRateLimiter:
         self._tokens: float | None = None
         self._capacity = 0.0
         self._updated_at = 0.0
-        self._waiting_execution = 0
+        self._waiting: Counter[RequestPriority] = Counter()
 
     async def acquire(
         self,
@@ -105,21 +124,19 @@ class HyperliquidInfoRateLimiter:
             return
         rate = weight_per_minute / 60
         capacity = max(float(weight), weight_per_minute / 4)
-        if priority == "execution":
-            self._waiting_execution += 1
+        self._waiting[priority] += 1
         try:
             while True:
                 self._refill(rate=rate, capacity=capacity)
                 assert self._tokens is not None
-                may_take = priority == "execution" or self._waiting_execution == 0
+                may_take = not should_yield(priority, self._waiting)
                 if may_take and self._tokens >= weight:
                     self._tokens -= weight
                     return
                 missing = max(weight - self._tokens, 0.0)
                 await self._sleep(max(missing / rate, 0.05))
         finally:
-            if priority == "execution":
-                self._waiting_execution -= 1
+            self._waiting[priority] -= 1
 
     def charge(self, weight: int) -> None:
         """Record extra weight that is only known from the response size."""
@@ -162,6 +179,8 @@ class InfoUsageMeter:
 
     def record_request(self, *, priority: RequestPriority, wait_seconds: float) -> None:
         usage = self._current_minute()
+        if priority == "exit":
+            priority = "execution"
         usage.requests[priority] += 1
         usage.wait_seconds[priority] = usage.wait_seconds.get(priority, 0.0) + wait_seconds
 
@@ -169,7 +188,7 @@ class InfoUsageMeter:
         if weight <= 0:
             return
         usage = self._current_minute()
-        usage.weight[priority] += weight
+        usage.weight["execution" if priority == "exit" else priority] += weight
         usage.weight_by_type[request_type] += weight
 
     def record_rate_limited(self) -> None:
@@ -264,7 +283,7 @@ class SharedInfoBudget:
 
         amount = min(weight, self.burst_weight)
         # Background work leaves the reserve for copy execution.
-        floor = 0 if priority == "execution" else self.execution_reserve_weight
+        floor = self.execution_reserve_weight if priority == "background" else 0
         floor = min(floor, self.burst_weight - amount)
         wait_ms = await self._run("take", amount=amount, floor=floor)
         return wait_ms / 1000
@@ -323,7 +342,7 @@ class HyperliquidInfoBudget:
         self._clock = clock
         self._sleep = sleep
         self._shared_unavailable_until: float | None = None
-        self._waiting_execution = 0
+        self._waiting: Counter[RequestPriority] = Counter()
 
     def use_shared(self, shared: SharedInfoBudget | None) -> None:
         self.shared = shared
@@ -346,14 +365,13 @@ class HyperliquidInfoBudget:
     ) -> InfoBudgetGrant:
         """Take weight from the shared budget, or from the local one while Redis is down."""
 
+        priority = _priority.get() or priority
         started = self._clock()
-        if priority == "execution":
-            self._waiting_execution += 1
+        self._waiting[priority] += 1
         try:
             mode = await self._take(weight, priority=priority, weight_per_minute=weight_per_minute)
         finally:
-            if priority == "execution":
-                self._waiting_execution -= 1
+            self._waiting[priority] -= 1
         self.meter.record_request(priority=priority, wait_seconds=self._clock() - started)
         return InfoBudgetGrant(
             weight=weight,
@@ -421,8 +439,7 @@ class HyperliquidInfoBudget:
         priority: RequestPriority,
     ) -> None:
         while True:
-            # Background work also yields to execution requests waiting in this process.
-            if priority == "background" and self._waiting_execution > 0:
+            if should_yield(priority, self._waiting):
                 await self._sleep(0.05)
                 continue
             wait_seconds = await shared.take(weight, priority=priority)

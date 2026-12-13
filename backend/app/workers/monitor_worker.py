@@ -16,6 +16,7 @@ from app.integrations.hyperliquid_client import HyperliquidClient
 from app.integrations.hyperliquid_info_budget import (
     close_shared_info_budget,
     configure_shared_info_budget,
+    info_priority,
     info_usage_snapshot,
 )
 from app.integrations.hyperliquid_live_client import HyperliquidLiveTradingClient
@@ -34,6 +35,7 @@ from app.services.copy_execution_cache import (
 from app.services.copy_policy import record_copy_policy
 from app.services.copy_signal_service import (
     SourceStateCache,
+    fill_read_priority,
     source_fill_from_wallet_fill,
     warm_source_state_cache,
 )
@@ -1656,6 +1658,7 @@ async def run_startup_copy_recovery_once(
         )
 
 
+@info_priority("exit")
 async def run_live_copy_recovery_once(
     *,
     runtime: WorkerRuntimeState | None = None,
@@ -1736,6 +1739,7 @@ async def run_live_trading_reconciliation_loop(
         await sleep_until_stop(stop_event, settings.live_trading_reconciliation_interval_seconds)
 
 
+@info_priority("exit")
 async def run_live_trading_reconciliation_once(
     *,
     sessionmaker: Any,
@@ -2316,17 +2320,18 @@ async def run_live_copy_work_loop(
                     claimed_fill = source_fill_from_wallet_fill(wallet_fill)
                     if claimed.admitted_at:
                         claimed_fill["queueAdmittedAt"] = claimed.admitted_at.isoformat()
-                    live_result = await process_live_copy_fills(
-                        session,
-                        source_wallet=claimed.wallet_address,
-                        fills=[claimed_fill],
-                        settings=settings,
-                        price_cache=price_cache,
-                        origin=claimed.origin,
-                        realtime_observed_at=wallet_fill.received_at,
-                        execution_claimed_at=claimed.claimed_at,
-                        **live_copy_resource_kwargs(copy_resources),
-                    )
+                    async with info_priority(fill_read_priority([claimed_fill])):
+                        live_result = await process_live_copy_fills(
+                            session,
+                            source_wallet=claimed.wallet_address,
+                            fills=[claimed_fill],
+                            settings=settings,
+                            price_cache=price_cache,
+                            origin=claimed.origin,
+                            realtime_observed_at=wallet_fill.received_at,
+                            execution_claimed_at=claimed.claimed_at,
+                            **live_copy_resource_kwargs(copy_resources),
+                        )
             except asyncio.CancelledError:
                 try:
                     await retry_live_copy_work(
@@ -2612,14 +2617,15 @@ async def process_stored_realtime_fills(
                     dex_from_coin(stored_fill.get("coin")) for stored_fill in execution_rows
                 )
             async with sessionmaker() as session:
-                paper_result = await process_paper_copy_fills(
-                    session,
-                    source_wallet=stored.wallet_address,
-                    fills=execution_rows,
-                    settings=settings,
-                    price_cache=price_cache,
-                    **paper_copy_resource_kwargs(copy_resources),
-                )
+                async with info_priority(fill_read_priority(execution_rows)):
+                    paper_result = await process_paper_copy_fills(
+                        session,
+                        source_wallet=stored.wallet_address,
+                        fills=execution_rows,
+                        settings=settings,
+                        price_cache=price_cache,
+                        **paper_copy_resource_kwargs(copy_resources),
+                    )
             if paper_result.processed_fills > 0 or paper_result.skipped_fills > 0:
                 presentation_events.append(
                     {
@@ -2792,8 +2798,8 @@ async def run_copy_exit_watch_loop(
     state = ExitWatchState()
     requests = tuple(recovery_requests)
     interval_seconds = float(settings.trading_copy_exit_watch_seconds)
-    # Background priority: polling never delays an execution request.
-    async with HyperliquidClient(settings) as client:
+    # Keep the watch cadence bounded, but prioritize reads for exposed sources.
+    async with HyperliquidClient(settings, priority="exit") as client:
         while not stop_event.is_set():
             watch_pass = await run_copy_exit_watch_once(
                 sessionmaker=sessionmaker,

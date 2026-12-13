@@ -33,6 +33,7 @@ from app.db.models import (
     WatchedWallet,
 )
 from app.integrations.hyperliquid_client import HyperliquidClient
+from app.integrations.hyperliquid_info_budget import info_priority
 from app.schemas.paper_trading import (
     PaperAccountPerformanceResponse,
     PaperTradingPolicyRead,
@@ -90,6 +91,7 @@ from app.services.copy_signal_service import (
     decimal_or_zero,
     dex_from_coin,
     fill_datetime,
+    fill_read_priority,
     is_preexisting_source_add,
     leverage_for_fill,
     load_execution_market_prices,
@@ -594,6 +596,7 @@ TIME_LIMIT_MARKET_CLOSE = PaperMarketClose(
 )
 
 
+@info_priority("exit")
 async def close_paper_position_manually(
     session: AsyncSession,
     *,
@@ -690,6 +693,7 @@ async def close_paper_position_manually(
     )
 
 
+@info_priority("exit")
 async def close_paper_source_positions_manually(
     session: AsyncSession,
     *,
@@ -738,6 +742,7 @@ async def close_paper_source_positions_manually(
     return total
 
 
+@info_priority("exit")
 async def close_paper_account_positions_manually(
     session: AsyncSession,
     *,
@@ -2216,6 +2221,7 @@ def depth_payload(book: OrderBook | None) -> dict[str, Any] | None:
     }
 
 
+@info_priority("background")
 async def record_followups(
     session: AsyncSession,
     client: HyperliquidClient,
@@ -2422,15 +2428,16 @@ async def process_paper_copy_recovery(
                     await session.rollback()
             retries, targets = await pending_exits(session, wallet, min(25, fill_limit_per_source))
             if retries:
-                exits = await process_paper_copy_fills(
-                    session,
-                    source_wallet=wallet,
-                    fills=retries,
-                    settings=resolved_settings,
-                    client=client,
-                    price_cache=price_cache,
-                    retry_targets=targets,
-                )
+                async with info_priority("exit"):
+                    exits = await process_paper_copy_fills(
+                        session,
+                        source_wallet=wallet,
+                        fills=retries,
+                        settings=resolved_settings,
+                        client=client,
+                        price_cache=price_cache,
+                        retry_targets=targets,
+                    )
                 total = combine_batch_results(total, exits)
         except Exception as exc:
             await session.rollback()
@@ -2482,21 +2489,23 @@ async def process_paper_copy_recovery_for_source(
     page = await stage_page(session, source_wallet, fill_limit)
     if page is None:
         return CopyBatchResult()
-    return await process_paper_copy_fills(
-        session,
-        source_wallet=source_wallet,
-        fills=page.fills,
-        settings=settings,
-        client=client,
-        price_cache=price_cache,
-        recovery_page=page,
-        first_observed_at_by_fill_id={
-            item["externalFillId"]: datetime.fromisoformat(item["observedAt"])
-            for item in page.fills
-        },
-    )
+    async with info_priority(fill_read_priority(page.fills)):
+        return await process_paper_copy_fills(
+            session,
+            source_wallet=source_wallet,
+            fills=page.fills,
+            settings=settings,
+            client=client,
+            price_cache=price_cache,
+            recovery_page=page,
+            first_observed_at_by_fill_id={
+                item["externalFillId"]: datetime.fromisoformat(item["observedAt"])
+                for item in page.fills
+            },
+        )
 
 
+@info_priority("exit")
 async def reconcile_open_paper_positions_for_source(
     session: AsyncSession,
     *,
