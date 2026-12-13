@@ -133,6 +133,7 @@ class Slot:
         self.last_fill: dict[str, int] = {}
         self.due: dict[tuple[int, str], Decimal] = {}
         self.ignored = 0
+        self.closed_lifecycles = 0
         self.values = [ONE]
 
     def signals(self, record: Row, batch: Row) -> None:
@@ -176,6 +177,8 @@ class Slot:
                 if before * after > 0:
                     continue
                 self.carried.remove(coin)
+            elif before and before * after <= 0:
+                self.closed_lifecycles += 1
             changed = True
         if changed:
             self.pending = {

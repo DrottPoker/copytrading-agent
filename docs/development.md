@@ -185,6 +185,10 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
 
 ## Viewing research in the dashboard
 
+For server-managed enrollment, progress and automatic review, follow
+[Controlled trials](controlled-trials.md). The file viewer below remains
+available independently of the opt-in scheduler.
+
 Use Forskning (`/research`) for paper accounts and experiments. Trading
 (`/trading`) controls live accounts. The Study reports tab opens the JSON
 output of the commands below. For A, D and E use the report's `--output`

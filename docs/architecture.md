@@ -452,6 +452,8 @@ Current pages:
   `/paper-trading` redirects here. Trading redirects legacy paper creation
   and known paper account links to Forskning.
 - `/research/studies` reads CLI comparison reports in the browser.
+- `/research/trials` registers one controlled comparison, tracks its
+  progress and displays the review after its frozen window.
 - `/activity`: the realtime event stream. `/live-feed` redirects here.
 - `/wallets`: the wallet pool and archived wallets.
 - `/wallets/[address]`: score explanation, current account state, performance
@@ -1155,6 +1157,19 @@ exclusions and three frozen selections per tier. The offline report
 revalidates each selection, replays the union of picks, checks linked
 week hashes and compares synchronized portfolio values. No score runs,
 copy allocations or paper accounts are written by this study.
+
+[Controlled trials](controlled-trials.md) run only on an opted-in paper API.
+The API lifespan owns the research loop independently of the monitor role.
+Every ten seconds it tries to lock the running trial row in a repeatable
+read transaction. Concurrent workers skip a locked row. The next due time,
+latest observation and chain head commit together. PostgreSQL rejects
+protocol edits, concurrent active runs and updates or deletes of raw
+observations. Each weekly tape starts with its frozen enrollment, followed
+by numbered records. Replay verifies the chain, spools one block to a
+temporary file and evaluates synchronized portfolios off the event loop.
+B and C reuse the paired study enrollment, attribution and report services.
+The stop path locks and verifies each enrolled paper activation before
+using the ordinary account controls. No live execution service is involved.
 
 Deeper fill history exists outside the API. Hyperliquid publishes node data in
 the requester-pays S3 bucket `hl-mainnet-node-data`: `node_fills_by_block` has

@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-13
 
+### Controlled research trials
+
+Add opt-in dashboard enrollment, monitoring, cancellation and automatic
+review. Preserve immutable weekly observations and predeclared protocols.
+Separate short paired diagnostics from forward comparisons with a reserved
+holdout, block resampling and execution stress tests.
+
 ### Research workspace
 
 Move paper accounts and experiments to Forskning. Keep live creation and

@@ -621,6 +621,18 @@ research book capture, which adds public reads after paper skips and
 increases storage. Measure API budget, database growth and worker latency
 on a separate research installation before enabling it.
 
+### Controlled trials upgrade
+
+Revision `ab20e1da1846` follows `925c2f71d848` and creates the trial
+register and append-only observation table. Downgrading deletes this data.
+Back it up first. Leave `RESEARCH_TRIALS_ENABLED=false` on trading systems
+and during existing experiments. A deployment can interrupt measurements.
+Enable [controlled trials](controlled-trials.md) only on an isolated
+paper installation after migrating. Monitor disk usage, temporary space,
+database transaction duration and public API limits. Trial data has no
+automatic pruning. The API must stay online. Cancel active trials and
+check both paper accounts before stopping the scheduler.
+
 ### Decision history upgrade
 
 Revision `87b429e6a10c` follows `15cf8e710da2`. It adds three empty history

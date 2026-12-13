@@ -18,10 +18,9 @@ from app.services.decision_history import canonical
 from app.services.decision_study import freeze_study
 from app.services.diversification_report import report as diversification_report
 from app.services.diversification_study import allocation, history, validate_plan
-from app.services.paper_funding import fetch_rates
-from app.services.ranking_study import HOUR, WEEK, eligibility, protocol, report, validate
+from app.services.ranking_study import WEEK, eligibility, protocol, report, validate
 from app.services.selection_report import report as selection_report
-from app.services.study_observer import clock, observe
+from app.services.study_observer import clock, ranking_observation
 from app.services.trading_core import copy_min_order_notional_usd
 
 
@@ -113,20 +112,8 @@ async def observe_week(path: Path, *, once: bool) -> None:
             if clock() >= header["end"]:
                 print(append(path, {"through": header["end"], "observed": clock()}, previous))
                 return
-            since = max(header["start"], through - 1000)
-            batch = await observe(client, header, since, coins)
+            batch = await ranking_observation(client, header, through, last, coins)
             now = batch["through"]
-            if now <= through:
-                raise ValueError("Observation time did not advance")
-            # Read the settled rate on the first two passes after each UTC hour.
-            hour = now // HOUR * HOUR
-            if coins and hour > header["start"] and now - hour <= 2 * header["intervalMs"]:
-                when = datetime.fromtimestamp(hour / 1000, UTC)
-                rates = await fetch_rates(client, {c: when for c in sorted(coins)})
-                batch["rates"] = {str(hour): {c: r[when] for c, r in rates.items() if when in r}}
-            batch["observed"] = clock()
-            if batch["observed"] <= last or batch["observed"] < now:
-                raise ValueError("Invalid receipt clock")
             last = batch["observed"]
             through = now
             previous = append(path, batch, previous)

@@ -413,6 +413,7 @@ class Settings(BaseSettings):
     # Commit date and hash baked into the image by infra/deploy-vps.sh.
     app_version: str = "dev"
     decision_history_enabled: bool = False
+    research_trials_enabled: bool = False
     app_env: str = "development"
     log_level: str = "info"
     worker_run_in_api_process: bool = True

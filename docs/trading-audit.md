@@ -338,7 +338,7 @@ test compares shrunk returns with low cost at USD 1,000. USD 250 and
 10,000 test sensitivity to minimum orders. Check exclusions, turnover,
 funding and exposure shares before interpreting differences. Two
 successive weeks without an incremental gain flag a comparison for
-rejection. Real forward evidence and the review in item 10 remain open.
+rejection. Real forward evidence remains open.
 
 Run these comparisons in order. Settings below are proposed research
 choices. Freeze them in a manifest before observing the test period.
@@ -370,6 +370,12 @@ wallet family, market, time and direction. Include turnover and copy costs.
 Discard features that fail successive held-out periods.
 
 ### 10. P2 - Define when to stop or advance
+
+[Controlled trials](controlled-trials.md) implement the comparison register
+and an automatic paper review. A, D and E use forward blocks. B and C remain
+single-pair diagnostics. The execution stresses use delayed observations
+and modeled costs. Real liquidity, operational drills and independent
+human approval remain separate evidence requirements.
 
 1. Use existing data for diagnostics. Freeze one candidate and one primary
    comparison before new data arrives. Use expanding training windows,
