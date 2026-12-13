@@ -598,6 +598,20 @@ write the same `request_id` to the frontend container log. The dashboard shows
 that identifier with failed mutations. Use it to correlate a browser error
 with the upstream backend response without logging credentials or request bodies.
 
+### Decision history upgrade
+
+Revision `87b429e6a10c` follows `15cf8e710da2`. It adds three empty history
+tables and a nullable generation link on current scores. Downgrade destroys
+the history. Back it up first. Keep `DECISION_HISTORY_ENABLED=false` during
+existing experiments. A deployment can restart workers even with the flag
+off. Schedule the deployment outside the measurement window.
+
+Before enabling history on scoring and allocation workers, measure database
+growth and refresh latency on an isolated copy. Feature vectors are stored
+for every generation. No retention job prunes them. The separate
+[study observer](development.md#decision-studies) uses public API capacity
+and requires durable private storage. No worker starts it automatically.
+
 ### Paper ledger and replay upgrade
 
 Revision `15cf8e710da2` follows `2b7ec0908c11`. It adds nullable
@@ -735,8 +749,7 @@ as stale or low scoring because of the missing history. Review them on the
 Wallets page and readmit the ones you want back. The next scoring run rebuilds
 the trades of every repaired wallet.
 
-Run the score backtest against the live database from a one-off container. It
-only reads data:
+The diagnostic score backtest reads the configured database from a one-off container.
 
 ```bash
 docker compose -f docker-compose.vps.yml run --rm --no-deps backend python -m app.cli.score_backtest --horizon-days 14 --step-days 7

@@ -43,7 +43,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--source",
         choices=("auto", "snapshots", "recompute"),
         default="auto",
-        help="Stored daily snapshots, a recompute from trades, or snapshots when present.",
+        help="Auto and snapshots use the previous UTC day. Recompute uses assumed base fees.",
     )
     parser.add_argument("--json", type=Path, default=None, help="Also write the report as JSON.")
     return parser.parse_args(argv)
@@ -60,9 +60,12 @@ def number(value: Decimal | None) -> str:
 def format_report(report: BacktestReport) -> str:
     config = report.config
     lines = [
+        "Diagnostic only. Coverage and historical fee terms can be incomplete.",
         f"Score backtest: top {config.top_k}, horizon {config.horizon_days}d, "
         f"step {config.step_days}d, source {config.source}",
     ]
+    if report.missing_cutoffs:
+        lines.append(f"Cutoffs without scores {len(report.missing_cutoffs)}")
     if not report.cutoffs:
         lines.append(
             "No cutoff had a full scoring window and horizon of data. Let the workers "
@@ -79,6 +82,8 @@ def format_report(report: BacktestReport) -> str:
             f"{item.evaluated_wallets:>8}{percent(item.top_mean_return):>10}"
             f"{percent(item.universe_mean_return):>10}"
             f"{percent(item.random_percentile):>11}{number(item.rank_correlation):>11}"
+            f"  coverage {item.evaluated_wallets}/{item.eligible_wallets},"
+            f" missing top {len(item.missing_top)}"
         )
     lines.extend(
         [

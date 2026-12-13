@@ -111,6 +111,7 @@ from app.services.copy_types import (
     CopySourceAllocation,
     combine_batch_results,
 )
+from app.services.decision_history import append_selection
 from app.services.live_copy_state_service import (
     POSITION_EPSILON as LIVE_POSITION_EPSILON,
 )
@@ -2849,7 +2850,13 @@ async def refresh_copy_allocations(
     await ensure_open_paper_sources_watched(session)
     accounts = await sync_paper_trading_accounts(session, settings=settings)
     account_keys = [account.key for account in accounts]
-    source_allocations = await load_copy_source_allocations(session, settings=settings)
+    history: list[dict[str, Any]] = []
+    if settings.decision_history_enabled:
+        source_allocations = await load_copy_source_allocations(
+            session, settings=settings, history=history
+        )
+    else:
+        source_allocations = await load_copy_source_allocations(session, settings=settings)
     allocation_refresh_at = datetime.now(UTC)
     active_source_wallets = {
         allocation.source_wallet.lower()
@@ -2951,6 +2958,16 @@ async def refresh_copy_allocations(
             )
         await session.execute(no_longer_allocated.values(active=False))
 
+    if settings.decision_history_enabled:
+        await append_selection(
+            session,
+            settings=settings,
+            effective_at=allocation_refresh_at,
+            candidates=history,
+            allocations=source_allocations,
+            accounts=accounts,
+            monitored=realtime_monitoring.monitored_wallets,
+        )
     return {allocation.source_wallet.lower(): allocation for allocation in source_allocations}
 
 
@@ -3493,11 +3510,13 @@ async def load_copy_source_allocations(
     session: AsyncSession,
     *,
     settings: Settings,
+    history: list[dict[str, Any]] | None = None,
 ) -> list[CopySourceAllocation]:
     ranked_pool = (
         select(
             WatchedWallet.address.label("address"),
             WalletScore.score.label("score"),
+            WalletScore.history_run_id,
             WalletScore.current_drawdown_status.label("current_drawdown_status"),
             func.row_number()
             .over(
@@ -3525,6 +3544,7 @@ async def load_copy_source_allocations(
     candidate_result = await session.execute(
         select(
             ranked_pool.c.address,
+            ranked_pool.c.history_run_id,
             ranked_pool.c.score,
             ranked_pool.c.pool_rank,
             WatchedWallet.label.label("source_label"),
@@ -3536,10 +3556,15 @@ async def load_copy_source_allocations(
         .order_by(ranked_pool.c.pool_rank.asc())
         .limit(
             max(settings.trading_copy_source_retain_rank, settings.trading_copy_top_wallet_count)
+            if history is None
+            else None
         )
     )
+    eligible = list(candidate_result.mappings().all())
+    if history is not None:
+        history.extend(dict(row) for row in eligible)
     candidate_rows = select_copy_candidates(
-        list(candidate_result.mappings().all()),
+        eligible,
         top_count=settings.trading_copy_top_wallet_count,
         retain_rank=settings.trading_copy_source_retain_rank,
     )

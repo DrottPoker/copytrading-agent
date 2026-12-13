@@ -258,8 +258,44 @@ class WalletPosition(Base):
         self.position_value_usd = value
 
 
+class ScoreRun(Base):
+    __tablename__ = "score_runs"
+    __table_args__ = (Index("ix_score_runs_completed", "completed_at", "id"),)
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    operation_id: Mapped[str] = mapped_column(Text)
+    cutoff_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    policy: Mapped[str] = mapped_column(Text)
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class ScoreRunMember(Base):
+    __tablename__ = "score_run_members"
+    __table_args__ = (
+        Index("ix_score_run_members_wallet", "wallet_address", "run_id"),
+        Index("ix_score_run_members_rank", "run_id", "pool_rank"),
+    )
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("score_runs.id"), primary_key=True)
+    wallet_address: Mapped[str] = mapped_column(Text, primary_key=True)
+    score: Mapped[Decimal | None] = mapped_column(Numeric)
+    pool_rank: Mapped[int | None] = mapped_column(Integer)
+    admission: Mapped[str] = mapped_column(Text)
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class SelectionFrame(Base):
+    __tablename__ = "selection_frames"
+    __table_args__ = (Index("ix_selection_frames_observed", "observed_at", "id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fingerprint: Mapped[str] = mapped_column(Text)
+    state: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class WalletScore(Base):
     __tablename__ = "wallet_scores"
+    history_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("score_runs.id"))
     __table_args__ = (
         CheckConstraint(
             "current_drawdown_status in ('ok', 'unavailable', 'zero_equity', 'disabled')",
@@ -317,7 +353,7 @@ class WalletScore(Base):
 
 
 class WalletScoreSnapshot(Base, TimestampMixin, UpdatedAtMixin):
-    """Daily point-in-time score per wallet, the input for score backtests."""
+    """Latest score per wallet and UTC day for diagnostic reports."""
 
     __tablename__ = "wallet_score_snapshots"
     __table_args__ = (

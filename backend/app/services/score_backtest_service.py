@@ -1,14 +1,7 @@
-"""Backtest whether the wallet score predicts later wallet performance.
+"""Exploratory UTC-day diagnostics. Use decision history for point-in-time research.
 
-For each cutoff date the wallets are ranked with information available at that
-time only: the stored daily score snapshot when one exists, otherwise a
-recompute from reconstructed trades that closed before the cutoff. Each wallet
-is then followed over the horizon, and the top-ranked wallets are compared with
-random selections from the same eligible wallets.
-
-The outcome is the wallet's realized net PnL over the horizon divided by its
-equity at the cutoff, the return a proportional copy would follow before fees,
-delay, and minimum-order effects.
+Daily records cannot prove continuous observation or reconstruct every past fee.
+Only complete position lifecycles have a realized diagnostic return.
 """
 
 import random
@@ -23,12 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.models import SourceTrade, WalletScoreSnapshot
-from app.services.market_fees import MarketFeeTerms, load_market_fee_terms
+from app.services.market_fees import MarketFeeTerms
 from app.services.source_trade_reconstruction_service import (
     ReconstructedSourceTrade,
     ReconstructedWalletTrades,
 )
-from app.services.wallet_equity_service import load_wallet_equity_metrics
 from app.services.wallet_score_service import (
     WalletScoreMetrics,
     base_metrics_from_row,
@@ -46,7 +38,7 @@ RATIO_QUANT = Decimal("0.000001")
 SNAPSHOT_MAX_AGE_DAYS = 7
 
 BacktestSource = Literal["auto", "snapshots", "recompute"]
-EquityBasis = Literal["snapshot", "current_equity", "missing"]
+EquityBasis = Literal["snapshot", "missing"]
 
 
 @dataclass(frozen=True)
@@ -68,6 +60,7 @@ class WalletObservation:
     forward_net_pnl_usd: Decimal
     forward_return: Decimal | None
     equity_basis: EquityBasis
+    issues: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,6 +76,8 @@ class CutoffResult:
     top_hit_rate: Decimal | None
     universe_hit_rate: Decimal | None
     rank_correlation: Decimal | None
+    missing_top: list[str] = field(default_factory=list)
+    censored: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -94,6 +89,8 @@ class BacktestReport:
     mean_random_percentile: Decimal | None = None
     mean_rank_correlation: Decimal | None = None
     cutoffs_beating_median_random: int = 0
+    diagnostic_only: bool = True
+    missing_cutoffs: list[date] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -111,18 +108,24 @@ def evaluate_cutoff(
     random_samples: int,
     rng: random.Random,
 ) -> CutoffResult:
-    """Compare the top-ranked wallets with random picks among evaluable wallets."""
+    """Freeze the ranked cohort before looking at outcome coverage."""
 
     ranked = sorted(observations, key=lambda item: (-item.score, item.wallet_address))
     evaluable = [item for item in ranked if item.forward_return is not None]
-    top = evaluable[:top_k]
+    top = ranked[:top_k]
+    missing_top = [item.wallet_address for item in top if item.forward_return is None]
     top_returns = [item.forward_return for item in top if item.forward_return is not None]
     universe_returns = [
         item.forward_return for item in evaluable if item.forward_return is not None
     ]
-    top_mean = mean(top_returns)
+    top_mean = mean(top_returns) if not missing_top and len(top) == top_k else None
     random_percentile: Decimal | None = None
-    if top_mean is not None and len(universe_returns) > top_k and random_samples > 0:
+    if (
+        top_mean is not None
+        and len(universe_returns) == len(ranked)
+        and len(universe_returns) > top_k
+        and random_samples > 0
+    ):
         random_means = [
             sum(rng.sample(universe_returns, top_k), ZERO) / Decimal(top_k)
             for _ in range(random_samples)
@@ -141,7 +144,13 @@ def evaluate_cutoff(
         top_mean_return=top_mean,
         universe_mean_return=mean(universe_returns),
         random_percentile=random_percentile,
-        top_hit_rate=hit_rate(top_returns),
+        top_hit_rate=hit_rate(top_returns) if top_mean is not None else None,
+        missing_top=missing_top,
+        censored={
+            item.wallet_address: item.issues or ("missing_outcome",)
+            for item in ranked
+            if item.forward_return is None
+        },
         universe_hit_rate=hit_rate(universe_returns),
         rank_correlation=spearman_correlation(
             [item.score for item in evaluable],
@@ -305,7 +314,8 @@ def payload_decimal(payload: dict[str, Any], key: str) -> Decimal | None:
     if value is None:
         return None
     try:
-        return Decimal(str(value))
+        value_decimal = Decimal(str(value))
+        return value_decimal if value_decimal.is_finite() else None
     except InvalidOperation, ValueError:
         return None
 
@@ -330,7 +340,7 @@ def latest_snapshot_before(
     wallet_address: str,
     cutoff: date,
 ) -> ScoreSnapshotPoint | None:
-    for offset in range(SNAPSHOT_MAX_AGE_DAYS + 1):
+    for offset in range(1, SNAPSHOT_MAX_AGE_DAYS + 1):
         point = snapshots_by_date.get(cutoff - timedelta(days=offset), {}).get(wallet_address)
         if point is not None:
             return point
@@ -344,41 +354,32 @@ async def run_score_backtest(
     config: BacktestConfig,
 ) -> BacktestReport:
     trades_by_wallet = await load_backtest_trades(session)
-    # Today's fee terms stand in for past ones; a market's fee scale changes at
-    # most once per 30 days.
-    fee_terms = await load_market_fee_terms(
-        {item.coin for items in trades_by_wallet.values() for item in items},
-        settings=settings,
-    )
     snapshots_by_date = await load_score_snapshots(session)
-    current_equity = {
-        address: metrics.average_account_value_usd
-        for address, (metrics, _) in (await load_wallet_equity_metrics(session)).items()
-        if metrics.is_ok and metrics.average_account_value_usd
-    }
+    # Recompute is an explicit sensitivity diagnostic with a fixed base fee.
     data_dates = [
         datetime.fromtimestamp(item.closed_at_ms / 1000, tz=UTC).date()
         for items in trades_by_wallet.values()
         for item in items
         if item.closed_at_ms is not None
-    ] + list(snapshots_by_date)
+    ] + [day + timedelta(days=1) for day in snapshots_by_date]
     if not data_dates:
         return BacktestReport(config=config)
     dates = cutoff_dates(
         first_data_date=min(data_dates),
         last_data_date=max(data_dates),
         config=config,
-        window_days=0 if config.source == "snapshots" else settings.scoring_window_days,
+        window_days=settings.scoring_window_days if config.source == "recompute" else 0,
     )
     rng = random.Random(config.seed)
     results: list[CutoffResult] = []
+    missing_cutoffs: list[date] = []
     for cutoff in dates:
-        use_snapshots = config.source == "snapshots" or (
-            config.source == "auto" and bool(snapshots_by_date.get(cutoff))
-        )
+        previous_day = cutoff - timedelta(days=1)
+        use_snapshots = config.source != "recompute"
         if use_snapshots:
             scores = {
-                address: point.score for address, point in snapshots_by_date.get(cutoff, {}).items()
+                address: point.score
+                for address, point in snapshots_by_date.get(previous_day, {}).items()
             }
         else:
             scores = recompute_scores(
@@ -386,7 +387,7 @@ async def run_score_backtest(
                 snapshots_by_date,
                 cutoff=cutoff,
                 settings=settings,
-                fee_terms=fee_terms,
+                fee_terms={},
             )
         observations = [
             wallet_observation(
@@ -394,13 +395,13 @@ async def run_score_backtest(
                 score,
                 trades_by_wallet.get(address, ()),
                 snapshots_by_date=snapshots_by_date,
-                current_equity=current_equity,
                 cutoff=cutoff,
                 horizon_days=config.horizon_days,
             )
             for address, score in scores.items()
         ]
         if not observations:
+            missing_cutoffs.append(cutoff)
             continue
         results.append(
             evaluate_cutoff(
@@ -412,7 +413,7 @@ async def run_score_backtest(
                 rng=rng,
             )
         )
-    return summarize_backtest(config, results)
+    return replace(summarize_backtest(config, results), missing_cutoffs=missing_cutoffs)
 
 
 def recompute_scores(
@@ -453,54 +454,51 @@ def wallet_observation(
     trades: Sequence[ReconstructedSourceTrade],
     *,
     snapshots_by_date: dict[date, dict[str, ScoreSnapshotPoint]],
-    current_equity: dict[str, Decimal],
     cutoff: date,
     horizon_days: int,
 ) -> WalletObservation:
     start_ms = cutoff_ms(cutoff)
     end_ms = start_ms + horizon_days * DAY_MS
-    forward_net_pnl = sum(
-        (
-            item.net_pnl_usd
-            for item in trades
-            if item.status == "closed"
-            and item.closed_at_ms is not None
-            and start_ms <= item.closed_at_ms < end_ms
-        ),
-        ZERO,
-    )
-    snapshot = latest_snapshot_before(
-        snapshots_by_date,
-        wallet_address=wallet_address,
-        cutoff=cutoff,
-    )
-    snapshot_value = (
-        payload_decimal(snapshot.payload, "accountValueUsd") if snapshot is not None else None
-    )
-    equity: Decimal | None
-    basis: EquityBasis
-    if snapshot_value is not None and snapshot_value > ZERO:
-        equity, basis = snapshot_value, "snapshot"
-    elif current_equity.get(wallet_address):
-        equity, basis = current_equity[wallet_address], "current_equity"
-    else:
-        equity, basis = None, "missing"
+    issues = []
+    entered = [item for item in trades if start_ms <= item.opened_at_ms < end_ms]
+    if not entered:
+        issues.append("no_observed_entries")
+    if any(
+        item.opened_at_ms < start_ms
+        and (item.closed_at_ms is None or item.closed_at_ms >= start_ms)
+        for item in trades
+    ):
+        issues.append("preexisting_position")
+    closed = [
+        item
+        for item in entered
+        if item.status == "closed" and item.closed_at_ms is not None and item.closed_at_ms < end_ms
+    ]
+    if len(closed) != len(entered):
+        issues.append("missing_end_mark")
+    forward_net_pnl = sum((item.net_pnl_usd for item in closed), ZERO)
+    snapshot = snapshots_by_date.get(cutoff - timedelta(days=1), {}).get(wallet_address)
+    equity = payload_decimal(snapshot.payload, "currentAccountValueUsd") if snapshot else None
+    if equity is None or equity <= ZERO:
+        issues.append("missing_start_equity")
+        equity = None
     return WalletObservation(
         wallet_address=wallet_address,
         score=score,
         forward_net_pnl_usd=forward_net_pnl,
-        forward_return=(forward_net_pnl / equity).quantize(RATIO_QUANT) if equity else None,
-        equity_basis=basis,
+        forward_return=(forward_net_pnl / equity).quantize(RATIO_QUANT)
+        if equity and not issues
+        else None,
+        equity_basis="snapshot" if equity else "missing",
+        issues=tuple(issues),
     )
 
 
 async def load_backtest_trades(session: AsyncSession) -> dict[str, list[ReconstructedSourceTrade]]:
-    """Closed reconstructed trades of every wallet, including archived wallets."""
+    """Include open lifecycles so unresolved outcomes can be censored."""
 
     result = await session.execute(
-        select(SourceTrade)
-        .where(SourceTrade.status == "closed")
-        .order_by(SourceTrade.wallet_address, SourceTrade.closed_at_ms)
+        select(SourceTrade).order_by(SourceTrade.wallet_address, SourceTrade.closed_at_ms)
     )
     trades: dict[str, list[ReconstructedSourceTrade]] = {}
     for row in result.scalars().all():
@@ -541,6 +539,11 @@ async def load_score_snapshots(
     result = await session.execute(select(WalletScoreSnapshot))
     snapshots: dict[date, dict[str, ScoreSnapshotPoint]] = {}
     for row in result.scalars().all():
+        # A late write to yesterday's row was unavailable at midnight.
+        if row.updated_at >= datetime.combine(
+            row.snapshot_date + timedelta(days=1), time.min, tzinfo=UTC
+        ):
+            continue
         snapshots.setdefault(row.snapshot_date, {})[row.wallet_address] = ScoreSnapshotPoint(
             score=row.score,
             payload=row.score_payload or {},

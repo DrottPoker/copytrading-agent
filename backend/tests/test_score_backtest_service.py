@@ -84,7 +84,7 @@ def test_top_wallets_are_compared_with_random_selections() -> None:
         observation("0xb", "80", "0.08"),
         observation("0xc", "70", "-0.02"),
         observation("0xd", "60", "-0.04"),
-        observation("0xe", "50", None),
+        observation("0xe", "50", "-0.06"),
     ]
 
     result = evaluate_cutoff(
@@ -97,10 +97,10 @@ def test_top_wallets_are_compared_with_random_selections() -> None:
     )
 
     assert result.eligible_wallets == 5
-    assert result.evaluated_wallets == 4
+    assert result.evaluated_wallets == 5
     assert result.top_wallets == ["0xa", "0xb"]
     assert result.top_mean_return == Decimal("0.090000")
-    assert result.universe_mean_return == Decimal("0.030000")
+    assert result.universe_mean_return == Decimal("0.012000")
     assert result.random_percentile is not None
     assert result.random_percentile > Decimal("0.8")
     assert result.top_hit_rate == Decimal("1.000000")
@@ -163,7 +163,7 @@ def test_forward_return_uses_equity_from_the_snapshot_at_the_cutoff() -> None:
         CUTOFF - timedelta(days=1): {
             "0xwallet": ScoreSnapshotPoint(
                 score=Decimal("70"),
-                payload={"accountValueUsd": "2000"},
+                payload={"accountValueUsd": "9999", "currentAccountValueUsd": "2000"},
             )
         }
     }
@@ -173,7 +173,6 @@ def test_forward_return_uses_equity_from_the_snapshot_at_the_cutoff() -> None:
         Decimal("70"),
         trades,
         snapshots_by_date=snapshots,
-        current_equity={},
         cutoff=CUTOFF,
         horizon_days=14,
     )
@@ -229,3 +228,17 @@ def test_discovery_source_health_flags_repeated_failures_and_empty_results() -> 
     assert empty.status == "warning"
     assert healthy.status == "ok"
     assert never.status == "unknown"
+
+
+def test_missing_first_pick_never_promotes_a_profitable_runner_up():
+    result = evaluate_cutoff(
+        [observation("first", "99", None), observation("second", "92", "0.9")],
+        cutoff=CUTOFF,
+        source="snapshots",
+        top_k=1,
+        random_samples=30,
+        rng=random.Random(1),
+    )
+    assert result.top_wallets == result.missing_top == ["first"]
+    assert result.top_mean_return is result.random_percentile is None
+    assert result.evaluated_wallets == 1

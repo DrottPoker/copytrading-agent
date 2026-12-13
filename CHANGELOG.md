@@ -4,6 +4,15 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-13
+
+### Decision history and study replay
+
+- Add opt-in immutable score and selection history, frozen control cohorts,
+  separate observation and deterministic offline reports.
+- Restrict daily score diagnostics to prior information, preserve missing
+  top picks and report censored outcomes. No copy rule changed.
+
 ## 2026-12-12
 
 ### Single-source paper control
