@@ -33,6 +33,7 @@ async def freeze_study(
     controls: int,
     seed: int,
     interval: int,
+    ranked_universe: bool = False,
 ) -> dict[str, Any]:
     """Take a committed selection strictly before the first eligible event."""
     start_ms = millis(start)
@@ -53,25 +54,33 @@ async def freeze_study(
         raise ValueError("Selection fingerprint mismatch")
     eligible = frame.state["eligible"]
     selected = sorted(w for w, row in frame.state["sources"].items() if row["active"])
-    if not selected or not set(selected).issubset(eligible):
+    if not ranked_universe and (not selected or not set(selected).issubset(eligible)):
         raise ValueError("No complete active cohort")
+    if ranked_universe:
+        selected = sorted(eligible, key=lambda wallet: eligible[wallet]["eligibleRank"])[:10]
+        controls = len(eligible) - len(selected)
     others = sorted(set(eligible) - set(selected))
-    sample = sorted(random.Random(seed).sample(others, min(controls, len(others))))
+    sample = (
+        others
+        if ranked_universe
+        else sorted(random.Random(seed).sample(others, min(controls, len(others))))
+    )
     # Never substitute a different wallet for a missing history.
     group = selected + sample
     run_ids = {UUID(eligible[w]["run"]) for w in group if eligible[w]["run"]}
-    rows = await session.execute(
-        select(ScoreRun, ScoreRunMember)
-        .join(ScoreRunMember, ScoreRunMember.run_id == ScoreRun.id)
-        .where(
-            ScoreRun.id.in_(run_ids),
-            ScoreRunMember.wallet_address.in_(group),
-            ScoreRun.completed_at < frame.effective_at,
+    generations = await session.scalars(
+        select(ScoreRun).where(ScoreRun.id.in_(run_ids), ScoreRun.completed_at < frame.effective_at)
+    )
+    by_id = {run.id: run for run in generations}
+    rows = await session.scalars(
+        select(ScoreRunMember).where(
+            ScoreRunMember.run_id.in_(list(by_id)), ScoreRunMember.wallet_address.in_(group)
         )
     )
     runs: dict[str, dict[str, Any]] = {}
     members = {}
-    for run, member in rows:
+    for member in rows:
+        run = by_id[member.run_id]
         address = member.wallet_address
         if eligible[address]["run"] != str(run.id):
             continue

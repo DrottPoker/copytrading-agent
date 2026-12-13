@@ -20,16 +20,26 @@ def clock() -> int:
 
 
 async def observe_wallet(
-    client: HyperliquidClient, address: str, since: int, through: int
+    client: HyperliquidClient,
+    address: str,
+    since: int,
+    through: int,
+    *,
+    include_funding: bool = True,
 ) -> dict[str, Any]:
     fills = []
     funding = []
     issues = set()
     try:
         trades = await fetch_live_fills_by_time(client, user=address, start_time_ms=since)
-        payments = await fetch_live_funding_by_time(client, user=address, start_time_ms=since)
-        if not trades.complete or not payments.complete:
-            issues.add("source_unavailable" if trades.error or payments.error else "truncated_page")
+        payments = (
+            await fetch_live_funding_by_time(client, user=address, start_time_ms=since)
+            if include_funding
+            else None
+        )
+        for page in (trades, payments):
+            if page is not None and not page.complete:
+                issues.add("source_unavailable" if page.error else "truncated_page")
         for raw in trades.fills:
             if not since <= int(raw["time"]) < through:
                 continue
@@ -56,7 +66,7 @@ async def observe_wallet(
                     "fee": number(raw["fee"]),
                 }
             )
-        for payment in payments.payments:
+        for payment in payments.payments if payments else ():
             if not since <= int(payment["time"]) < through:
                 continue
             parsed = parse_live_funding_payment(payment, account_key=address)
@@ -85,14 +95,17 @@ async def observe(
     if through <= since:
         raise ValueError("Observation window is empty")
     wallets = {}
-    for address in study["selected"] + study["controls"]:
-        record = await observe_wallet(client, address, since, through)
+    ranking = "ranking" in study
+    addresses = study["selected"] + study["controls"]
+    for address in sorted(addresses) if ranking else addresses:
+        record = await observe_wallet(client, address, since, through, include_funding=not ranking)
         wallets[address] = record
         coins.update(fill["coin"] for fill in record["fills"])
     quotes = await QuoteCache().fetch(client, coins, ttl=30) if coins else {}
     marks = {
         coin: {
             "mark": q.mark,
+            **({"oracle": q.oracle} if ranking else {}),
             "at": millis(q.source_at or q.requested_at),
             "received": millis(q.received_at),
         }

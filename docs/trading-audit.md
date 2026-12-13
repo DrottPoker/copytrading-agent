@@ -307,6 +307,13 @@ data cannot supply these clocks or missing books.
 
 ### 9. P2 - Test selection separately from sizing
 
+[Study A tooling](development.md#ranking-study) is implemented for
+isolated research. The weekly protocol fixes rank order, flat starts,
+costs and all draws before collection. It reports differences from active
+subscriptions, paired net returns, drawdown and exclusions. No ranking
+advantage is established without prospective observations. Study B is
+the next separate implementation step.
+
 Run these comparisons in order. Settings below are proposed research
 choices. Freeze them in a manifest before observing the test period.
 

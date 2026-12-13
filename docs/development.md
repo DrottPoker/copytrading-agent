@@ -183,6 +183,64 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
   warnings remain visible. Inspect per-wallet issues and cohort coverage.
   Group means require complete coverage. A partial window is provisional.
 
+## Ranking study
+
+Study A isolates selection on a delayed public stream. Use the dedicated
+research database and decision history setup above. Require a recent
+selection with at least 20 eligible wallets. Run from `backend`. Keep the
+files private and save the printed hashes separately.
+
+```bash
+python -m app.cli.ranking_study freeze --file week-01.study.jsonl --seed 7 --interval-seconds 300
+python -m app.cli.ranking_study observe --file week-01.study.jsonl
+python -m app.cli.ranking_study report week-01.study.jsonl --output week-01.ranking.json
+```
+
+1. Freeze reads one consistent database snapshot. The new file records
+   the complete eligible order, score evidence, cost parameters, weekly
+   start, seed and 1,000 draws of ten distinct indices from the full
+   pool. Draws may overlap each other and the two rank groups. The
+   primary comparison is ranks 1-10 against 11-20. Check
+   `ineligibleEvidence` before allocating observation capacity. Missing
+   evidence never moves another wallet into a frozen group.
+2. Start observation promptly on a separate research host with its own
+   API budget. Allow at least one public fill read per eligible wallet
+   per interval plus market quotes and hourly funding history by market.
+   No trading subscriptions, orders or database writes are required.
+   Resume with the same command. `--once` records a single batch. Choose
+   60-900 seconds at freeze time. Collection exceeding the interval
+   invalidates the week. Keep the final end record. Only receipts strictly
+   before the seven-day cutoff contribute prices or trades.
+3. For each new week freeze a fresh file before observation. Pass all
+   non-overlapping files to one offline `report` command with identical
+   policy, engine, network, seed, costs and cadence. Omit `--output` to
+   print the complete JSON. Output files are created exclusively. Report
+   verifies the hash chain and needs neither a database nor an API.
+4. Read `topMinusNext` and `topMinusRandom` in fractional units. Positive
+   `return` favors the top ten. Positive `drawdownReduction` means a
+   smaller peak-to-trough loss for that group. Inspect `excludedShare`,
+   per-wallet issues, history warnings and `randomEvaluated`. Missing
+   outcomes invalidate affected portfolios. The random mean requires all
+   1,000 draws. Each paired mean requires every supplied week. A complete
+   observation with no trades stays in cash.
+
+Each ten-wallet portfolio starts flat with equal independent balances.
+Use new net positions per batch, scaled by the source's frozen account
+value. Ignore existing exposure until flat or reversed. On a signal,
+rebalance at the next fresh mark with gross exposure capped at the slot's
+positive equity before costs. Charge the frozen paper fee and slippage
+on traded value, including an exit reserve at the final available mark.
+Apply hourly funding to signed holdings at the last observed oracle before
+the boundary when the published rate arrives. A depleted slot stays at
+zero. Track drawdown on synchronized portfolio values. A final unfilled
+signal is flagged. Missing rates, inconsistent positions, stale marks,
+incomplete pages or observation gaps over two intervals prevent complete
+results. A one-second overlap cannot detect every late exchange update.
+
+This is a selection diagnostic. It approximates execution and funding
+and omits order book depth, minimum order sizes, deadlines, margin and
+shared risk limits. Do not treat the estimate as paper or live performance.
+
 ## Paper attribution
 
 The account performance endpoint includes `attribution` after the first

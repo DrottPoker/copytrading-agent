@@ -2504,6 +2504,10 @@ Score history and evaluation
 - Optional append-only generations record which scores informed allocation
   decisions. [Decision studies](development.md#decision-studies) follow the
   same selected and sampled wallets even after removal from the pool.
+- The [ranking study](development.md#ranking-study) compares the frozen
+  top ten with ranks 11-20 and 1,000 seeded portfolios on the same
+  delayed observations. Its offline report includes paired weekly returns
+  after modeled costs, drawdown, exclusions and active selection differences.
 - `python -m app.cli.score_backtest` compares the previous UTC day's top
   scores with later outcomes. Both `auto` and `snapshots` require that day's
   row. Explicit `--source recompute` uses assumed base fees and is limited

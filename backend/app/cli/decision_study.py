@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,26 +26,38 @@ def append(path: Path, payload: dict[str, Any], previous: str | None = None) -> 
     return fingerprint
 
 
-def load(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+def records(path: Path) -> Iterator[tuple[dict[str, Any], str]]:
     previous = None
-    records = []
     with path.open(encoding="utf-8") as stream:
         for index, line in enumerate(stream, 1):
             row = json.loads(line)
             fingerprint = row.pop("fingerprint")
             if not line.endswith("\n") or row["previous"] != previous or fingerprint != digest(row):
                 raise ValueError(f"Damaged study record {index}")
-            records.append(row["payload"])
+            if index == 1 and row["payload"]["schema"] != SCHEMA:
+                raise ValueError("Missing or unsupported study header")
             previous = fingerprint
-    if not previous or records[0]["schema"] != SCHEMA:
+            yield row["payload"], fingerprint
+    if not previous:
         raise ValueError("Missing or unsupported study header")
-    return records[0], records[1:], previous
+
+
+def load(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    stream = records(path)
+    header, previous = next(stream)
+    batches = []
+    for batch, fingerprint in stream:
+        previous = fingerprint
+        batches.append(batch)
+    return header, batches, previous
 
 
 async def run(args: argparse.Namespace) -> None:
     path = args.file
     if args.command == "replay":
         header, batches, _ = load(path)
+        if "ranking" in header:
+            raise ValueError("Use ranking_study for a ranking file")
         cutoff = (
             args.as_of
             if args.as_of is not None
@@ -70,6 +83,8 @@ async def run(args: argparse.Namespace) -> None:
         print(append(path, header))
         return
     header, batches, previous = load(path)
+    if "ranking" in header:
+        raise ValueError("Use ranking_study for a ranking file")
     coins = {
         fill["coin"]
         for batch in batches
