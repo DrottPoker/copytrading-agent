@@ -140,7 +140,7 @@ class PaperPositionRead(CamelModel):
     joined_preexisting: bool = False
     source_retained_at: datetime | None = None
     opened_at: datetime
-    entry_execution_delay_ms: int
+    entry_execution_delay_ms: int | None
     created_at: datetime
     updated_at: datetime
 

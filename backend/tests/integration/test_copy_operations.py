@@ -296,3 +296,24 @@ async def test_partial_recovery_is_not_a_success(
             session, settings=settings(), client=object()
         )
         assert result.recovery_failures == 1
+
+
+async def test_paper_dashboard_keeps_positions_without_a_simulation_clock(
+    integration_sessionmaker: Sessions,
+) -> None:
+    legacy = position(opened_at=STARTED_AT)
+    measured = position(opened_at=STARTED_AT)
+    measured.coin = "ETH"
+    measured.simulated_open_at = STARTED_AT + timedelta(milliseconds=450)
+    async with integration_sessionmaker() as session:
+        await seed(session, legacy, measured)
+        await session.execute(text("SET TRANSACTION READ ONLY"))
+        summary = await paper.get_paper_trading_summary(
+            session, settings=settings(), include_market_prices=False, refresh_allocations=False
+        )
+        payload = summary.model_dump(mode="json", by_alias=True)
+        assert {item["coin"]: item["entryExecutionDelayMs"] for item in payload["positions"]} == {
+            "BTC": None,
+            "ETH": 450,
+        }
+        assert len(payload["accounts"]) == 1
