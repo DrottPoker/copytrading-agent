@@ -157,7 +157,7 @@ Trading worker responsibilities:
 - Follow the exits of retained sources without a slot with the exit watcher
   (`copy-exit-watch`, every `trading_copy_exit_watch_seconds`, default 5).
   Every pass reads the source's `clearinghouseState` for each dex behind its
-  copied markets, at background priority. When a watched position shrinks, closes, or flips, or
+  copied markets, at exit priority. When a watched position shrinks, closes, or flips, or
   when a source is first watched, the watcher imports the source's fills since
   its last complete poll through `userFillsByTime` and requests paper and live
   copy recovery for that source. A failed import keeps the change for the next
@@ -334,8 +334,14 @@ work.
   and the API leave, instead of a fixed half.
 - A list response's extra weight is only known afterwards, so a request
   reserves the weight of a full 2,000-item response up front and returns the
-  unused part. A large fill page therefore never leaves the bucket below the
-  execution reserve.
+  unused part. Background requests leave the execution reserve whenever the
+  reservation fits alongside it.
+- Within one process, waiting exit and reconciliation reads precede entries
+  in both the Redis and local paths. Execution traffic, including exit reads,
+  shares the existing reserve across processes. Requests already in flight
+  finish normally. Mixed pages use exit priority without reordering fills.
+  Research follow-up books use background priority. Context is task-local,
+  so simultaneous calls sharing a client retain their own priorities.
 - When Redis cannot be reached, or does not answer within two seconds, a
   process falls back to its own local bucket of
   `hyperliquid_info_weight_per_minute` (550), the budget every process had

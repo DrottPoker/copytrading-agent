@@ -128,6 +128,7 @@ compose build
 # Stop every database reader and writer first: migrations cannot deadlock with
 # them, and a changed Postgres or Redis definition recreates that container.
 compose stop "${APP_SERVICES[@]}"
+restart_epoch="$(date -u +%s)"
 compose up -d postgres redis
 if ! compose up -d --remove-orphans; then
   echo "Start failed. When the migrate service failed, the application stays stopped." >&2
@@ -145,12 +146,14 @@ if [ -z "$head_revision" ] || [ "$current_revision" != "$head_revision" ]; then
 fi
 echo "Database is at Alembic head $head_revision."
 
-echo "Waiting for the backend health check..."
-for _ in $(seq 1 24); do
+echo "Waiting for the API, worker heartbeats, copy recovery and fresh paper marks..."
+for _ in $(seq 1 36); do
   if compose exec -T backend python -c \
     "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).read()" \
-    >/dev/null 2>&1; then
+    >/dev/null 2>&1 &&
+    compose exec -T backend python -m app.services.deploy_readiness "$restart_epoch"; then
     compose ps
+    printf '%s\n' "$current_commit" > "$DEPLOY_STATE_DIR/ready-commit"
     # A successful deployment releases any commit infra/auto-deploy-vps.sh held.
     rm -f "$DEPLOY_STATE_DIR/held-commit"
     prune_build_leftovers
@@ -161,4 +164,4 @@ for _ in $(seq 1 24); do
 done
 
 compose ps >&2
-fail "The backend did not become healthy within two minutes. Check: docker compose -f $COMPOSE_FILE logs backend"
+fail "Deployment readiness checks did not pass within 36 attempts. Check: docker compose -f $COMPOSE_FILE logs backend"

@@ -14,6 +14,7 @@ class WorkerLoopState:
     last_error: str | None = None
     last_started_at: datetime | None = None
     last_progress_at: datetime | None = None
+    last_success_at: datetime | None = None
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def payload(self) -> dict[str, Any]:
@@ -24,6 +25,7 @@ class WorkerLoopState:
             "lastError": self.last_error,
             "lastStartedAt": isoformat(self.last_started_at),
             "lastProgressAt": isoformat(self.last_progress_at),
+            **({"lastSuccessAt": self.last_success_at.isoformat()} if self.last_success_at else {}),
             "updatedAt": self.updated_at.isoformat(),
         }
 
@@ -40,6 +42,10 @@ class WorkerRuntimeState:
     realtime_subscription_status: str = "idle"
     realtime_subscription_desired_wallets: tuple[str, ...] = ()
     realtime_subscription_monitored_wallets: tuple[str, ...] = ()
+
+    last_disconnect_reason: str | None = None
+    disconnected_at: datetime | None = None
+    last_recovery_seconds: float | None = None
 
     def loop(self, name: str) -> WorkerLoopState:
         return self.loops.setdefault(name, WorkerLoopState())
@@ -105,6 +111,11 @@ class WorkerRuntimeState:
             if set(monitored) == set(self.realtime_subscription_desired_wallets)
             else "connecting"
         )
+        if self.realtime_subscription_status == "connected" and self.disconnected_at:
+            self.last_recovery_seconds = max(
+                0.0, (datetime.now(UTC) - self.disconnected_at).total_seconds()
+            )
+            self.disconnected_at = None
         return True
 
     def mark_realtime_subscription_changed(self, wallet_addresses: Iterable[str]) -> None:
@@ -121,9 +132,13 @@ class WorkerRuntimeState:
         )
 
     def mark_realtime_subscription_idle(self) -> None:
+        self.disconnected_at = None
         self._clear_realtime_subscription("idle")
 
-    def mark_realtime_subscription_disconnected(self) -> None:
+    def mark_realtime_subscription_disconnected(self, reason: str | None = None) -> None:
+        if reason and self.disconnected_at is None:
+            self.last_disconnect_reason = reason
+            self.disconnected_at = datetime.now(UTC)
         self._clear_realtime_subscription("disconnected")
 
     def _clear_realtime_subscription(self, status: str) -> None:

@@ -1,4 +1,6 @@
 from collections.abc import Sequence
+from itertools import batched
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -26,12 +28,14 @@ async def sync_paper_trading_account_mirrors(
     accounts: Sequence[PaperTradingAccount],
     network: str,
 ) -> None:
-    for account in accounts:
-        values = {
+    # Filter before INSERT. A conflict with a false WHERE still takes a row lock.
+    pending = []
+    for account in sorted(accounts, key=lambda a: a.key):
+        values: dict[str, Any] = {
             "key": account.key,
             "account_type": "paper",
             "label": account.label,
-            "status": "enabled" if account.enabled else "exit_only",
+            "status": paper_account_status(account),
             "network": network,
             "wallet_address": None,
             "vault_address": None,
@@ -42,26 +46,41 @@ async def sync_paper_trading_account_mirrors(
             "fee_usd": account.fee_usd,
             "config_payload": account.config_payload,
         }
-        stmt = insert(TradingAccount).values(**values)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["key"],
-            where=(TradingAccount.account_type == "paper") & TradingAccount.archived_at.is_(None),
-            set_={
-                "account_type": stmt.excluded.account_type,
-                "label": stmt.excluded.label,
-                "status": stmt.excluded.status,
-                "network": stmt.excluded.network,
-                "wallet_address": stmt.excluded.wallet_address,
-                "vault_address": stmt.excluded.vault_address,
-                "starting_balance_usd": stmt.excluded.starting_balance_usd,
-                "cash_balance_usd": stmt.excluded.cash_balance_usd,
-                "equity_usd": stmt.excluded.equity_usd,
-                "realized_pnl_usd": stmt.excluded.realized_pnl_usd,
-                "fee_usd": stmt.excluded.fee_usd,
-                "config_payload": stmt.excluded.config_payload,
-            },
+        pending.append(values)
+
+    for batch in batched(pending, 500, strict=False):
+        fields = list(batch[0])
+        rows = await session.execute(
+            select(
+                *(getattr(TradingAccount, name) for name in fields), TradingAccount.archived_at
+            ).where(TradingAccount.key.in_([item["key"] for item in batch]))
         )
-        await session.execute(stmt)
+        existing = {row["key"]: row for row in rows.mappings()}
+        missing = []
+        changes = []
+        for item in batch:
+            current = existing.get(item["key"])
+            if current is None:
+                missing.append(item)
+            elif (
+                current["account_type"] == "paper"
+                and current["archived_at"] is None
+                and any(current[name] != item[name] for name in fields)
+            ):
+                changes.append(item)
+        if missing:
+            # Concurrent first refreshes can collide on either unique index.
+            await session.execute(insert(TradingAccount).values(missing).on_conflict_do_nothing())
+        if changes:
+            stmt = insert(TradingAccount).values(changes)
+            await session.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["key"],
+                    where=(TradingAccount.account_type == "paper")
+                    & TradingAccount.archived_at.is_(None),
+                    set_={name: stmt.excluded[name] for name in fields if name != "key"},
+                )
+            )
 
 
 def paper_account_status(account: PaperTradingAccount) -> str:

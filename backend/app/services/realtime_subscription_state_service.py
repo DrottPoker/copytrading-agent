@@ -31,6 +31,9 @@ class RealtimeSubscriptionSnapshot:
     worker_instance_id: str | None
     updated_at: datetime | None
     exit_watched_wallets: frozenset[str] = frozenset()
+    reconnect_reason: str | None = None
+    disconnected_at: datetime | None = None
+    recovery_seconds: float | None = None
 
 
 async def mark_realtime_subscription_state(
@@ -41,6 +44,9 @@ async def mark_realtime_subscription_state(
     monitored_wallets: list[str] | tuple[str, ...],
     worker_role: str,
     worker_instance_id: str,
+    reconnect_reason: str | None = None,
+    disconnected_at: datetime | None = None,
+    recovery_seconds: float | None = None,
     observed_at: datetime | None = None,
 ) -> None:
     normalized_status = status if status in SUBSCRIPTION_STATUSES else "disconnected"
@@ -54,6 +60,9 @@ async def mark_realtime_subscription_state(
         "desiredWallets": desired,
         "monitoredWallets": monitored,
         "workerRole": worker_role,
+        "reconnectReason": reconnect_reason,
+        "disconnectedAt": disconnected_at.isoformat() if disconnected_at else None,
+        "recoverySeconds": recovery_seconds,
         "workerInstanceId": worker_instance_id,
         "updatedAt": now.isoformat(),
     }
@@ -194,7 +203,13 @@ def parse_realtime_subscription_state(
         status = "connected"
     else:
         status = "connecting"
+    duration = value.get("recoverySeconds")
     return RealtimeSubscriptionSnapshot(
+        reconnect_reason=optional_string(value.get("reconnectReason")),
+        disconnected_at=parse_datetime(value.get("disconnectedAt")) if not is_stale else None,
+        recovery_seconds=duration
+        if isinstance(duration, int | float) and math.isfinite(duration) and duration >= 0
+        else None,
         status=status,
         desired_wallets=desired_wallets,
         monitored_wallets=monitored_wallets,

@@ -52,6 +52,7 @@ def paper_trace(fill: dict[str, Any], *, executed: bool) -> dict[str, Any]:
     start = fill.get("_decision_ns")
     return {
         **data,
+        "paperPath": fill.get("_paper_path"),
         "simulatedAt": utc_stamp() if executed else None,
         "decisionToSimulationMs": (monotonic_ns() - start) / 1e6 if executed and start else None,
     }

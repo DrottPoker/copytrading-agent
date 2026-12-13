@@ -291,18 +291,24 @@ async def superseded_inputs(session: AsyncSession, page: ReplayPage) -> set[str]
     return set(changed)
 
 
-async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
+async def pending_exit_summary(session: AsyncSession) -> tuple[int, datetime | None]:
     exits = (
         await session.execute(
-            select(func.count(PaperCopyFill.id), func.min(PaperCopyFill.retry_started_at)).where(
-                PaperCopyFill.retry_position_id.is_not(None)
-            )
+            select(
+                func.count(PaperCopyFill.id),
+                func.min(func.coalesce(PaperCopyFill.retry_started_at, PaperCopyFill.created_at)),
+            ).where(PaperCopyFill.retry_position_id.is_not(None))
         )
     ).one()
     manual = PaperPosition.manual_close_requested_at
     manual_count, manual_since = (
         await session.execute(select(func.count(manual), func.min(manual)))
     ).one()
+    return exits[0] + manual_count, min((ts for ts in (exits[1], manual_since) if ts), default=None)
+
+
+async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
+    exit_count, oldest_exit = await pending_exit_summary(session)
     depth = PaperBookDepth
     running_ms = func.greatest(0, func.extract("epoch", func.now() - depth.unpriced_since) * 1000)
     depleted, unpriced, duration = (
@@ -353,8 +359,8 @@ async def recovery_health(session: AsyncSession) -> PaperRecoveryHealth:
         depleted_orders=depleted or 0,
         unpriced_books=unpriced,
         unpriced_ms=int(duration or 0),
-        pending_exits=exits[0] + manual_count,
-        oldest_exit_at=min((ts for ts in (exits[1], manual_since) if ts), default=None),
+        pending_exits=exit_count,
+        oldest_exit_at=oldest_exit,
         oldest_pending_at=summary[0],
         replay_age_seconds=(
             max(0, int(datetime.now(UTC).timestamp()) - int(oldest_ms) // 1000)

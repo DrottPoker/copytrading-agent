@@ -18,6 +18,7 @@ from app.db.models import (
     TradingPosition,
 )
 from app.integrations.hyperliquid_client import HyperliquidClient
+from app.integrations.hyperliquid_info_budget import info_priority
 from app.integrations.hyperliquid_live_client import (
     HyperliquidLiveTradingClient,
 )
@@ -137,6 +138,7 @@ async def close_all_live_account_positions(
         ) from exc
 
 
+@info_priority("exit")
 async def run_live_close_all_operation(
     session: AsyncSession,
     *,

@@ -18,6 +18,7 @@ from typing import Any, TypeGuard
 from app.core.config import Settings
 from app.db.models import WalletFill
 from app.integrations.hyperliquid_client import HyperliquidClient
+from app.integrations.hyperliquid_info_budget import RequestPriority
 from app.services.copy_execution_cache import SourceAccountStateCache
 from app.services.hyperliquid_account_mode import (
     normalize_user_abstraction,
@@ -223,6 +224,17 @@ async def load_source_account_states(
         return state
 
     return dict(zip(dexes, await asyncio.gather(*(load(dex) for dex in dexes)), strict=True))
+
+
+def fill_read_priority(fills: list[dict[str, Any]]) -> RequestPriority:
+    # Preserve the order of mixed pages and price their exits promptly.
+    if any(
+        part.action in {"close", "flip_close", "reduce"}
+        for fill in fills
+        for part in plan_source_fill(fill)
+    ):
+        return "exit"
+    return "execution"
 
 
 def fills_are_entry_only(fills: list[dict[str, Any]]) -> bool:

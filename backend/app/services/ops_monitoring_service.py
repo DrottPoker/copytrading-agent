@@ -19,6 +19,7 @@ from app.integrations.hyperliquid_info_budget import (
 from app.integrations.redis_client import check_redis
 from app.schemas.ops import (
     OpsBackupStatus,
+    OpsCopyHealth,
     OpsDatabaseSummary,
     OpsDependencyStatus,
     OpsDiscoverySourceHealth,
@@ -35,6 +36,7 @@ from app.schemas.ops import (
     OpsWorkerHeartbeat,
     OpsWorkerLoopState,
 )
+from app.services.copy_health import load_copy_health
 from app.services.database_stats_service import get_database_summary_stats
 from app.services.live_signer_service import (
     SIGNER_API_WALLET,
@@ -79,6 +81,7 @@ async def get_ops_health(*, settings: Settings) -> OpsHealthResponse:
         operations,
         discovery_sources,
         live_signers,
+        copy_health,
         db_notes,
     ) = await load_database_backed_ops(settings=settings, now=measured_at)
     hyperliquid_budget = build_hyperliquid_budget(
@@ -89,6 +92,7 @@ async def get_ops_health(*, settings: Settings) -> OpsHealthResponse:
 
     notes = [
         *db_notes,
+        *(copy_health.notes if copy_health else []),
         *status_note("postgres", postgres_status),
         *status_note("redis", redis_status),
         *discovery_source_notes(discovery_sources),
@@ -109,7 +113,10 @@ async def get_ops_health(*, settings: Settings) -> OpsHealthResponse:
         hyperliquid_budget=hyperliquid_budget,
     )
 
+    if status == "ok" and (db_notes or (copy_health and copy_health.notes)):
+        status = "warning"
     return OpsHealthResponse(
+        copy_health=copy_health,
         measured_at=measured_at,
         status=status,
         service=settings.app_name,
@@ -152,6 +159,7 @@ async def load_database_backed_ops(
     list[Any],
     list[OpsDiscoverySourceHealth],
     list[OpsLiveSigner],
+    OpsCopyHealth | None,
     list[str],
 ]:
     sessionmaker = get_sessionmaker(settings)
@@ -162,6 +170,7 @@ async def load_database_backed_ops(
             [],
             [],
             [],
+            None,
             ["Database is not configured."],
         )
 
@@ -176,7 +185,21 @@ async def load_database_backed_ops(
             )
             discovery_sources = await load_discovery_source_health(session, settings=settings)
             live_signers = await load_live_signers(session, settings=settings)
-            return database, workers, operations, discovery_sources, live_signers, []
+            copy_health = None
+            notes = []
+            try:
+                copy_health = await load_copy_health(session, settings, now)
+            except Exception as exc:
+                notes.append(f"Copy diagnostics unavailable: {exc.__class__.__name__}.")
+            return (
+                database,
+                workers,
+                operations,
+                discovery_sources,
+                live_signers,
+                copy_health,
+                notes,
+            )
     except Exception as exc:
         return (
             empty_database_summary("error", error=exc.__class__.__name__),
@@ -184,6 +207,7 @@ async def load_database_backed_ops(
             [],
             [],
             [],
+            None,
             [f"Database-backed ops checks failed: {exc.__class__.__name__}."],
         )
 
@@ -594,6 +618,7 @@ def parse_worker_loop_states(value: object) -> list[OpsWorkerLoopState]:
                 last_error=string_value(raw_state.get("lastError")),
                 last_started_at=parse_datetime(raw_state.get("lastStartedAt")),
                 last_progress_at=parse_datetime(raw_state.get("lastProgressAt")),
+                last_success_at=parse_datetime(raw_state.get("lastSuccessAt")),
                 updated_at=parse_datetime(raw_state.get("updatedAt")),
             )
         )
@@ -698,6 +723,9 @@ def get_memory_stats() -> OpsMemoryStats:
         degraded_at=Decimal("0.95"),
     )
     return OpsMemoryStats(
+        swap_used_bytes=max(0, values["SwapTotal"] - values["SwapFree"])
+        if "SwapTotal" in values and "SwapFree" in values
+        else None,
         total_bytes=total,
         available_bytes=available,
         used_bytes=used,

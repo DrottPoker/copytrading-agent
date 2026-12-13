@@ -407,12 +407,36 @@ human approval remain separate evidence requirements.
 
 ### 11. Operations - Lower contention and observe actual delays
 
+Local implementation and measurement, 2026-12-13:
+
+- [Copy operations test](../backend/tests/integration/test_copy_operations.py)
+  uses three accounts, a synthetic page of closes without positions, then
+  the same delivery in a new session. PostgreSQL counted 900 decision lookups
+  before batching and 2 afterwards for 100 new fills (9,000 vs 20 per 1,000
+  normalized). A separate 1,000-fill page and replay also took 2 lookups.
+  All 3,000 expected skips were recorded once. In one local run p95 from the
+  injected first receipt to the decision was 466 ms for this larger page.
+  Both deliveries together took 2.59 seconds through commit. The two clocks
+  measure different things. No production transport, order placement or
+  real liquidity is represented here.
+- The concurrent refresh case also exercises a booked partial exit, duplicate
+  delivery and a cold account mirror. The unchanged refresh case verifies
+  physical row versions. Copy rules and policy fingerprints are unchanged.
+- See [deployment](deployment.md#copy-operations) for the diagnostic window,
+  deployment guards and restore drill. Local results leave the following
+  production checks open: recorded mixed bursts with real execution costs,
+  priority under contention, disk and swap trends, alert routing, verified
+  encrypted off-host recovery, downtime and loss budgets, access review and
+  authenticated dashboard smoke tests. Keep live promotion separate.
+
+Original objectives and baseline:
+
 - The paper mirror upsert accounted for about 63% of cumulative statement
   time in the observed Postgres statistics, including potential lock waits.
   Roughly 51 million single-fill lookups occurred since the statistics reset.
   Profile transaction traces before blaming CPU or adding infrastructure.
   [refresh_copy_allocations](../backend/app/services/paper_trading_service.py)
-  syncs accounts and upserts allocations even when unchanged. Move projection
+  previously rewrote unchanged accounts and allocations. Move projection
   writes to changes, batch keys, skip unchanged rows and prefetch decisions
   per page. Keep unique constraints as the concurrency guard. Compare
   `pg_stat_statements` deltas per 1,000 new events on the same recorded burst.
@@ -437,7 +461,7 @@ human approval remain separate evidence requirements.
 - Keep authentication mandatory, network exposure limited to the proxy
   and signing credentials limited to the required services. Verify container
   privileges, credential rotation and alert routing in a separate operations
-  review. The deploy timer can rebuild even for documentation-only changes.
+  review. The old timer rebuilt even for documentation-only changes.
   Add a tested docs-only fast path and require worker heartbeats, functioning
   recovery and fresh price coverage after deployment.
 

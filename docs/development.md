@@ -688,3 +688,14 @@ code:
 - Settings > Branches: add a protection rule for `main` that requires the
   `backend-quality`, `backend-tests`, and `frontend` checks. This requires pull
   requests instead of direct pushes to `main`.
+
+## Copy operation regression checks
+
+Use the isolated Compose test database and Redis described above. Run
+`python -m pytest -s tests/integration/test_copy_operations.py` from the backend
+with the same test-only environment. The Compose test server preloads
+`pg_stat_statements`. The test samples lookup deltas without resetting counters
+and asserts query counts with an engine listener even without the extension.
+Elapsed time is diagnostic only. Run `bash infra/test-operations.sh` from the
+repository root to exercise the documentation path filter and archive publication
+with local command doubles.

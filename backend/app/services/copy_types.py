@@ -33,6 +33,7 @@ class CopyBatchResult:
     fee_usd: Decimal = ZERO
     skip_reasons: dict[str, int] = field(default_factory=dict)
     pending_closes: int = 0
+    recovery_failures: int = 0
 
 
 def combine_batch_results(
@@ -41,6 +42,7 @@ def combine_batch_results(
 ) -> CopyBatchResult:
     return CopyBatchResult(
         pending_closes=left.pending_closes + right.pending_closes,
+        recovery_failures=left.recovery_failures + right.recovery_failures,
         processed_fills=left.processed_fills + right.processed_fills,
         skipped_fills=left.skipped_fills + right.skipped_fills,
         accounts_updated=left.accounts_updated + right.accounts_updated,

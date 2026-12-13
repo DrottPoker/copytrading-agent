@@ -2063,8 +2063,8 @@ async def test_exit_watch_loop_slows_down_when_it_watches_more_than_its_budget_s
             stop_event.set()
 
     class FakeInfoClient:
-        def __init__(self, _settings: object) -> None:
-            pass
+        def __init__(self, _settings: object, *, priority: str) -> None:
+            assert priority == "exit"
 
         async def __aenter__(self) -> FakeInfoClient:
             return self

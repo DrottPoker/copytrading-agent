@@ -26,6 +26,7 @@ export type OpsDiskStats = {
 };
 
 export type OpsMemoryStats = {
+  swapUsedBytes?: number | null;
   totalBytes: number | null;
   availableBytes: number | null;
   usedBytes: number | null;
@@ -188,6 +189,34 @@ export type OpsServiceConfig = {
   maxRealtimeWallets: number;
 };
 
+export type OpsDecisionLatency = {
+  samples: number;
+  invalid: number;
+  p95Ms: number | null;
+};
+
+export type OpsCopyHealth = {
+  realtime: OpsDecisionLatency;
+  recovery: OpsDecisionLatency;
+  retries: OpsDecisionLatency;
+  unclassified: number;
+  pendingExits: number;
+  oldestExitSeconds: number | null;
+  stalledSources: number;
+  oldestPageSeconds: number | null;
+  desiredSources: number;
+  connectedSources: number;
+  polledSources: number;
+  uncoveredSources: number;
+  subscriptionStatus: string;
+  subscriptionAgeSeconds: number | null;
+  reconnectReason: string | null;
+  recoverySeconds: number | null;
+  outageSeconds: number | null;
+  lockWaiters: number;
+  notes: string[];
+};
+
 export type OpsHealthResponse = {
   measuredAt: string;
   status: "ok" | "warning" | "degraded";
@@ -200,6 +229,7 @@ export type OpsHealthResponse = {
   load: OpsLoadStats;
   backup: OpsBackupStatus;
   database: OpsDatabaseSummary;
+  copyHealth?: OpsCopyHealth | null;
   workers: OpsWorkerHeartbeat[];
   operations: OperationStatus[];
   discoverySources?: OpsDiscoverySourceHealth[];
