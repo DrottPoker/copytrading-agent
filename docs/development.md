@@ -768,6 +768,28 @@ code:
 
 ## Copy operation regression checks
 
+Use the opt-in BTC entry matrix from the repository root on Windows.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra/run-integration-tests.ps1 -PaperBurst
+```
+
+The runner uses disposable Postgres and Redis. One delivery contains 10,
+44, 100 or 500 ordered BTC fills sharing a receipt time and one source.
+Each case uses 1, 3 or 6 identical accounts and a 20-second decision
+deadline. Market, source state, fees and
+depth are local fixtures. The measured path starts at the paper processor.
+Network and inbox delay, independent concurrent senders and production
+latency are outside this benchmark.
+
+Compare total processing time, SQL statements, receipt-to-decision p95,
+first-turn counts, p95 within-signal decision spread, outcome differences
+and rejection reasons. A fast run with many stale valuations does less
+work. The suite checks cardinality, opening counts, rotation, page counts
+and budgets for SQL statements and market reads. Wall time varies by host. The regular integration suite
+also checks interrupted delivery, exact replay, expired mark refresh and
+failure to refresh without relaxing risk checks.
+
 Use the isolated Compose test database and Redis described above. Run
 `python -m pytest -s tests/integration/test_copy_operations.py` from the backend
 with the same test-only environment. The Compose test server preloads

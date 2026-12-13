@@ -291,32 +291,48 @@ async def paper_source_net_loss_usd(
     now: datetime,
     mark_prices: dict[str, Decimal],
     missing: list[str] | None = None,
+    locked_account: PaperTradingAccount | None = None,
+    account_positions: list[PaperPosition] | None = None,
 ) -> Decimal | None:
     """Realized net loss on a source over the rolling window plus its unrealized loss."""
 
-    reset_at = await session.scalar(
-        select(PaperTradingAccount.balance_reset_at).where(PaperTradingAccount.key == account_key)
+    reset_at = (
+        locked_account.balance_reset_at
+        if locked_account is not None
+        else await session.scalar(
+            select(PaperTradingAccount.balance_reset_at).where(
+                PaperTradingAccount.key == account_key
+            )
+        )
     )
     since = max(now - PAPER_SOURCE_LOSS_WINDOW, reset_at or now - PAPER_SOURCE_LOSS_WINDOW)
-    realized = await session.scalar(
-        select(
-            func.coalesce(func.sum(PaperCopyFill.realized_pnl_usd - PaperCopyFill.fee_usd), ZERO)
-        ).where(
-            PaperCopyFill.account_key == account_key,
-            PaperCopyFill.source_wallet == source_wallet,
-            PaperCopyFill.action != "skip",
-            PaperCopyFill.filled_at.between(since, now),
-        )
+    fills = select(func.sum(PaperCopyFill.realized_pnl_usd - PaperCopyFill.fee_usd)).where(
+        PaperCopyFill.account_key == account_key,
+        PaperCopyFill.source_wallet == source_wallet,
+        PaperCopyFill.action != "skip",
+        PaperCopyFill.filled_at.between(since, now),
     )
-    positions = await session.scalars(
-        select(PaperPosition)
-        .execution_options(populate_existing=True)
-        .where(
-            PaperPosition.account_key == account_key,
-            PaperPosition.source_wallet == source_wallet,
-        )
+    payments = select(func.sum(PaperFundingPayment.amount_usd)).where(
+        PaperFundingPayment.account_key == account_key,
+        PaperFundingPayment.source_wallet == source_wallet,
+        PaperFundingPayment.funding_time.between(since, now),
     )
-    held = positions.all()
+    realized, funding = (
+        await session.execute(select(fills.scalar_subquery(), payments.scalar_subquery()))
+    ).one()
+    if account_positions is None:
+        held = list(
+            await session.scalars(
+                select(PaperPosition)
+                .execution_options(populate_existing=True)
+                .where(
+                    PaperPosition.account_key == account_key,
+                    PaperPosition.source_wallet == source_wallet,
+                )
+            )
+        )
+    else:
+        held = [p for p in account_positions if p.source_wallet == source_wallet]
     for position in held:
         if not mark_prices.get(position.coin):
             if missing is not None:
@@ -334,13 +350,6 @@ async def paper_source_net_loss_usd(
         ),
         ZERO,
     )
-    funding = await session.scalar(
-        select(func.sum(PaperFundingPayment.amount_usd)).where(
-            PaperFundingPayment.account_key == account_key,
-            PaperFundingPayment.source_wallet == source_wallet,
-            PaperFundingPayment.funding_time.between(since, now),
-        )
-    )
     return max(-(Decimal(realized or ZERO) + unrealized + (funding or ZERO)), ZERO)
 
 
@@ -354,6 +363,7 @@ async def paper_entry_risk_reason(
     now: datetime | None = None,
     equity_usd: Decimal | None = None,
     missing: list[str] | None = None,
+    account_positions: list[PaperPosition] | None = None,
 ) -> str | None:
     """Skip reason when a live loss limit would block this entry, tripping the account.
 
@@ -389,6 +399,8 @@ async def paper_entry_risk_reason(
             now=resolved_now,
             mark_prices=mark_prices,
             missing=missing,
+            locked_account=account if account_positions is not None else None,
+            account_positions=account_positions,
         )
         if loss is None:
             valuation_gap(account, "Incomplete source valuation", resolved_now)

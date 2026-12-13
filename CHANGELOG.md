@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-14
 
+### Paper entry bursts
+
+Engine `2026-12-14.2` groups realtime entry bursts, rotates the first
+evaluated account and refreshes expired risk quotes once outside locks.
+Reduce database round trips for portfolio and loss checks. Add an opt-in
+BTC burst matrix and interrupted delivery regression tests.
+
 ### Paper funding and decision diagnostics
 
 Engine `2026-12-14` adds independent pre-hour oracle sampling for held

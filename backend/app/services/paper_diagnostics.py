@@ -36,6 +36,7 @@ def diagnostics(fill: dict[str, Any]) -> dict[str, Any]:
         "signalId": fill.get("_signal_id"),
         "batch": fill.get("_batch_metrics"),
         "batchElapsedAtPartMs": fill.get("_part_offset"),
+        "accountTurn": fill.get("_account_turn"),
         "accountScopeMs": fill.get("_scope_ms"),
         "partMs": clock.snapshot() if clock else None,
         "valuation": fill.get("_valuation"),

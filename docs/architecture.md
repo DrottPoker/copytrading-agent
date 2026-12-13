@@ -1580,6 +1580,27 @@ cannot authorize a new entry once that time has been cleared. Existing
 positions can still close. Recovery checks only position IDs present before
 the source observation, so a replacement waits for the next pass.
 
+Realtime paper deliveries consisting entirely of single-part entries use
+ordered groups targeting at most 72 account decisions. The initial eligible
+account count is a sizing hint. Every group keeps all accounts for one fill
+together even when more than 72 accounts qualify. A group reads current
+inputs through the normal caches, locks accounts in key order and commits
+before the next one. Other workers can run between groups. If processing
+fails, retry the original delivery. Existing decision keys suppress booked
+parts. Mixed deliveries, flips, closes, recovery pages and retry sets retain
+their transaction boundaries. The decision deadline still uses source time.
+
+Evaluation starts at an offset derived from the first ordered signal's hash
+and rotates by one account per source fill across group boundaries. With
+stable membership each account leads once per cycle. The zero-based
+`diagnostics.accountTurn` measures evaluation order. Scoping and deduplication
+can leave gaps in the recorded turns. Account locks remain in key order.
+The initial lock check permits one refresh of expired risk quotes outside
+the transaction, then reacquires the locks. Entry checks still require
+fresh prices before and after the risk calculation. An account's locked
+portfolio supplies ownership, sizing and unrealized source loss for a
+single decision. Each decision reads it again to see earlier mutations.
+
 The session can retain objects across commits. A row lock alone leaves those
 objects stale. Locked reads of paper accounts and positions use
 `populate_existing` to refresh their values before applying changes.

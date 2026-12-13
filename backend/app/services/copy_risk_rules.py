@@ -217,28 +217,34 @@ async def loss_state_from_series(
     def since_scope(since: datetime | None) -> list[Any]:
         return scope if since is None else [*scope, recorded_at_column >= since]
 
-    async def rolling_loss(window: timedelta, since: datetime | None) -> Decimal:
+    def reference(window: timedelta, since: datetime | None) -> Any:
         in_scope = since_scope(since)
-        reference = await session.scalar(
+        previous = (
             select(value_column)
             .where(*in_scope, recorded_at_column <= now - window)
             .order_by(recorded_at_column.desc())
             .limit(1)
         )
-        if reference is None:
-            reference = await session.scalar(
-                select(value_column).where(*in_scope).order_by(recorded_at_column.asc()).limit(1)
-            )
-        if reference is None:
-            return ZERO
-        return performance_loss_pct(current, Decimal(reference))
+        first = select(value_column).where(*in_scope).order_by(recorded_at_column.asc()).limit(1)
+        return func.coalesce(previous.scalar_subquery(), first.scalar_subquery())
 
-    series_peak = await session.scalar(
-        select(func.max(value_column)).where(*since_scope(windows.drawdown_since))
-    )
+    # One statement keeps all three references on the same database snapshot.
+    series_peak, daily, weekly = (
+        await session.execute(
+            select(
+                select(func.max(value_column))
+                .where(*since_scope(windows.drawdown_since))
+                .scalar_subquery(),
+                reference(timedelta(days=1), windows.daily_since),
+                reference(timedelta(days=7), windows.weekly_since),
+            )
+        )
+    ).one()
     peak = max(Decimal(series_peak or ZERO), stored_peak or ZERO)
     return AccountLossState(
-        daily_loss_pct=await rolling_loss(timedelta(days=1), windows.daily_since),
-        weekly_loss_pct=await rolling_loss(timedelta(days=7), windows.weekly_since),
+        daily_loss_pct=performance_loss_pct(current, Decimal(daily)) if daily is not None else ZERO,
+        weekly_loss_pct=performance_loss_pct(current, Decimal(weekly))
+        if weekly is not None
+        else ZERO,
         drawdown_pct=performance_loss_pct(current, peak),
     )
