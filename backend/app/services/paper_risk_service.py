@@ -32,7 +32,7 @@ from app.db.models import (
     WatchedWallet,
 )
 from app.integrations.hyperliquid_client import HyperliquidClient
-from app.services.copy_policy import copy_policy_stamp
+from app.services.copy_policy import COPY_ENGINE_VERSION, copy_policy_stamp
 from app.services.copy_risk_rules import (
     DAILY_LOSS_RULE,
     DRAWDOWN_RULE,
@@ -290,6 +290,7 @@ async def paper_source_net_loss_usd(
     source_wallet: str,
     now: datetime,
     mark_prices: dict[str, Decimal],
+    missing: list[str] | None = None,
 ) -> Decimal | None:
     """Realized net loss on a source over the rolling window plus its unrealized loss."""
 
@@ -316,8 +317,11 @@ async def paper_source_net_loss_usd(
         )
     )
     held = positions.all()
-    if any(not mark_prices.get(p.coin) for p in held):
-        return None
+    for position in held:
+        if not mark_prices.get(position.coin):
+            if missing is not None:
+                missing.append(position.coin)
+            return None
     unrealized = sum(
         (
             position_pnl(
@@ -349,6 +353,7 @@ async def paper_entry_risk_reason(
     settings: Settings,
     now: datetime | None = None,
     equity_usd: Decimal | None = None,
+    missing: list[str] | None = None,
 ) -> str | None:
     """Skip reason when a live loss limit would block this entry, tripping the account.
 
@@ -383,6 +388,7 @@ async def paper_entry_risk_reason(
             source_wallet=source_wallet,
             now=resolved_now,
             mark_prices=mark_prices,
+            missing=missing,
         )
         if loss is None:
             valuation_gap(account, "Incomplete source valuation", resolved_now)
@@ -418,17 +424,28 @@ def valuation_gap(account: PaperTradingAccount, reason: str, now: datetime) -> N
     account.valuation_issue_since = account.valuation_issue_since or now
 
 
-def missing_mark_reason(coins: set[str], quotes: dict[str, RiskQuote], ttl: float) -> str | None:
-    now = datetime.now(UTC)
+def mark_issue(
+    coins: set[str], quotes: dict[str, RiskQuote], ttl: float, now: datetime
+) -> tuple[str, str, str] | None:
     for coin in sorted(coins):
         q = quotes.get(coin)
         if q is None or q.mark is None:
-            return f"Missing mark for {coin}"
+            return (
+                coin,
+                "missing_quote" if q is None else "missing_mark",
+                f"Missing mark for {coin}",
+            )
         if not q.fresh(now, ttl):
-            return f"Stale mark for {coin}"
+            reason = "stale_mark" if q.valid_timestamps(now) else "invalid_timestamps"
+            return coin, reason, f"Stale mark for {coin}"
         if not q.tiers:
-            return f"Missing maintenance tiers for {coin}"
+            return coin, "missing_tiers", f"Missing maintenance tiers for {coin}"
     return None
+
+
+def missing_mark_reason(coins: set[str], quotes: dict[str, RiskQuote], ttl: float) -> str | None:
+    issue = mark_issue(coins, quotes, ttl, datetime.now(UTC))
+    return issue[2] if issue else None
 
 
 def paper_entry_exposure(
@@ -466,6 +483,8 @@ def paper_marked_equity(
     account: PaperTradingAccount,
     positions: Iterable[PaperPosition],
     mark_prices: dict[str, Decimal],
+    *,
+    missing: list[str] | None = None,
 ) -> Decimal | None:
     """Cash plus unrealized PnL; None when a position has no price."""
 
@@ -473,6 +492,8 @@ def paper_marked_equity(
     for position in positions:
         price = mark_prices.get(position.coin)
         if price is None or not price.is_finite() or price <= ZERO:
+            if missing is not None:
+                missing.append(position.coin)
             return None
         unrealized += position_pnl(
             side=position.side,
@@ -785,6 +806,7 @@ async def liquidate_paper_position(
             realized_pnl_usd=realized_pnl,
             filled_at=now,
             raw_payload={
+                "diagnostics": {"engineVersion": COPY_ENGINE_VERSION},
                 "originPolicy": position.origin_policy,
                 "trace": {"simulatedAt": datetime.now(UTC).isoformat()},
                 "requestedSize": str(execution.requested_size if execution else size),

@@ -5,8 +5,9 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import batched
+from time import monotonic_ns
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, and_, delete, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -134,6 +135,7 @@ from app.services.market_fees import (
 )
 from app.services.market_price_cache import MarketPriceCache
 from app.services.paper_attribution import boundary
+from app.services.paper_diagnostics import StageClock, diagnostics, signal_id, valuation
 from app.services.paper_execution_simulator import (
     IocFill,
     OrderBook,
@@ -180,7 +182,7 @@ from app.services.paper_risk_service import (
     apply_account_realized_result,
     clear_paper_account_exit_only,
     liquidation_markets,
-    missing_mark_reason,
+    mark_issue,
     paper_account_loss_state,
     paper_entry_exposure,
     paper_entry_risk_reason,
@@ -1868,6 +1870,8 @@ async def process_paper_copy_fills(
             )
 
     normalized_source_wallet = source_wallet.lower()
+    batch_start = monotonic_ns()
+    batch = StageClock("allocation")
     allocations = await copy_allocations(
         session,
         settings=resolved_settings,
@@ -1899,12 +1903,16 @@ async def process_paper_copy_fills(
 
     # Release allocation writes before pricing. Load mutable accounts only after pricing.
     await session.commit()
+    batch.advance("parallelInputs")
+    source_clock = PricingClock()
     source_account_states_task = asyncio.create_task(
-        load_source_account_states(
-            client=client,
-            source_wallet=normalized_source_wallet,
-            fills=fills,
-            cache=source_state_cache,
+        source_clock.measure(
+            load_source_account_states(
+                client=client,
+                source_wallet=normalized_source_wallet,
+                fills=fills,
+                cache=source_state_cache,
+            )
         )
     )
     pricing_clock = PricingClock()
@@ -1922,9 +1930,11 @@ async def process_paper_copy_fills(
         source_account_states_task,
         market_prices_task,
     )
+    batch.advance("fees")
     fill_coins = {str(fill.get("coin") or "") for fill in fills}
     fee_terms = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, fill_coins)
 
+    batch.advance("positionMarkets")
     # Network reads finish before the locks below, so they never hold account rows.
     # Entries size against equity and exposure at mark, so every open market needs a price.
     needs_marks = any(
@@ -1934,6 +1944,7 @@ async def process_paper_copy_fills(
         set(await session.scalars(select(PaperPosition.coin).distinct())) if needs_marks else set()
     )
     await session.commit()
+    batch.advance("quotes")
     quote_cache = price_cache.risk_quotes if price_cache else QuoteCache()
     risk_quotes = (
         await quote_cache.fetch(
@@ -1944,6 +1955,7 @@ async def process_paper_copy_fills(
         if needs_marks
         else {}
     )
+    batch.advance("booksAndLocks")
     accounts, order_books = await lock_source_with_books(
         session,
         client=client,
@@ -1951,6 +1963,7 @@ async def process_paper_copy_fills(
         coins=fill_coins,
         settings=resolved_settings,
     )
+    batch.advance("prepareAccounts")
     first_observed_at = await load_paper_first_observations(
         session,
         source_wallet=normalized_source_wallet,
@@ -2006,10 +2019,20 @@ async def process_paper_copy_fills(
     completed = page.recorded if recovery_page else set()
     seen: set[str] = set()
     followups: list[PaperCopyFill] = []
+    batch_metrics = {
+        "id": uuid4().hex,
+        "size": len(fills),
+        "stagesMs": batch.snapshot(),
+        "sourceStateMs": source_clock.elapsed_ms,
+        "pricingMs": pricing_clock.elapsed_ms,
+    }
     for fill in sorted_source_fills(fills):
         external_id = str(fill.get("externalFillId") or "")
         fill = dict(
             fill,
+            _batch_metrics=batch_metrics,
+            _signal_id=signal_id(normalized_source_wallet, external_id),
+            _batch_start=batch_start,
             # A repeated ID may have just been written by this transaction.
             _decision_page=None if external_id in seen else page,
             _paper_path="retry"
@@ -2066,16 +2089,20 @@ async def process_paper_copy_fills(
             source_state_skip_reason = source_account_state.entry_block(str(fill.get("coin") or ""))
 
         fill_first_observed_at = first_observed_at.get(str(fill.get("externalFillId") or ""))
+        source_fill = fill
         for account in accounts:
+            scope_start = monotonic_ns()
             scope = await paper_fill_copy_scope(
                 session,
                 account=account,
                 source_wallet=normalized_source_wallet,
-                fill=fill,
+                fill=source_fill,
                 first_observed_at=fill_first_observed_at,
                 source_selected_at=source_selected_at,
             )
+            scope_ms = (monotonic_ns() - scope_start) / 1e6
             for part in parts:
+                fill = start_part(source_fill, scope_ms)
                 decision_key = (account.key, external_id, part.sequence_index)
                 if decision_key in completed:
                     continue
@@ -4088,6 +4115,9 @@ async def apply_paper_fill_part(
             _retry_started_at=existing_fill.retry_started_at,
             _retry_size=existing_fill.retry_size,
         )
+        previous = (existing_fill.raw_payload or {}).get("diagnostics") or {}
+        if previous.get("signalId"):
+            fill["_signal_id"] = previous["signalId"]
         if existing_fill.action == "reduce":
             # Never replace a booked fill. The remainder is a new IOC attempt.
             fill["externalFillId"] = f"ioc-retry:{existing_fill.id}"
@@ -4149,6 +4179,10 @@ async def apply_open_part(
     risk_quotes: dict[str, RiskQuote] | None = None,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
+    if "_part_clock" not in fill:
+        fill = start_part(fill)
+    clock: StageClock = fill["_part_clock"]
+    clock.advance("positions")
     coin = str(fill.get("coin") or "")
     source_leverage = resolve_coin_decimal(source_leverages, coin)
     if source_leverage is not None and not source_leverage.is_finite():
@@ -4257,6 +4291,7 @@ async def apply_open_part(
         position=position,
         other_source_positions=other_source_positions,
     )
+    clock.advance("valuation")
     resolved_mark_prices = mark_prices or {}
     account_positions = list(
         (
@@ -4270,10 +4305,19 @@ async def apply_open_part(
     # Live sizes against the exchange's account value and position values, both at mark.
     ttl = settings.trading_copy_market_price_cache_stale_seconds
     required = {p.coin for p in account_positions} | {coin}
+
+    def check_marks(quotes: dict[str, RiskQuote], stage: str) -> bool:
+        now = datetime.now(UTC)
+        issue = mark_issue(required, quotes, ttl, now)
+        if issue is None:
+            return True
+        market, reason, message = issue
+        fill["_valuation"] = valuation(reason, stage, market, quotes.get(market), now, ttl)
+        valuation_gap(account, message, now)
+        return False
+
     if risk_quotes is not None:
-        gap = missing_mark_reason(required, risk_quotes, ttl)
-        if gap:
-            valuation_gap(account, gap, datetime.now(UTC))
+        if not check_marks(risk_quotes, "before_risk"):
             return await skip("paper_valuation_unavailable")
         token = risk_quotes[coin].collateral_token
         if (
@@ -4281,13 +4325,31 @@ async def apply_open_part(
             and source_account_state
             and token != source_account_state.collateral_token
         ):
-            valuation_gap(account, f"Collateral mismatch for {coin}", datetime.now(UTC))
+            now = datetime.now(UTC)
+            fill["_valuation"] = valuation(
+                "collateral_mismatch", "before_risk", coin, risk_quotes[coin], now, ttl
+            )
+            valuation_gap(account, f"Collateral mismatch for {coin}", now)
             return await skip("paper_valuation_unavailable")
         resolved_mark_prices = fresh_marks(risk_quotes, ttl)
-    equity_usd = paper_marked_equity(account, account_positions, resolved_mark_prices)
+    missing: list[str] = []
+    equity_usd = paper_marked_equity(
+        account, account_positions, resolved_mark_prices, missing=missing
+    )
     if equity_usd is None:
-        valuation_gap(account, "Incomplete mark coverage", datetime.now(UTC))
+        now = datetime.now(UTC)
+        if missing:
+            fill["_valuation"] = valuation(
+                "incomplete_equity",
+                "equity",
+                missing[0],
+                (risk_quotes or {}).get(missing[0]),
+                now,
+                ttl,
+            )
+        valuation_gap(account, "Incomplete mark coverage", now)
         return await skip("paper_valuation_unavailable")
+    clock.advance("risk")
     risk_reason = await paper_entry_risk_reason(
         session,
         account=account,
@@ -4295,11 +4357,21 @@ async def apply_open_part(
         mark_prices=resolved_mark_prices,
         settings=settings,
         equity_usd=equity_usd,
+        missing=missing,
     )
+    if missing:
+        fill["_valuation"] = valuation(
+            "incomplete_source",
+            "risk",
+            missing[0],
+            (risk_quotes or {}).get(missing[0]),
+            datetime.now(UTC),
+            ttl,
+        )
     if risk_reason is not None:
         return await skip(risk_reason)
-    if risk_quotes is not None and (gap := missing_mark_reason(required, risk_quotes, ttl)):
-        valuation_gap(account, gap, datetime.now(UTC))
+    clock.advance("recheck")
+    if risk_quotes is not None and not check_marks(risk_quotes, "after_risk"):
         return await skip("paper_valuation_unavailable")
 
     if risk_quotes is not None and settings.paper_copy_liquidation_enabled:
@@ -4312,6 +4384,7 @@ async def apply_open_part(
         if due:
             valuation_gap(account, f"Liquidation pending for {min(due)}", datetime.now(UTC))
             return await skip("paper_liquidation_pending")
+    clock.advance("policy")
     decision = decide_entry(
         fill=fill,
         part=sizing_part,
@@ -4367,6 +4440,7 @@ async def apply_open_part(
     paper_decision(fill)
     if decision_expired(fill, settings):
         return await skip("decision_deadline_exceeded", execution_context)
+    clock.advance("simulation")
     book_fill = await consume_paper_book(
         session,
         order_book,
@@ -4380,6 +4454,7 @@ async def apply_open_part(
     )
     if book_fill is None or book_fill.average_price is not None:
         fill["_executed_trace"] = paper_trace(fill, executed=True)
+    clock.advance("record")
     if book_fill is not None:
         if book_fill.average_price is None:
             return await skip(
@@ -4518,6 +4593,10 @@ async def apply_close_part(
     order_book: OrderBook | None = None,
     fee_terms: Mapping[str, MarketFeeTerms] | None = None,
 ) -> CopyBatchResult:
+    if "_part_clock" not in fill:
+        fill = start_part(fill)
+    clock: StageClock = fill["_part_clock"]
+    clock.advance("positions")
     coin = str(fill.get("coin") or "")
     rules = account_experiment_rules(account)
     if rules and rules.wait_for_minimum:
@@ -4582,6 +4661,7 @@ async def apply_close_part(
         available = max(ZERO, available - (reserved or ZERO))
     if retry_size is not None:
         available = min(available, retry_size)
+    clock.advance("policy")
     decision = decide_close(
         fill=fill,
         part=replace(part, close_ratio=ONE) if retry_size is not None else part,
@@ -4628,6 +4708,7 @@ async def apply_close_part(
     close_size = decision.close_size
     fill = dict(fill, _requested_size=close_size)
     paper_decision(fill)
+    clock.advance("simulation")
     book_fill = await consume_paper_book(
         session,
         order_book,
@@ -4640,6 +4721,7 @@ async def apply_close_part(
     )
     if book_fill is None or book_fill.average_price is not None:
         fill["_executed_trace"] = paper_trace(fill, executed=True)
+    clock.advance("record")
     if book_fill is not None:
         if book_fill.average_price is None:
             return await skip(
@@ -4833,6 +4915,17 @@ async def record_batch_skip(
     return CopyBatchResult(skipped_fills=skipped)
 
 
+def start_part(fill: dict[str, Any], scope_ms: float | None = None) -> dict[str, Any]:
+    start = fill.get("_batch_start")
+    return dict(
+        fill,
+        _scope_ms=scope_ms,
+        _valuation=None,
+        _part_clock=StageClock("admission"),
+        _part_offset=(monotonic_ns() - start) / 1e6 if start is not None else None,
+    )
+
+
 async def record_skip_for_accounts(
     session: AsyncSession,
     *,
@@ -4855,7 +4948,7 @@ async def record_skip_for_accounts(
             session,
             account=account,
             allocation=allocation,
-            fill=fill,
+            fill=start_part(fill),
             part=part,
             source_perp_equity=ZERO,
             reason=reason,
@@ -4881,6 +4974,9 @@ async def record_skip(
     book_fill: IocFill | None = None,
     pending: Opening | None = None,
 ) -> CopyBatchResult:
+    clock: StageClock | None = fill.get("_part_clock")
+    if clock:
+        clock.advance("skipRecord")
     source_fill_id = str(fill.get("externalFillId") or "")
     if not source_fill_id:
         return CopyBatchResult(skipped_fills=1)
@@ -4988,6 +5084,11 @@ def paper_copy_fill(
         part.source_notional_usd / source_perp_equity if source_perp_equity > ZERO else None
     )
     stamp = copy_policy_stamp(settings, account_experiment_rules(account))
+    if "_signal_id" not in fill and "_part_clock" in fill:
+        fill = dict(
+            fill,
+            _signal_id=signal_id(allocation.source_wallet, str(fill.get("externalFillId") or "")),
+        )
     depth = fill.get("_depth")
     activation = paper_copy_activation(account, source_selected_at=fill.get("_selected_at"))
     return PaperCopyFill(
@@ -5018,6 +5119,7 @@ def paper_copy_fill(
         skipped_reason=skipped_reason,
         filled_at=fill_datetime(fill),
         raw_payload={
+            "diagnostics": diagnostics(fill),
             "trace": fill.get("_executed_trace") or paper_trace(fill, executed=action != "skip"),
             "originPolicy": fill.get("_origin"),
             "research": {
