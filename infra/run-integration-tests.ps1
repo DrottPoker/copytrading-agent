@@ -1,5 +1,6 @@
 param(
-    [switch]$KeepServices
+    [switch]$KeepServices,
+    [switch]$PaperBurst
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,7 +42,11 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Alembic migration failed."
         }
-        & $python -m pytest tests -m integration -q -rxX
+        if ($PaperBurst) {
+            & $python -m pytest tests/integration/paper_burst.py -q -s --tb=short
+        } else {
+            & $python -m pytest tests -m integration -q -rxX
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "Integration tests failed."
         }

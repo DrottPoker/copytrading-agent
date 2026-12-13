@@ -27,6 +27,7 @@ from .test_paper_copy_activation import (  # noqa: F401
     position,
     seed,
     settings,
+    source_fill,
 )
 from .test_paper_liquidity import process, reduction
 
@@ -317,3 +318,110 @@ async def test_paper_dashboard_keeps_positions_without_a_simulation_clock(
             "ETH": 450,
         }
         assert len(payload["accounts"]) == 1
+
+
+@pytest.mark.usefixtures("copy_market")
+async def test_entry_pages_survive_interruption_without_double_booking(
+    integration_sessionmaker: Sessions, monkeypatch
+):
+    async with integration_sessionmaker() as session:
+        await seed(session, account(key="trial_b"), account(key="trial_a"))
+    monkeypatch.setattr(paper, "ENTRY_PAGE_DECISIONS", 6)
+    now = datetime.now(UTC)
+    fills = [source_fill(str(i), at=now, start_position=str(i)) for i in reversed(range(7))]
+    original = paper.QuoteCache.fetch
+    calls = 0
+
+    async def interrupted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("interrupted")
+        return await original(*args, **kwargs)
+
+    async def run():
+        async with integration_sessionmaker() as session:
+            return await paper.process_paper_copy_fills(
+                session,
+                source_wallet=SOURCE,
+                fills=fills,
+                first_observed_at_by_fill_id={f["externalFillId"]: now for f in fills},
+                settings=settings(),
+                client=object(),
+                fee_schedule=NoFees(),
+            )
+
+    monkeypatch.setattr(paper.QuoteCache, "fetch", interrupted)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await run()
+    async with integration_sessionmaker() as session:
+        ids = list(await session.scalars(select(PaperCopyFill.source_fill_id)))
+        assert sorted(ids) == ["0"] * 3 + ["1"] * 3
+
+    result = await run()
+    assert result.processed_fills + result.skipped_fills == 15
+    assert result.accounts_updated <= 3
+    assert (await run()).processed_fills == 0
+    async with integration_sessionmaker() as session:
+        rows = list(await session.scalars(select(PaperCopyFill)))
+        assert len(rows) == len({(r.account_key, r.source_fill_id) for r in rows}) == 21
+        assert sum(r.action == "open" for r in rows) == 3
+        first = []
+        for i in range(7):
+            group = [r for r in rows if r.source_fill_id == str(i)]
+            assert len({(r.action, r.skipped_reason, r.size) for r in group}) == 1
+            traces = [r.raw_payload["diagnostics"] for r in group]
+            assert len({t["batch"]["id"] for t in traces}) == 1
+            assert sorted(t["accountTurn"] for t in traces) == [0, 1, 2]
+            first.append(
+                next(
+                    r.account_key
+                    for r, t in zip(group, traces, strict=True)
+                    if not t["accountTurn"]
+                )
+            )
+        assert len(set(first[:3])) == 3
+        assert first[:4] == first[3:]
+
+
+@pytest.mark.usefixtures("copy_market")
+@pytest.mark.parametrize("available", [True, False])
+async def test_expired_mark_refreshes_once_outside_locks(
+    integration_sessionmaker: Sessions, monkeypatch, available
+):
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        original = paper.QuoteCache.fetch
+        calls = 0
+
+        async def stale(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            assert not session.in_transaction()
+            quotes = await original(*args, **kwargs)
+            if calls == 1:
+                return {
+                    "BTC": replace(
+                        quotes["BTC"], requested_at=datetime.now(UTC) - timedelta(minutes=1)
+                    )
+                }
+            return quotes if available else {}
+
+        monkeypatch.setattr(paper.QuoteCache, "fetch", stale)
+        now = datetime.now(UTC)
+        await paper.process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=[source_fill("1", at=now)],
+            first_observed_at_by_fill_id={"1": now},
+            settings=settings(),
+            client=object(),
+            fee_schedule=NoFees(),
+        )
+        assert calls == 2
+        row = await session.scalar(select(PaperCopyFill))
+        if available:
+            assert row.action == "open"
+        else:
+            assert row.skipped_reason == "paper_valuation_unavailable"
+            assert row.raw_payload["diagnostics"]["valuation"]["reason"] == "stale_mark"
