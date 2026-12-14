@@ -129,6 +129,7 @@ export function SourcesPanel({
                   <td>
                     <Link
                       href={`/wallets/${source.sourceWallet}`}
+                      prefetch={false}
                       className="block max-w-[11.875rem] truncate font-medium hover:underline"
                       title={source.sourceWallet}
                     >

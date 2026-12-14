@@ -20,6 +20,7 @@ import {
   StatusDot,
 } from "@/components/ui/primitives";
 import { fundingDetail } from "@/lib/attention";
+import { frontendConfig } from "@/lib/config";
 import { cx } from "@/lib/cx";
 import {
   formatDateTime,
@@ -106,7 +107,9 @@ export function TradingWorkspace({
   const [performanceError, setPerformanceError] = useState<string | null>(null);
   const [connection, setConnection] = useState<"live" | "refreshing" | "offline">("live");
   const [lastRefreshAt, setLastRefreshAt] = useState<Date | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string | null>(initialAccountKey);
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    initialAccountKey ?? (research ? initialSummary.detailAccountKey ?? null : null),
+  );
   const [action, setAction] = useState<AccountAction | null>(null);
   const [closingPositionId, setClosingPositionId] = useState<string | null>(null);
   const [closingSource, setClosingSource] = useState<string | null>(null);
@@ -126,9 +129,6 @@ export function TradingWorkspace({
   );
   const selectedPaperKey = selected?.accountType === "paper" ? selected.key : null;
   const selectedPaperKeyRef = useRef(selectedPaperKey);
-  useEffect(() => {
-    selectedPaperKeyRef.current = selectedPaperKey;
-  }, [selectedPaperKey]);
 
   // Restore the last selected account and an unfinished create form after the first render.
   useEffect(() => {
@@ -161,19 +161,27 @@ export function TradingWorkspace({
     window.history.replaceState(null, "", url.toString());
   }, []);
 
+  const summaryRequest = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
+    summaryRequest.current?.abort();
+    const controller = new AbortController();
+    summaryRequest.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), frontendConfig.serverApiTimeoutMs);
     setConnection("refreshing");
     try {
       const [paper, live] = await Promise.allSettled([
         apiRequest<PaperTradingSummaryResponse>("/paper-trading", {
+          signal: controller.signal,
           params: {
-            closed_trade_limit: research ? SUMMARY_LIMIT : 1,
+            view: research ? "research" : undefined,
+            account: selectedPaperKeyRef.current,
             recent_fill_limit: research ? SUMMARY_LIMIT : 1,
             include_market_prices: research,
           },
         }),
-        research ? null : apiRequest<TradingAccountsResponse>("/trading/accounts"),
+        research ? null : apiRequest<TradingAccountsResponse>("/trading/accounts", { signal: controller.signal }),
       ]);
+      if (summaryRequest.current !== controller) return;
       if (paper.status === "fulfilled") setSummary(paper.value);
       if (live.status === "fulfilled" && live.value) setTradingAccounts(live.value);
       if (paper.status === "rejected" || live.status === "rejected") {
@@ -182,19 +190,32 @@ export function TradingWorkspace({
       }
       setLastRefreshAt(new Date());
       setConnection("live");
-    } catch {
-      setConnection("offline");
+    } finally {
+      window.clearTimeout(timeout);
+      if (summaryRequest.current === controller) summaryRequest.current = null;
     }
   }, [research]);
 
+  const detailsPending = Boolean(
+    selectedPaperKey && summary.detailAccountKey && summary.detailAccountKey !== selectedPaperKey,
+  );
+
   useEffect(() => {
+    const switched = selectedPaperKeyRef.current !== selectedPaperKey;
+    selectedPaperKeyRef.current = selectedPaperKey;
+    // The server sends open positions without waiting for exchange quotes.
+    if (selectedPaperKey && (switched || initialSummary.positions.length)) void refresh();
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refresh();
-      }
+      if (document.visibilityState === "visible" && !summaryRequest.current) void refresh();
     }, REFRESH_MS);
-    return () => window.clearInterval(intervalId);
-  }, [refresh]);
+    return () => {
+      window.clearInterval(intervalId);
+      summaryRequest.current?.abort();
+      summaryRequest.current = null;
+    };
+  }, [initialSummary, refresh, selectedPaperKey]);
+
+  const performanceRequest = useRef<AbortController | null>(null);
 
   /** Loads equity history and round trips of the selected paper account; answers for another account are dropped. */
   const refreshPerformance = useCallback(async () => {
@@ -202,19 +223,30 @@ export function TradingWorkspace({
     if (!key) {
       return;
     }
+    performanceRequest.current?.abort();
+    const controller = new AbortController();
+    performanceRequest.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), frontendConfig.serverApiTimeoutMs);
     try {
       const payload = await apiRequest<PaperAccountPerformanceResponse>(
         `/paper-trading/accounts/${encodeURIComponent(key)}/performance`,
-        { fallback: "Performance could not be loaded", params: { closed_trade_limit: CLOSED_TRADE_LIMIT } },
+        {
+          fallback: "Performance could not be loaded",
+          params: { closed_trade_limit: CLOSED_TRADE_LIMIT },
+          signal: controller.signal,
+        },
       );
-      if (selectedPaperKeyRef.current === key) {
+      if (selectedPaperKeyRef.current === key && performanceRequest.current === controller) {
         setPaperPerformance(payload);
         setPerformanceError(null);
       }
     } catch (error) {
-      if (selectedPaperKeyRef.current === key) {
+      if (selectedPaperKeyRef.current === key && performanceRequest.current === controller) {
         setPerformanceError(errorMessage(error, "Performance could not be loaded."));
       }
+    } finally {
+      window.clearTimeout(timeout);
+      if (performanceRequest.current === controller) performanceRequest.current = null;
     }
   }, []);
 
@@ -222,15 +254,18 @@ export function TradingWorkspace({
     if (!selectedPaperKey) {
       return;
     }
-    selectedPaperKeyRef.current = selectedPaperKey;
     setPerformanceError(null);
     void refreshPerformance();
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !performanceRequest.current) {
         void refreshPerformance();
       }
     }, PERFORMANCE_REFRESH_MS);
-    return () => window.clearInterval(intervalId);
+    return () => {
+      window.clearInterval(intervalId);
+      performanceRequest.current?.abort();
+      performanceRequest.current = null;
+    };
   }, [refreshPerformance, selectedPaperKey]);
 
   /** Runs a mutation, applies a returned paper summary directly, and refreshes everything else. */
@@ -801,23 +836,32 @@ export function TradingWorkspace({
             busy={action !== null || closingPositionId !== null}
           />
 
-          <SourcesPanel
-            accountType={view.accountType}
-            closingSource={closingSource}
-            onCloseSource={(source) => void closeSource(source)}
-            sources={view.sources}
-          />
+          {detailsPending ? (
+            <div role="status" className="flex items-center gap-2 rounded-xl border border-line bg-surface p-4 text-sm text-fg-2">
+              <Spinner />
+              {connection === "offline" ? "Account details unavailable, retrying" : "Loading copy sources and history"}
+            </div>
+          ) : (
+            <>
+              <SourcesPanel
+                accountType={view.accountType}
+                closingSource={closingSource}
+                onCloseSource={(source) => void closeSource(source)}
+                sources={view.sources}
+              />
 
-          <HistoryPanel
-            accountKey={view.accountKey}
-            accountType={view.accountType}
-            cashFlowsVersion={view.cashFlowsVersion}
-            closedTradeTotal={performance?.tradeStats.tradeCount}
-            closedTrades={view.closedTrades}
-            decisions={decisions}
-            executions={view.executions}
-            sourceHistory={sourceHistory}
-          />
+              <HistoryPanel
+                accountKey={view.accountKey}
+                accountType={view.accountType}
+                cashFlowsVersion={view.cashFlowsVersion}
+                closedTradeTotal={performance?.tradeStats.tradeCount}
+                closedTrades={view.closedTrades}
+                decisions={decisions}
+                executions={view.executions}
+                sourceHistory={sourceHistory}
+              />
+            </>
+          )}
 
           <AccountDetailsPanel
             allocationUsd={paperAllocationUsd}

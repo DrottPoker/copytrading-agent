@@ -375,7 +375,7 @@ function CandidateRow({ candidate }: { candidate: DiscoveryCandidate }) {
     <tr>
       <td>
         {candidate.status === "promoted" ? (
-          <Link href={`/wallets/${candidate.walletAddress}`} className="block max-w-[12.5rem] truncate font-medium hover:underline">
+          <Link href={`/wallets/${candidate.walletAddress}`} prefetch={false} className="block max-w-[12.5rem] truncate font-medium hover:underline">
             {name || candidate.walletAddress}
           </Link>
         ) : name ? (

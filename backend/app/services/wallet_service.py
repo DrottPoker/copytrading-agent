@@ -1,14 +1,61 @@
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.db.models import WalletScore, WatchedWallet
-from app.schemas.wallet import WalletCreate, WalletUpdate, normalize_wallet_address
+from app.schemas.wallet import WalletCreate, WalletOverview, WalletUpdate, normalize_wallet_address
+from app.services.realtime_subscription_state_service import (
+    load_realtime_subscription_state,
+    realtime_subscription_stale_after_seconds,
+)
 from app.services.wallet_cleanup_service import delete_wallet_related_rows
 from app.services.wallet_labels import ensure_wallet_label_free
 
 
 class WalletNotFoundError(Exception):
     pass
+
+
+async def get_wallet_overview(session: AsyncSession, *, settings: Settings) -> WalletOverview:
+    """Pool totals and subscriptions without account history or a database-wide report."""
+    # Match the database report's fill estimate and all-wallet polling counters.
+    result = await session.execute(
+        text("""
+        with counts as (
+            select coalesce(sum(fill_count), 0) as synced,
+                   count(*) filter (where fill_count > 0) as wallets_with_history
+            from source_trade_sync_states
+        )
+        select now() as measured_at,
+               count(*) filter (where w.archived_at is null) as pool,
+               count(*) filter (where w.archived_at is not null) as archived,
+               count(*) filter (where w.archived_at is null and w.enabled) as enabled,
+               count(s.id) filter (where w.archived_at is null) as scored,
+               count(*) filter (where w.archived_at is null and s.score >= 70) as strong,
+               count(*) filter (where w.last_polled_at is null
+                   or w.last_polled_at < now() - interval '24 hours') as stale_24h,
+               count(*) filter (where w.last_polled_at is null) as unpolled,
+               greatest((select synced from counts),
+                        (select n_live_tup from pg_stat_user_tables
+                         where schemaname = 'public' and relname = 'wallet_fills')
+               ) as estimated_fills,
+               (select wallets_with_history from counts) as wallets_with_history
+        from watched_wallets w
+        left join wallet_scores s on s.wallet_address = w.address
+    """)
+    )
+    realtime = await load_realtime_subscription_state(
+        session,
+        stale_after_seconds=realtime_subscription_stale_after_seconds(
+            settings.realtime_subscription_refresh_seconds
+        ),
+    )
+    return WalletOverview(
+        **result.mappings().one(),
+        top_wallet_count=settings.trading_copy_top_wallet_count,
+        desired_wallets=list(realtime.desired_wallets),
+        monitored_wallets=sorted(realtime.monitored_wallets),
+    )
 
 
 async def list_wallets(

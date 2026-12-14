@@ -47,7 +47,9 @@ export function JobsPanel({
   useEffect(() => {
     const controller = new AbortController();
     const intervalId = window.setInterval(
-      () => void refresh(controller.signal),
+      () => {
+        if (document.visibilityState === "visible") void refresh(controller.signal);
+      },
       anyRunning ? 2000 : frontendConfig.operationStatusPollMs,
     );
     return () => {

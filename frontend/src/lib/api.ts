@@ -19,6 +19,7 @@ import type {
   Wallet,
   WalletFillListResponse,
   WalletListResponse,
+  WalletOverview,
   WalletScoreDetail,
   WalletStats,
 } from "@/types/wallet";
@@ -206,11 +207,22 @@ export async function getDiscoveryRuns(limit = 25): Promise<DiscoveryImportRunLi
   }
 }
 
+export async function getWalletOverview(): Promise<WalletOverview | null> {
+  try {
+    const response = await backendGet(`${getApiBaseUrl()}/wallets/overview`);
+    return response.ok ? (await response.json()) as WalletOverview : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getWallets({
   archived = false,
+  limit,
   query,
-}: { archived?: boolean; query?: string } = {}): Promise<WalletListResponse> {
+}: { archived?: boolean; limit?: number; query?: string } = {}): Promise<WalletListResponse> {
   const params = new URLSearchParams();
+  if (limit) params.set("limit", String(limit));
   if (query?.trim()) {
     params.set("q", query.trim());
   }
@@ -373,6 +385,8 @@ export async function getOperationStatuses(): Promise<OperationStatusListRespons
 }
 
 type PaperTradingSummaryOptions = {
+  view?: "full" | "overview" | "research";
+  account?: string | null;
   includeMarketPrices?: boolean;
   recentFillLimit?: number;
   refreshAllocations?: boolean;
@@ -383,6 +397,8 @@ export async function getPaperTradingSummary(
 ): Promise<PaperTradingSummaryResponse> {
   try {
     const url = new URL(`${getApiBaseUrl()}/paper-trading`);
+    if (options.view) url.searchParams.set("view", options.view);
+    if (options.account) url.searchParams.set("account", options.account);
     if (options.recentFillLimit) {
       url.searchParams.set("recent_fill_limit", String(options.recentFillLimit));
     }

@@ -12,6 +12,7 @@ from app.db.models import (
     PaperAccountEquitySnapshot,
     PaperCopyFill,
     PaperFundingPayment,
+    PaperPosition,
     PaperTradingAccount,
     WatchedWallet,
 )
@@ -317,6 +318,61 @@ async def test_summary_limits_recent_fills_per_account(
     performance = {(row.account_key, row.source_wallet): row for row in summary.wallet_performance}
     assert performance[(ACCOUNT, SOURCE_A)].net_realized_pnl_usd == Decimal("14.18")
     assert performance[(OTHER_ACCOUNT, SOURCE_A)].net_realized_pnl_usd == Decimal("-1")
+
+
+@pytest.mark.asyncio
+async def test_dashboard_views_keep_balances_and_scope_heavy_history(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed_history(session)
+        session.add(account(OTHER_ACCOUNT))
+        await session.flush()
+        session.add(fill("open", minutes=1, account_key=OTHER_ACCOUNT, size="1", notional="10"))
+        session.add(
+            PaperPosition(
+                account_key=OTHER_ACCOUNT,
+                source_wallet=SOURCE_A,
+                coin="BTC",
+                side="long",
+                size=Decimal("1"),
+                entry_price=Decimal("10"),
+                notional_usd=Decimal("10"),
+                opened_at=RESET_AT,
+            )
+        )
+        await session.commit()
+        config = settings()
+        full = await get_paper_trading_summary(
+            session, settings=config, include_market_prices=False
+        )
+        overview = await get_paper_trading_summary(
+            session, settings=config, include_market_prices=False, view="overview"
+        )
+        assert overview.accounts == full.accounts
+        assert overview.market_data_status == full.market_data_status
+        assert overview.realtime_monitoring == full.realtime_monitoring
+        assert not overview.positions and not overview.allocations
+        assert not overview.recent_fills and not overview.wallet_performance
+        for requested in (None, ACCOUNT, OTHER_ACCOUNT, "archived"):
+            result = await get_paper_trading_summary(
+                session,
+                settings=config,
+                include_market_prices=False,
+                view="research",
+                account_key=requested,
+            )
+            key = requested if requested in (ACCOUNT, OTHER_ACCOUNT) else full.accounts[0].key
+            assert result.detail_account_key == key
+            assert result.accounts == full.accounts
+            assert result.positions == full.positions
+            assert result.allocations == full.allocations
+            assert result.recent_fills == [
+                row for row in full.recent_fills if row.account_key == key
+            ]
+            assert result.wallet_performance == [
+                row for row in full.wallet_performance if row.account_key == key
+            ]
 
 
 @pytest.mark.asyncio

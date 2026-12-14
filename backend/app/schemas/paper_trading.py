@@ -307,7 +307,12 @@ class PaperRecoveryHealth(CamelModel):
     stalled_passes: int
 
 
+PaperSummaryView = Literal["full", "overview", "research"]
+
+
 class PaperTradingSummaryResponse(CamelModel):
+    # Research loads executions and source performance for this account only.
+    detail_account_key: str | None = None
     recovery: PaperRecoveryHealth | None = None
     policy: PaperTradingPolicyRead
     accounts: list[PaperTradingAccountRead]

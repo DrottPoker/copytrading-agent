@@ -912,7 +912,7 @@ function drawdownValueClass(level: DrawdownLevel) {
 
 function WalletLink({ address, label }: { address: string; label: string | null }) {
   return (
-    <Link href={`/wallets/${address}`} className="block max-w-[13.75rem] truncate font-medium hover:underline" title={address}>
+    <Link href={`/wallets/${address}`} prefetch={false} className="block max-w-[13.75rem] truncate font-medium hover:underline" title={address}>
       {sourceName(address, label)}
     </Link>
   );

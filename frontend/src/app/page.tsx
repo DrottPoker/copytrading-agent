@@ -1,10 +1,12 @@
 import { ArrowRight, ChartNoAxesColumn, ChevronRight, ListFilter, Radar, Radio, Wallet as WalletIcon } from "lucide-react";
 import Link from "next/link";
+import { Suspense } from "react";
 
 import { JobsPanel } from "@/components/JobsPanel";
 import { RefreshControl, TimeAgo } from "@/components/ui/client";
 import {
   Badge,
+  Callout,
   EmptyState,
   LinkButton,
   Meter,
@@ -24,6 +26,7 @@ import {
   getOpsHealth,
   getPaperTradingSummary,
   getTradingAccounts,
+  getWalletOverview,
   getWallets,
 } from "@/lib/api";
 import { buildAttentionItems } from "@/lib/attention";
@@ -36,25 +39,33 @@ import type { Wallet } from "@/types/wallet";
 
 export const dynamic = "force-dynamic";
 
-export default async function OverviewPage() {
-  const [ops, wallets, discoverySources, summary, tradingAccounts, events, operations] = await Promise.all([
-    getOpsHealth(),
-    getWallets(),
-    getDiscoverySourceFunnel(),
-    getPaperTradingSummary({ recentFillLimit: 1 }),
-    getTradingAccounts(),
-    getLiveEvents(14),
-    getOperationStatuses(),
-  ]);
-
+async function loadAccounts(
+  valuation: ReturnType<typeof getPaperTradingSummary>,
+  tradingAccounts: Awaited<ReturnType<typeof getTradingAccounts>>,
+) {
+  const summary = await valuation;
   const accounts = buildAccountOptions(summary, tradingAccounts).map((option) =>
     accountSummaryFor(option, tradingAccounts),
   );
-  const attention = buildAttentionItems({ ops, summary, tradingAccounts });
-  const scored = wallets.items.filter((wallet) => wallet.score);
-  const topWallets = [...scored]
-    .sort((left, right) => decimal(right.score?.score) - decimal(left.score?.score))
-    .slice(0, 8);
+  return { accounts, summary, tradingAccounts };
+}
+
+type AccountData = ReturnType<typeof loadAccounts>;
+
+export default async function OverviewPage() {
+  // Start valuation now, but let monitoring and activity render while marks arrive.
+  const valuation = getPaperTradingSummary({ view: "overview" });
+  const [ops, wallets, discoverySources, stats, events, operations, tradingAccounts] = await Promise.all([
+    getOpsHealth(),
+    getWallets({ limit: 8 }),
+    getDiscoverySourceFunnel(),
+    getWalletOverview(),
+    getLiveEvents(12),
+    getOperationStatuses(),
+    getTradingAccounts(),
+  ]);
+  const data = loadAccounts(valuation, tradingAccounts);
+  const topWallets = wallets.items.filter((wallet) => wallet.score);
   const discovery = (discoverySources ?? []).reduce(
     (totals, row) => ({
       candidates: totals.candidates + row.total,
@@ -64,24 +75,25 @@ export default async function OverviewPage() {
     }),
     { candidates: 0, passed: 0, promoted: 0, sources: 0 },
   );
-  const strongWallets = scored.filter((wallet) => decimal(wallet.score?.score) >= 70).length;
-  const realtime = summary.realtimeMonitoring;
-  const copyingCount = realtime.monitoredWallets.length;
   const copySources = new Set(
-    [...realtime.desiredWallets, ...realtime.monitoredWallets].map((wallet) => wallet.toLowerCase()),
+    stats ? [...stats.desiredWallets, ...stats.monitoredWallets].map((wallet) => wallet.toLowerCase()) : [],
   );
 
   return (
     <>
       <PageHeader
         title="Overview"
-        description={overviewSentence(accounts, copyingCount, summary.policy.topWalletCount)}
-        actions={<RefreshControl intervalMs={15_000} updatedAt={ops?.measuredAt ?? summary.updatedAt} />}
+        description={
+          <Suspense fallback="Loading account values...">
+            <AccountDescription data={data} />
+          </Suspense>
+        }
+        actions={<RefreshControl intervalMs={15_000} updatedAt={ops?.measuredAt ?? stats?.measuredAt} />}
       />
 
       <Panel
         title="Accounts"
-        meta={accounts.length > 0 ? pluralize(accounts.length, "account") : undefined}
+        meta={<Suspense fallback={null}><AccountCount data={data} /></Suspense>}
         actions={
           <>
             <LinkButton href="/research" size="sm" variant="ghost">Forskning</LinkButton>
@@ -91,64 +103,35 @@ export default async function OverviewPage() {
           </>
         }
       >
-        {accounts.length === 0 ? (
-          <EmptyState
-            title="No trading account yet"
-            action={
-              <LinkButton href="/research?create=paper" size="sm" variant="primary">
-                Create a paper account
-              </LinkButton>
-            }
-          >
-            Wallets are still discovered and ranked. A paper account copies the top ranked wallets with simulated
-            money so you can see how copying would have done.
-          </EmptyState>
-        ) : (
-          <AccountsTable accounts={accounts} />
-        )}
+        <Suspense fallback={<AccountRowsLoading count={tradingAccounts.accounts.length} />}>
+          <AccountRows data={data} />
+        </Suspense>
       </Panel>
 
-      <Pipeline
-        candidates={discovery.candidates}
-        copied={copySources.size}
-        copying={copyingCount}
-        passed={discovery.passed}
-        pool={wallets.total}
-        promoted={discovery.promoted}
-        scored={scored.length}
-        sourceCount={discovery.sources}
-        strong={strongWallets}
-      />
+      {stats ? (
+        <Pipeline
+          candidates={discovery.candidates}
+          copied={copySources.size}
+          copying={stats.monitoredWallets.length}
+          passed={discovery.passed}
+          pool={stats.pool}
+          promoted={discovery.promoted}
+          scored={stats.scored}
+          sourceCount={discovery.sources}
+          strong={stats.strong}
+        />
+      ) : (
+        <Callout tone="warning" title="Wallet statistics unavailable" />
+      )}
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Panel
-          title="Needs attention"
-          meta={attention.length > 0 ? pluralize(attention.length, "item") : undefined}
-        >
-          {attention.length === 0 ? (
-            <div className="flex items-center gap-2 px-3.5 py-4 text-sm text-fg-2">
-              <StatusDot tone="positive" />
-              Everything looks healthy. Workers, data sources, and accounts report no problems.
-            </div>
-          ) : (
-            <ul className="max-h-[21.25rem] divide-y divide-line overflow-y-auto">
-              {attention.map((item, index) => (
-                <li key={`${item.title}:${index}`}>
-                  <Link href={item.href} className="group flex items-start gap-2.5 px-3.5 py-2 hover:bg-surface-2">
-                    <StatusDot tone={item.tone} className="mt-1.5" />
-                    <span className="min-w-0 flex-1">
-                      <span className={cx("block text-sm font-medium", toneText[item.tone])}>{item.title}</span>
-                      <span className="block break-words text-xs text-fg-3" title={item.detail}>
-                        {item.detail}
-                      </span>
-                    </span>
-                    <ChevronRight className="mt-1 h-3.5 w-3.5 shrink-0 text-fg-4 group-hover:text-fg-2" aria-hidden="true" />
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
+        <Suspense fallback={
+          <Panel title="Needs attention">
+            <p className="p-4 text-sm text-fg-3" role="status">Checking accounts...</p>
+          </Panel>
+        }>
+          <AttentionPanel data={data} ops={ops} />
+        </Suspense>
 
         <JobsPanel initialItems={operations.items} />
       </div>
@@ -156,7 +139,7 @@ export default async function OverviewPage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <Panel
           title="Top ranked wallets"
-          meta={`${formatInteger(scored.length)} scored`}
+          meta={`${formatInteger(stats?.scored)} scored`}
           actions={
             <LinkButton href="/wallets" size="sm" variant="ghost">
               All wallets <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -198,6 +181,77 @@ export default async function OverviewPage() {
         </Panel>
       </div>
     </>
+  );
+}
+
+async function AccountDescription({ data }: { data: AccountData }) {
+  const { accounts, summary } = await data;
+  return overviewSentence(accounts, summary.realtimeMonitoring.monitoredWallets.length, summary.policy.topWalletCount);
+}
+
+async function AccountCount({ data }: { data: AccountData }) {
+  const { accounts } = await data;
+  return accounts.length ? pluralize(accounts.length, "account") : null;
+}
+
+function AccountRowsLoading({ count }: { count: number }) {
+  return (
+    <div role="status" className="grid gap-3 px-4 py-2">
+      <span className="sr-only">Loading accounts</span>
+      <div className="hidden h-7 rounded bg-surface-2 md:block" />
+      {Array.from({ length: count || 3 }, (_, row) => (
+        <div key={row} className="h-36 rounded bg-surface-3 motion-safe:animate-pulse md:h-11" />
+      ))}
+    </div>
+  );
+}
+
+async function AccountRows({ data }: { data: AccountData }) {
+  const { accounts } = await data;
+  if (accounts.length) return <AccountsTable accounts={accounts} />;
+  return (
+    <EmptyState
+      title="No trading account yet"
+      action={<LinkButton href="/research?create=paper" size="sm" variant="primary">Create a paper account</LinkButton>}
+    >
+      Wallets are still discovered and ranked. A paper account copies the top ranked wallets with simulated
+      money so you can see how copying would have done.
+    </EmptyState>
+  );
+}
+
+async function AttentionPanel({ data, ops }: { data: AccountData; ops: Awaited<ReturnType<typeof getOpsHealth>> }) {
+  const { summary, tradingAccounts } = await data;
+  const attention = buildAttentionItems({ ops, summary, tradingAccounts });
+  return (
+    <Panel
+      title="Needs attention"
+      meta={attention.length > 0 ? pluralize(attention.length, "item") : undefined}
+    >
+      {attention.length === 0 ? (
+        <div className="flex items-center gap-2 px-3.5 py-4 text-sm text-fg-2">
+          <StatusDot tone="positive" />
+          Everything looks healthy. Workers, data sources, and accounts report no problems.
+        </div>
+      ) : (
+        <ul className="max-h-[21.25rem] divide-y divide-line overflow-y-auto">
+          {attention.map((item, index) => (
+            <li key={`${item.title}:${index}`}>
+              <Link href={item.href} className="group flex items-start gap-2.5 px-3.5 py-2 hover:bg-surface-2">
+                <StatusDot tone={item.tone} className="mt-1.5" />
+                <span className="min-w-0 flex-1">
+                  <span className={cx("block text-sm font-medium", toneText[item.tone])}>{item.title}</span>
+                  <span className="block break-words text-xs text-fg-3" title={item.detail}>
+                    {item.detail}
+                  </span>
+                </span>
+                <ChevronRight className="mt-1 h-3.5 w-3.5 shrink-0 text-fg-4 group-hover:text-fg-2" aria-hidden="true" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
   );
 }
 
@@ -381,7 +435,7 @@ function TopWalletsTable({ copySources, wallets }: { copySources: Set<string>; w
               <tr key={wallet.id}>
                 <td className="num text-fg-3">{wallet.poolRank ?? index + 1}</td>
                 <td className="max-w-[13.75rem]">
-                  <Link href={`/wallets/${wallet.address}`} className="block truncate font-medium hover:underline">
+                  <Link href={`/wallets/${wallet.address}`} prefetch={false} className="block truncate font-medium hover:underline">
                     {wallet.label || wallet.address}
                   </Link>
                   {copySources.has(wallet.address.toLowerCase()) ? <span className="sub">Followed live</span> : null}

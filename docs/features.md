@@ -282,6 +282,7 @@ What it does:
 Endpoints:
 
 - `GET /wallets`
+- `GET /wallets/overview`
 - `POST /wallets`
 - `GET /wallets/{address}`
 - `PATCH /wallets/{address}`
@@ -294,6 +295,10 @@ Dashboard page:
 What it does:
 
 - Adds watched Hyperliquid wallets from a dialog.
+- Loads the selected list only. The overview endpoint supplies pool and
+  archive totals, enabled and scored pool counts, monitored wallets and
+  the target count. The stored fill estimate and polling counters follow
+  the System database report. Polling counters include archived wallets.
 - Enables or disables wallets, forces a six hour cooldown, imports recent
   fills, and deletes wallets from each row's action menu.
 - Stores labels and notes. Notes show on hover in the list and in full on the
@@ -957,6 +962,15 @@ Endpoint:
 
 Query parameters of `GET /paper-trading`:
 
+- `view` defaults to `full`, with history for every account. `overview`
+  keeps account valuations, policy, recovery and subscription status. It
+  returns empty allocations, positions, wallet performance and fill lists.
+  `research` keeps all balances, positions and allocations and limits
+  executions and wallet performance to one account.
+- `account` selects the detail account in `research`. Missing or unknown
+  keys fall back to the first non-archived account by key. The response
+  identifies it with `detailAccountKey`, which is null for other views
+  and when there are no accounts.
 - `recent_fill_limit`, default 100, max 1000, applied per paper account
 - `include_market_prices`, default true
 - `refresh_allocations`, default false
@@ -1396,8 +1410,11 @@ What it does:
 - Trading offers live accounts only. Each page keeps a separate selected
   account and creation draft. An explicit `?account=<key>` takes precedence.
   An unavailable key never opens another account's controls. The visible
-  page polls every four seconds. Only Forskning polls the selected paper
-  account's performance every 30 seconds.
+  page polls every four seconds. Forskning requests marks immediately
+  when it opens with positions and loads details when the selection
+  changes. It requests up to 250 recent executions for that account and
+  polls its performance every 30 seconds. A slow read skips the next
+  scheduled poll of the same kind. Switching accounts cancels old reads.
 - Headline figures use the same PnL semantics for paper and live: net realized
   PnL is realized PnL minus fees plus signed funding, and total PnL adds current
   unrealized PnL. The strip shows equity, total PnL with return, net realized

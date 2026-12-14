@@ -30,7 +30,7 @@ export function TimeAgo({
   fallback?: string;
   value: string | number | Date | null | undefined;
 }) {
-  const now = useNow(15_000);
+  const now = useRelativeClock() ?? Date.now();
   if (value === null || value === undefined || value === "") {
     return <span className={className}>{fallback}</span>;
   }
@@ -57,50 +57,43 @@ export function Stopwatch({ className, since }: { className?: string; since: str
   );
 }
 
-export function useNow(intervalMs: number) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const intervalId = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(intervalId);
-  }, [intervalMs]);
-  return now;
-}
+// All timestamps with the same precision share a timer and update in one batch.
+function createClock(intervalMs: number) {
+  const listeners = new Set<() => void>();
+  let intervalId: number | null = null;
+  let currentMs = 0;
 
-// One clock for every stopwatch on the page, so they all show the same second.
-const secondListeners = new Set<() => void>();
-let secondIntervalId: number | null = null;
-let currentSecondMs = 0;
-
-function subscribeToSeconds(listener: () => void) {
-  secondListeners.add(listener);
-  if (secondIntervalId === null) {
-    currentSecondMs = Date.now();
-    secondIntervalId = window.setInterval(() => {
-      currentSecondMs = Date.now();
-      secondListeners.forEach((notify) => notify());
-    }, 1000);
+  function tick() {
+    currentMs = Date.now();
+    listeners.forEach((notify) => notify());
   }
-  return () => {
-    secondListeners.delete(listener);
-    if (secondListeners.size === 0 && secondIntervalId !== null) {
-      window.clearInterval(secondIntervalId);
-      secondIntervalId = null;
+
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    if (intervalId === null) {
+      currentMs = Date.now();
+      intervalId = window.setInterval(tick, intervalMs);
     }
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+  }
+
+  function read() {
+    return intervalId === null ? Math.floor(Date.now() / intervalMs) * intervalMs : currentMs;
+  }
+
+  return function useClock(): number | null {
+    return useSyncExternalStore(subscribe, read, () => null);
   };
 }
 
-function readSecondClock() {
-  if (secondIntervalId === null) {
-    // Without a running clock the stored time is old. Whole seconds keep repeated reads equal.
-    currentSecondMs = Math.floor(Date.now() / 1000) * 1000;
-  }
-  return currentSecondMs;
-}
-
-/** The current time, updated every second; null during server rendering and hydration. */
-function useSecondClock(): number | null {
-  return useSyncExternalStore(subscribeToSeconds, readSecondClock, () => null);
-}
+const useSecondClock = createClock(1000);
+const useRelativeClock = createClock(15_000);
 
 /** Shortened address with a copy button. */
 export function Address({

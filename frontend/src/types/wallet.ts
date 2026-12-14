@@ -1,3 +1,19 @@
+export type WalletOverview = {
+  measuredAt: string;
+  pool: number;
+  archived: number;
+  enabled: number;
+  scored: number;
+  strong: number;
+  stale24h: number;
+  unpolled: number;
+  estimatedFills: number;
+  walletsWithHistory: number;
+  topWalletCount: number;
+  desiredWallets: string[];
+  monitoredWallets: string[];
+};
+
 export type Wallet = {
   id: string;
   address: string;
