@@ -69,6 +69,43 @@ describe("AppShell", () => {
     expect(screen.getByTitle("Version dev")).toHaveTextContent("dev");
   });
 
+  it("closes mobile navigation on cancel or desktop resize and restores scrolling", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    const desktop = new EventTarget();
+    vi.stubGlobal("matchMedia", (query: string) => query.includes("min-width") ? desktop : new EventTarget());
+
+    // jsdom does not implement native modal methods.
+    const prototype = HTMLDialogElement.prototype;
+    const methods = {
+      showModal(this: HTMLDialogElement) { this.open = true; },
+      close(this: HTMLDialogElement) { this.open = false; },
+    };
+    const original = Object.getOwnPropertyDescriptors(prototype);
+    Object.assign(prototype, methods);
+    try {
+      render(<AppShell>Dashboard</AppShell>);
+      const trigger = screen.getByRole("button", { name: "Open navigation" });
+      fireEvent.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: "Navigation" });
+      expect(within(dialog).getByRole("link", { name: "Trading" })).toHaveAttribute("aria-current", "page");
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(document.body.style.overflow).toBe("hidden");
+      fireEvent(dialog, new Event("cancel"));
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(document.body.style.overflow).toBe("");
+
+      fireEvent.click(trigger);
+      act(() => { desktop.dispatchEvent(new Event("change")); });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.body.style.overflow).toBe("");
+    } finally {
+      for (const key of ["showModal", "close"] as const) {
+        if (original[key]) Object.defineProperty(prototype, key, original[key]);
+        else Reflect.deleteProperty(prototype, key);
+      }
+    }
+  });
+
   it("scales the interface with the text size setting and remembers it", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
 

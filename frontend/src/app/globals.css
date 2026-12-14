@@ -3,55 +3,57 @@
 /* Dark mode follows the data-theme attribute that the layout sets before first paint. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/*
-  Design tokens. Every color in the dashboard goes through these variables so the light and
-  dark themes stay in sync. Color carries meaning only: positive, negative, warning, and info.
-*/
+/* Blue identifies navigation and actions. Trading outcomes retain their own colors. */
 :root {
   color-scheme: light;
-  --canvas: #f3f4f5;
+  --canvas: #f3f6fb;
   --surface: #ffffff;
-  --surface-2: #f7f8f9;
-  --surface-3: #eef0f2;
-  --line: #e3e6e9;
-  --line-strong: #cfd4da;
-  --fg: #111418;
-  --fg-2: #353b44;
-  --fg-3: #575f6b;
-  --fg-4: #858d99;
-  --positive: #0a8150;
-  --negative: #c9302c;
-  --warning: #a95c00;
-  --info: #2a5bd7;
-  --chart-grid: #e6e9ec;
-  --chart-axis: #737b87;
-  --overlay: rgb(17 20 24 / 0.45);
-  --shadow-pop: 0 10px 30px rgb(17 20 24 / 0.14), 0 1px 3px rgb(17 20 24 / 0.08);
+  --surface-2: #f7f9fc;
+  --surface-3: #eaf0f7;
+  --line: #dfe6ef;
+  --line-strong: #c5d0df;
+  --fg: #101e34;
+  --fg-2: #334661;
+  --fg-3: #53647b;
+  --fg-4: #64748b;
+  --positive: #00734f;
+  --negative: #bc3041;
+  --warning: #925006;
+  --info: #2456ce;
+  --accent: #2659dd;
+  --chart-grid: #e2e8f0;
+  --chart-axis: #596a81;
+  --overlay: rgb(9 19 39 / 0.48);
+  --shadow-card: 0 2px 4px rgb(21 42 79 / 0.035), 0 1px 2px rgb(21 42 79 / 0.025);
+  --shadow-pop: 0 14px 36px rgb(17 33 60 / 0.15), 0 2px 5px rgb(17 33 60 / 0.06);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #0c0d0f;
-  --surface: #131518;
-  --surface-2: #181b1f;
-  --surface-3: #1f2328;
-  --line: #24282e;
-  --line-strong: #323840;
-  --fg: #e9ecef;
-  --fg-2: #c5cbd3;
-  --fg-3: #9aa2ad;
-  --fg-4: #6f7782;
-  --positive: #2fbd74;
-  --negative: #f0544f;
-  --warning: #e3a13a;
-  --info: #6b95f2;
-  --chart-grid: #22262b;
-  --chart-axis: #848c97;
-  --overlay: rgb(0 0 0 / 0.6);
+  --canvas: #0c1220;
+  --surface: #131d2e;
+  --surface-2: #19253a;
+  --surface-3: #23324a;
+  --line: #293951;
+  --line-strong: #40536f;
+  --fg: #edf3ff;
+  --fg-2: #ced9ed;
+  --fg-3: #acbbd1;
+  --fg-4: #91a2bc;
+  --positive: #43d5a1;
+  --negative: #ff828c;
+  --warning: #ffc16b;
+  --info: #91b6ff;
+  --accent: #3264df;
+  --chart-grid: #293850;
+  --chart-axis: #a3b4cd;
+  --overlay: rgb(2 7 15 / 0.72);
+  --shadow-card: 0 2px 5px rgb(0 0 0 / 0.09);
   --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
 }
 
 @theme inline {
+  --color-accent: var(--accent);
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
@@ -70,6 +72,7 @@
   --font-sans: "IBM Plex Sans Variable", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 
+  --shadow-card: var(--shadow-card);
   --shadow-pop: var(--shadow-pop);
 }
 
@@ -107,6 +110,7 @@
   html {
     background: var(--canvas);
     font-size: 16px;
+    scroll-padding-top: 6rem;
     -webkit-text-size-adjust: 100%;
   }
 
@@ -187,6 +191,44 @@
 }
 
 @layer components {
+  .app-rail {
+    color-scheme: dark;
+    --surface: #101b31;
+    --surface-2: #182842;
+    --surface-3: #273958;
+    --line: #273853;
+    --line-strong: #455777;
+    --fg: #f5f8ff;
+    --fg-2: #ccd7ec;
+    --fg-3: #a4b6d2;
+    --fg-4: #91a6c7;
+    --info: #a9c8ff;
+    background: var(--surface);
+    color: var(--fg);
+  }
+
+  .app-rail [aria-current="page"] {
+    background: #25488a;
+    color: white;
+    box-shadow: inset 3px 0 #83b4ff;
+  }
+
+  .app-rail [aria-current="page"] svg {
+    color: #b6d5ff;
+  }
+
+  @media (width < 40rem) {
+    .page-header:has(> div > .refresh-control:only-child) h1 {
+      padding-right: 2.5rem;
+    }
+
+    .page-header > div:has(> .refresh-control:only-child) {
+      position: absolute;
+      top: 0;
+      right: 0;
+    }
+  }
+
   /* Dense data table used by every list in the dashboard. */
   .data-table {
     width: 100%;
@@ -204,16 +246,16 @@
     border-bottom: 1px solid var(--line);
     color: var(--fg-3);
     font-size: 0.8125rem;
-    font-weight: 500;
+    font-weight: 600;
     line-height: 1.125rem;
-    padding: 0.4375rem 0.75rem;
+    padding: 0.5625rem 0.75rem;
     text-align: left;
     white-space: nowrap;
   }
 
   .data-table td {
     border-bottom: 1px solid var(--line);
-    padding: 0.4375rem 0.75rem;
+    padding: 0.5625rem 0.75rem;
     vertical-align: middle;
     white-space: nowrap;
   }
@@ -222,8 +264,8 @@
     border-bottom: 0;
   }
 
-  .data-table tbody tr:hover td {
-    background: var(--surface-2);
+  .data-table tbody tr:is(:hover, :focus-within) td {
+    background: color-mix(in srgb, var(--info) 5%, var(--surface));
   }
 
   .data-table th:first-child,
@@ -257,12 +299,122 @@
     padding-bottom: 0.3125rem;
   }
 
+  /* Keep the same account actions and values when the table becomes a list. */
+  @media (width < 48rem) {
+    .account-table,
+    .account-table tbody {
+      display: block;
+    }
+
+    .account-table {
+      container-type: inline-size;
+    }
+
+    .account-table thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+
+    .account-table tbody tr {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.625rem;
+      padding: 0.875rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .account-table tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    .data-table.account-table tbody tr td {
+      border: none;
+      min-width: 0;
+      padding: 0;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .account-table td:first-child {
+      grid-column: span 2;
+    }
+
+    .account-table td:first-child :is(a, button) {
+      flex-wrap: wrap;
+      text-align: left;
+    }
+
+    .data-table.account-table td[data-label="Status"] {
+      grid-area: 1 / 3;
+      text-align: right;
+      font-size: var(--text-xs);
+    }
+
+    .account-table td.num::before {
+      content: attr(data-label);
+      display: block;
+      font-size: var(--text-2xs);
+      color: var(--fg-3);
+      font-weight: 400;
+    }
+
+    .research-table td[data-label="Copy rules"] {
+      grid-column: span 2;
+    }
+
+    .research-table td[data-label="Open"] {
+      grid-area: 2 / 3;
+    }
+
+    .research-table td[data-label="Open"]::before {
+      display: inline;
+      margin-right: 0.375rem;
+    }
+
+    .research-table td[data-label="Copy rules"] > span {
+      height: auto;
+      white-space: normal;
+    }
+
+    .data-table.research-table td:last-child {
+      grid-column: span 2;
+      align-self: center;
+      text-align: right;
+    }
+
+    .research-table td:last-child a {
+      display: inline-block;
+      padding: 0.5rem 0;
+    }
+
+    @container (width < 20rem) {
+      .account-table tbody tr {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .account-table td:first-child,
+      .research-table td[data-label="Copy rules"] {
+        grid-column: 1;
+      }
+
+      .data-table.account-table td[data-label="Status"],
+      .research-table td[data-label="Open"] {
+        grid-column: 2;
+      }
+    }
+  }
+
   /* Key and value list for detail panels. */
   .kv {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) fit-content(62%);
     column-gap: 0.75rem;
-    row-gap: 0;
+    overflow-wrap: anywhere;
   }
 
   .kv > dt {
@@ -279,9 +431,7 @@
     font-variant-numeric: tabular-nums;
     color: var(--fg);
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
   }
 
   .kv > dt:nth-last-of-type(1),
@@ -290,8 +440,10 @@
   }
 
   .field {
-    height: 2.125rem;
-    border-radius: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 2.25rem;
+    border-radius: 8px;
     border: 1px solid var(--line-strong);
     background: var(--surface);
     padding: 0 0.75rem;

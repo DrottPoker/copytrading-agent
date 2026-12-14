@@ -643,7 +643,7 @@ export function TradingWorkspace({
             </Callout>
           ))}
 
-          <StatStrip className="xl:grid-cols-8">
+          <StatStrip className="2xl:grid-cols-8">
             <Stat
               label="Equity"
               hint="Account value including unrealized PnL"
@@ -857,7 +857,7 @@ function AccountSwitcher({
             onClick={() => onSelect(account.key)}
             className={cx(
               "min-w-[12.5rem] shrink-0 rounded-lg border px-3 py-2 text-left transition-colors",
-              active ? "border-fg bg-surface" : "border-line bg-surface hover:border-line-strong",
+              active ? "border-info bg-info/5" : "border-line bg-surface hover:border-line-strong",
             )}
           >
             <span className="flex items-center gap-2">

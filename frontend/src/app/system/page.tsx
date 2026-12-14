@@ -67,7 +67,7 @@ export default async function SystemPage({ searchParams }: { searchParams?: Prom
             title={item.description}
             className={cx(
               "-mb-px inline-flex h-9 items-center border-b-2 text-sm",
-              tab === item.id ? "border-fg font-medium text-fg" : "border-transparent text-fg-3 hover:text-fg",
+              tab === item.id ? "border-info font-semibold text-info" : "border-transparent text-fg-3 hover:text-fg",
             )}
           >
             {item.label}

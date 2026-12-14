@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { ConfirmProvider } from "@/components/ui/client";
@@ -95,6 +95,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     setDrawerOpen(false);
   }, [pathname]);
 
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const dismiss = () => setDrawerOpen(false);
+    desktop.addEventListener("change", dismiss);
+    return () => desktop.removeEventListener("change", dismiss);
+  }, [drawerOpen]);
+
   return (
     <ConfirmProvider>
       <a
@@ -103,20 +111,22 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         Skip to content
       </a>
-      <div className="min-h-screen lg:grid lg:grid-cols-[14.5rem_minmax(0,1fr)]">
-        <aside className="hidden border-r border-line bg-surface lg:block">
-          <div className="sticky top-0 flex h-screen flex-col">
-            <Sidebar pathname={pathname} />
+      <div className="min-h-screen lg:grid lg:grid-cols-[14rem_minmax(0,1fr)]">
+        <aside className="app-rail hidden border-r border-line lg:block">
+          <div className="sticky top-0 flex h-dvh flex-col">
+            {!drawerOpen && <Sidebar pathname={pathname} />}
           </div>
         </aside>
 
         <div className="flex min-w-0 flex-col">
           <div className="sticky top-0 z-20 border-b border-line bg-surface/95 backdrop-blur supports-[backdrop-filter]:bg-surface/85">
-            <div className="flex h-11 items-center gap-2 px-3 lg:hidden">
+            <div className="flex h-12 items-center gap-2 px-3 lg:hidden">
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-fg-2 hover:bg-surface-3"
+                aria-expanded={drawerOpen}
+                aria-haspopup="dialog"
+                className="inline-flex size-10 items-center justify-center rounded-md text-fg-2 hover:bg-surface-3"
                 aria-label="Open navigation"
               >
                 <MenuIcon className="h-4 w-4" aria-hidden="true" />
@@ -127,44 +137,60 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
           <main
             id="main-content"
-            className="mx-auto flex w-full max-w-[1760px] min-w-0 flex-1 flex-col gap-4 px-3 py-4 sm:px-5 lg:px-6 lg:py-5"
+            className="mx-auto flex w-full max-w-[1760px] min-w-0 flex-1 flex-col gap-4 px-3 py-4 sm:px-5 lg:px-6 lg:py-6 xl:gap-5"
           >
             {children}
           </main>
         </div>
       </div>
 
-      {drawerOpen ? (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
-          <div className="absolute inset-0 bg-[var(--overlay)]" onClick={() => setDrawerOpen(false)} />
-          <div className="absolute inset-y-0 left-0 flex w-64 flex-col border-r border-line bg-surface shadow-pop">
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="absolute right-2 top-2.5 inline-flex h-8 w-8 items-center justify-center rounded-md text-fg-3 hover:bg-surface-3"
-              aria-label="Close navigation"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <Sidebar pathname={pathname} />
-          </div>
-        </div>
-      ) : null}
+      {drawerOpen && <MobileNavigation pathname={pathname} close={() => setDrawerOpen(false)} />}
     </ConfirmProvider>
   );
 }
 
-function Sidebar({ pathname }: { pathname: string }) {
+function MobileNavigation({ pathname, close }: { pathname: string; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      document.body.style.overflow = previous;
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label="Navigation"
+      onCancel={close}
+      onClick={(event) => { if (event.target === event.currentTarget) close(); }}
+      className="app-rail fixed inset-y-0 left-0 m-0 h-dvh max-h-none w-72 max-w-[92vw] p-0 shadow-pop backdrop:bg-[var(--overlay)]"
+    >
+      <div className="flex h-full flex-col">
+        <button type="button" onClick={close} aria-label="Close navigation"
+          className="absolute right-2 top-2 inline-flex size-10 items-center justify-center rounded-lg text-fg-2 hover:bg-surface-3">
+          <X className="size-5" aria-hidden="true" />
+        </button>
+        <Sidebar pathname={pathname} close={close} />
+      </div>
+    </dialog>
+  );
+}
+
+function Sidebar({ pathname, close }: { pathname: string; close?: () => void }) {
   return (
     <>
-      <div className="flex h-12 items-center px-4">
+      <div className="flex h-16 shrink-0 items-center border-b border-line px-5">
         <Brand />
       </div>
-      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2 pb-4">
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-3 pb-5">
         {NAV_SECTIONS.map((section) => (
-          <div key={section.label} className="mt-4 first:mt-1">
-            <p className="px-2 pb-1 text-2xs font-medium text-fg-4">{section.label}</p>
-            <ul className="grid gap-px">
+          <div key={section.label} className="mt-7 first:mt-5">
+            <p className="px-3 pb-2 text-2xs font-semibold uppercase tracking-[0.1em] text-fg-4">{section.label}</p>
+            <ul className="grid gap-1">
               {section.items.map((item) => {
                 const Icon = item.icon;
                 const active = item.match(pathname);
@@ -172,16 +198,17 @@ function Sidebar({ pathname }: { pathname: string }) {
                   <li key={item.href}>
                     <Link
                       href={item.href}
+                      onClick={close}
                       aria-current={active ? "page" : undefined}
                       className={cx(
-                        "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors",
+                        "flex h-10 items-center gap-3 rounded-lg px-3 text-sm transition-colors",
                         active
-                          ? "bg-surface-3 font-medium text-fg"
+                          ? "font-semibold text-fg"
                           : "text-fg-2 hover:bg-surface-2 hover:text-fg",
                       )}
                     >
                       <Icon
-                        className={cx("h-4 w-4 shrink-0", active ? "text-fg" : "text-fg-3")}
+                        className={cx("size-[1.125rem] shrink-0", active ? "text-fg" : "text-fg-3")}
                         strokeWidth={1.75}
                         aria-hidden="true"
                       />
@@ -194,7 +221,7 @@ function Sidebar({ pathname }: { pathname: string }) {
           </div>
         ))}
       </nav>
-      <div className="grid gap-2 border-t border-line px-3 py-3">
+      <div className="grid gap-3 border-t border-line p-4">
         <TextSizeToggle />
         <ThemeToggle />
         <AppVersion />
@@ -220,11 +247,12 @@ function AppVersion() {
 export function Brand() {
   return (
     <Link href="/" className="inline-flex items-center gap-2 text-fg">
-      <svg viewBox="0 0 20 20" className="h-5 w-5" aria-hidden="true">
-        <rect x="2" y="2" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
-        <rect x="7" y="7" width="11" height="11" rx="2.5" fill="currentColor" />
+      <svg viewBox="0 0 32 32" className="size-8" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#3264df" />
+        <path d="M7 18V8h10M15 24h10V14" fill="none" stroke="#adcdff" strokeWidth="2.5" strokeLinecap="round" />
+        <path d="m8 23 6-7 4 2 6-9" fill="none" stroke="white" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
-      <span className="text-sm font-semibold tracking-[-0.01em]">Copy Agent</span>
+      <span className="text-lg font-semibold tracking-[-0.035em]">Copy Agent</span>
     </Link>
   );
 }
@@ -272,7 +300,7 @@ function ThemeToggle() {
               }}
               className={cx(
                 "inline-flex h-7 w-8 items-center justify-center rounded",
-                active ? "bg-surface text-fg shadow-sm" : "text-fg-3 hover:text-fg",
+                active ? "bg-surface-3 text-white shadow-sm" : "text-fg-3 hover:text-fg",
               )}
             >
               <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -317,7 +345,7 @@ function TextSizeToggle() {
               className={cx(
                 "inline-flex h-7 w-8 items-center justify-center rounded font-semibold leading-none",
                 option.className,
-                active ? "bg-surface text-fg shadow-sm" : "text-fg-3 hover:text-fg",
+                active ? "bg-surface-3 text-white shadow-sm" : "text-fg-3 hover:text-fg",
               )}
             >
               A

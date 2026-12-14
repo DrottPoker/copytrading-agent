@@ -29,18 +29,18 @@ export function Panel({
   return (
     <section
       id={id}
-      className={cx("min-w-0 overflow-hidden rounded-lg border border-line bg-surface", className)}
+      className={cx("min-w-0 overflow-hidden rounded-xl border border-line bg-surface shadow-card", className)}
     >
       {title ? (
-        <header className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-3.5 py-2">
-          <div className="min-w-0 flex-1">
-            <h2 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold text-fg">
+        <header className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-4 py-2.5">
+          <div className="min-w-0 flex-[1_1_7rem] [overflow-wrap:anywhere]">
+            <h2 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-base font-semibold tracking-[-0.015em] text-fg">
               <span>{title}</span>
-              {meta ? <span className="text-xs font-normal text-fg-3">{meta}</span> : null}
+              {meta ? <span className="text-xs font-normal tracking-normal text-fg-3">{meta}</span> : null}
             </h2>
-            {description ? <p className="text-xs text-fg-3">{description}</p> : null}
+            {description ? <p className="mt-0.5 text-xs text-fg-3">{description}</p> : null}
           </div>
-          {actions ? <div className="flex shrink-0 flex-wrap items-center gap-1.5">{actions}</div> : null}
+          {actions ? <div className="flex max-w-full flex-wrap items-center gap-1.5">{actions}</div> : null}
         </header>
       ) : null}
       <div className={bodyClassName}>{children}</div>
@@ -60,13 +60,13 @@ export function PageHeader({
   title: ReactNode;
 }) {
   return (
-    <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <header className="page-header relative flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-[-0.01em] text-fg">{title}</h1>
-        {description ? <p className="mt-0.5 max-w-3xl text-sm text-fg-3">{description}</p> : null}
+        <h1 className="text-xl font-semibold tracking-[-0.035em] text-fg sm:text-2xl">{title}</h1>
+        {description ? <p className="mt-1 max-w-3xl text-sm text-fg-3">{description}</p> : null}
         {children}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }
@@ -77,7 +77,7 @@ export function PageHeader({
 */
 export function StatStrip({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-surface">
+    <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
       <div className={cx("-mb-px -mr-px grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4", className)}>{children}</div>
     </div>
   );
@@ -99,16 +99,16 @@ export function Stat({
   value: ReactNode;
 }) {
   return (
-    <div className="min-w-0 border-b border-r border-line px-3.5 py-2.5">
+    <div className="min-w-0 border-b border-r border-line px-3.5 py-3">
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <p className="line-clamp-2 text-xs text-fg-3" title={hint}>
+        <p className="line-clamp-2 text-xs font-medium text-fg-3" title={hint}>
           {hint ? <span className="cursor-help border-b border-dotted border-fg-4">{label}</span> : label}
         </p>
         {action}
       </div>
       <p
         className={cx(
-          "mt-0.5 truncate text-lg font-semibold tabular-nums",
+          "my-0.5 break-words text-lg font-semibold tracking-[-0.025em] tabular-nums",
           tone === "neutral" ? "text-fg" : toneText[tone],
         )}
       >
@@ -138,7 +138,7 @@ export function Badge({
     <span
       title={title}
       className={cx(
-        "inline-flex h-5 max-w-full shrink-0 items-center whitespace-nowrap rounded px-1.5 text-2xs font-medium",
+        "inline-flex h-5 max-w-full shrink-0 items-center whitespace-nowrap rounded-md px-2 text-2xs font-medium",
         toneSoft[tone],
         className,
       )}
@@ -339,20 +339,20 @@ export function buttonClass({
   variant?: ButtonVariant;
 } = {}) {
   const sizes: Record<ButtonSize, string> = {
-    md: "h-8 gap-1.5 px-3 text-sm",
-    sm: "h-7 gap-1.5 px-2.5 text-xs",
-    xs: "h-6 gap-1 px-2 text-xs",
+    md: "min-h-9 gap-1.5 px-3 text-sm",
+    sm: "min-h-8 gap-1.5 px-2.5 text-xs",
+    xs: "min-h-7 gap-1 px-2 text-xs",
   };
   const variants: Record<ButtonVariant, string> = {
     danger:
       "border border-line-strong bg-surface text-negative hover:border-negative/50 hover:bg-negative/8",
     ghost: "border border-transparent text-fg-2 hover:bg-surface-3 hover:text-fg",
-    positive: "border border-positive bg-positive text-white hover:brightness-110",
-    primary: "border border-fg bg-fg text-canvas hover:opacity-90",
+    positive: "border border-transparent bg-positive text-white dark:text-canvas hover:brightness-105",
+    primary: "border border-transparent bg-accent text-white shadow-sm hover:brightness-110",
     secondary: "border border-line-strong bg-surface text-fg hover:bg-surface-2 hover:border-fg-4",
   };
   return cx(
-    "inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-md font-medium transition-colors",
+    "inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-lg font-medium transition-colors [&>svg]:shrink-0",
     "disabled:cursor-not-allowed disabled:opacity-50",
     sizes[size],
     variants[variant],
@@ -418,7 +418,7 @@ function KeyValueRow({
 }) {
   return (
     <>
-      <dt className="min-w-0 truncate">{hint ? <Hint text={hint}>{label}</Hint> : label}</dt>
+      <dt>{hint ? <Hint text={hint}>{label}</Hint> : label}</dt>
       <dd className={tone === "neutral" ? undefined : toneText[tone]}>{value}</dd>
     </>
   );
