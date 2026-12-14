@@ -6,6 +6,12 @@ used to live in the README.
 
 ## 2026-12-14
 
+### Research data quality
+
+Compare paper decisions by source signal and engine version in Forskning.
+Show timing coverage, skip categories, unresolved funding, sampled equity
+changes, full closes and the processing order of shared decisions.
+
 ### Paper entry bursts
 
 Engine `2026-12-14.2` groups realtime entry bursts, rotates the first

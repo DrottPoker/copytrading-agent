@@ -2,6 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import db_session
@@ -31,6 +32,7 @@ from app.services.paper_trading_service import (
     reset_paper_trading_account_balance,
     set_paper_trading_account_enabled,
 )
+from app.services.research_quality import quality_report
 
 router = APIRouter(prefix="/paper-trading", tags=["paper-trading"])
 
@@ -316,3 +318,18 @@ async def close_all_and_stop_paper_account_trading_route(
             client=client,
             refresh_allocations=True,
         )
+
+
+@router.get("/quality")
+async def paper_quality(
+    session: Annotated[AsyncSession, Depends(db_session)],
+    days: Annotated[int, Query(ge=1, le=30)] = 7,
+    left: str | None = None,
+    right: str | None = None,
+) -> dict[str, object]:
+    async with session.begin():
+        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        try:
+            return await quality_report(session, days, left, right)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
