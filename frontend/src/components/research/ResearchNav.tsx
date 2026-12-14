@@ -1,4 +1,4 @@
-import { ChartNoAxesCombined, ClipboardList, Gauge, Files, FlaskConical } from "lucide-react";
+import { ChartNoAxesCombined, ClipboardList, Files, FlaskConical, Gauge } from "lucide-react";
 import Link from "next/link";
 
 import { cx } from "@/lib/cx";
@@ -12,15 +12,15 @@ export function ResearchNav({ active }: { active: "accounts" | "quality" | "stud
     { href: "/analytics", key: "analytics", label: "Analytics", icon: ChartNoAxesCombined },
   ];
   return (
-    <nav aria-label="Forskning" className="flex flex-wrap gap-x-5 border-b border-line">
+    <nav aria-label="Forskning" className="flex flex-wrap gap-1 rounded-xl border border-line bg-surface p-1 shadow-card">
       {links.map(({ href, key, label, icon: Icon }) => (
         <Link
           key={key}
           href={href}
           aria-current={active === key ? "page" : undefined}
           className={cx(
-            "inline-flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium hover:text-fg",
-            active === key ? "border-fg text-fg" : "border-transparent text-fg-3",
+            "inline-flex grow items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors sm:text-sm",
+            active === key ? "bg-info/10 text-info" : "text-fg-3 hover:bg-surface-2 hover:text-fg",
           )}
         >
           <Icon className="size-4" aria-hidden="true" />

@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-14
 
+### Dashboard design
+
+The dashboard uses a shared blue navigation accent, higher contrast text,
+and consistent controls in light and dark themes. The mobile menu supports
+keyboard dismissal. Overview and Forskning now show account figures as
+labeled rows on narrow screens, with the same links and account actions.
+
 ### Research data quality
 
 Compare paper decisions by source signal and engine version in Forskning.

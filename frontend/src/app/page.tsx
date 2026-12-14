@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronRight } from "lucide-react";
+import { ArrowRight, ChartNoAxesColumn, ChevronRight, ListFilter, Radar, Radio, Wallet as WalletIcon } from "lucide-react";
 import Link from "next/link";
 
 import { JobsPanel } from "@/components/JobsPanel";
@@ -138,7 +138,7 @@ export default async function OverviewPage() {
                     <StatusDot tone={item.tone} className="mt-1.5" />
                     <span className="min-w-0 flex-1">
                       <span className={cx("block text-sm font-medium", toneText[item.tone])}>{item.title}</span>
-                      <span className="block truncate text-xs text-fg-3" title={item.detail}>
+                      <span className="block break-words text-xs text-fg-3" title={item.detail}>
                         {item.detail}
                       </span>
                     </span>
@@ -207,17 +207,14 @@ function overviewSentence(accounts: AccountSummary[], copyingCount: number, topW
   }
   const trading = accounts.filter((account) => account.state === "trading");
   const openPositions = accounts.reduce((total, account) => total + account.openPositionCount, 0);
-  const tradingText =
-    trading.length === 0
-      ? "No account is trading right now."
-      : `${trading.map((account) => account.label).join(" and ")} ${trading.length === 1 ? "is" : "are"} copying the top ${topWalletCount} wallets (${copyingCount} on a live feed).`;
-  return `${tradingText} ${openPositions === 0 ? "No positions are open." : `${pluralize(openPositions, "position")} open.`}`;
+  const active = trading.length ? `${trading.length} of ${accounts.length} accounts trading` : "No active trading accounts";
+  return `${active} · ${pluralize(openPositions, "open position")} · ${copyingCount} of ${topWalletCount} target wallets on the realtime feed`;
 }
 
 function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="data-table">
+      <table className="data-table account-table">
         <thead>
           <tr>
             <th>Account</th>
@@ -233,7 +230,7 @@ function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
         <tbody>
           {accounts.map((account) => (
             <tr key={account.key}>
-              <td>
+              <td data-label="Account">
                 <Link
                   href={`${account.accountType === "live" ? "/trading" : "/research"}?account=${encodeURIComponent(account.key)}`}
                   className="inline-flex items-center gap-2 font-medium text-fg hover:underline"
@@ -242,7 +239,7 @@ function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
                   <Badge tone={accountKind(account).tone}>{accountKind(account).label}</Badge>
                 </Link>
               </td>
-              <td>
+              <td data-label="Status">
                 <StatusDot
                   tone={account.stateTone}
                   pulse={account.state === "trading"}
@@ -250,20 +247,20 @@ function AccountsTable({ accounts }: { accounts: AccountSummary[] }) {
                   title={account.stateDetail ?? undefined}
                 />
               </td>
-              <td className="num font-medium">
+              <td data-label="Equity" className="num font-medium">
                 <Usd value={account.equityUsd} />
               </td>
-              <td className="num">
+              <td data-label="Total PnL" className="num">
                 <Pnl value={account.totalPnlUsd} />
               </td>
-              <td className="num">
+              <td data-label="Return" className="num">
                 <PnlPercent value={account.returnPct} />
               </td>
-              <td className="num">
+              <td data-label="Unrealized" className="num">
                 <Pnl value={account.unrealizedPnlUsd} />
               </td>
-              <td className="num">{formatInteger(account.openPositionCount)}</td>
-              <td className="num">
+              <td data-label="Open" className="num">{formatInteger(account.openPositionCount)}</td>
+              <td data-label="Exposure" className="num">
                 <Usd value={account.openNotionalUsd} />
                 <span className="sub">
                   {account.equityUsd !== null && account.equityUsd > 0 ? `${formatPercent(account.openNotionalUsd / account.equityUsd)} of equity` : "-"}
@@ -302,58 +299,58 @@ function Pipeline({
     {
       detail: `from ${pluralize(sourceCount, "leaderboard source")}`,
       href: "/discovery",
+      icon: Radar,
       label: "Discovered",
       value: candidates,
     },
     {
       detail: candidates > 0 ? `${formatPercent(passed / candidates)} pass the prefilter` : "prefilter not run yet",
       href: "/discovery?status=accepted",
+      icon: ListFilter,
       label: "Passed filters",
       value: passed,
     },
     {
       detail: `${formatInteger(promoted)} admitted by discovery`,
       href: "/wallets",
+      icon: WalletIcon,
       label: "In the pool",
       value: pool,
     },
     {
       detail: `${formatInteger(strong)} with score 70 or more`,
       href: "/wallets",
+      icon: ChartNoAxesColumn,
       label: "Scored",
       value: scored,
     },
     {
-      detail: `${formatInteger(copying)} confirmed on the realtime feed`,
+      detail: `${formatInteger(copying)} on realtime feed`,
       href: "/trading",
-      label: "Followed live",
+      icon: Radio,
+      label: "Selected",
       value: copied,
     },
   ];
   return (
-    <section aria-label="Wallet pipeline" className="overflow-hidden rounded-lg border border-line bg-surface">
-      <div className="flex items-center justify-between border-b border-line px-3.5 py-2">
-        <h2 className="text-sm font-semibold">Wallet pipeline</h2>
-        <p className="hidden text-xs text-fg-3 sm:block">
-          How wallets move from leaderboards to being copied
-        </p>
-      </div>
-      <ol className="-mb-px -mr-px grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
-        {steps.map((step, index) => (
-          <li key={step.label} className="relative border-b border-r border-line">
-            <Link href={step.href} className="block h-full px-3.5 py-2.5 hover:bg-surface-2">
-              <p className="flex items-center gap-1.5 text-xs text-fg-3">
-                <span className="tabular-nums text-fg-4">{index + 1}</span>
-                {step.label}
-              </p>
-              <p className="mt-0.5 text-xl font-semibold tabular-nums">{formatInteger(step.value)}</p>
-              <p className="truncate text-xs text-fg-3" title={step.detail}>
-                {step.detail}
-              </p>
-            </Link>
-          </li>
-        ))}
-      </ol>
+    <section aria-label="Wallet pipeline">
+      <Panel title="Wallet pipeline" meta="From discovery to realtime monitoring">
+        <ol className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+          {steps.map((step) => (
+            <li key={step.label} className="min-w-0 border-line last:col-span-2 sm:last:col-span-1 lg:border-r lg:last:border-0">
+              <Link href={step.href} className="group block h-full px-4 py-3 hover:bg-surface-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-fg-2">
+                  <step.icon className="size-4 shrink-0 text-info" aria-hidden="true" />
+                  {step.label}
+                  <ChevronRight className="ml-auto size-3.5 text-fg-4 group-hover:text-info" aria-hidden="true" />
+                </div>
+                <p className="mt-1 text-xl font-semibold tracking-[-0.03em] tabular-nums">{formatInteger(step.value)}</p>
+                <p className="mt-0.5 text-xs text-fg-3">{step.detail}</p>
+              </Link>
+            </li>
+          ))}
+        </ol>
+      </Panel>
     </section>
   );
 }

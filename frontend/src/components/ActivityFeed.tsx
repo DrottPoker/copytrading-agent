@@ -170,12 +170,12 @@ export function ActivityFeed({ initialEvents }: { initialEvents: LiveEvent[] }) 
   const categories: Array<EventCategory | "all"> = ["all", "trade", "copy", "job", "risk", "system"];
 
   return (
-    <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface">
+    <section className="min-w-0 overflow-hidden rounded-xl border border-line bg-surface shadow-card">
       <div className="flex flex-col gap-2 border-b border-line px-3.5 py-2.5 lg:flex-row lg:items-center">
         <StatusDot
           tone={connection === "live" ? "positive" : connection === "offline" ? "negative" : "warning"}
           pulse={connection === "live" && !paused}
-          label={<span className="text-sm">{paused ? "Paused" : CONNECTION_LABELS[connection]}</span>}
+          label={<span className="whitespace-normal text-sm">{paused ? "Paused" : CONNECTION_LABELS[connection]}</span>}
         />
         <div className="flex flex-wrap gap-1 lg:ml-3" role="group" aria-label="Filter events">
           {categories.map((item) => (

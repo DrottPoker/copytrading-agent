@@ -158,7 +158,7 @@ export function Quality({ initialAccount }: { initialAccount?: string }) {
         ))}
         {right && <button type="button" className={buttonClass({ size: "sm" })} disabled={busy}
           onClick={() => setQuery({ days: query.days, left: right.key, right: left.key })}>Swap accounts</button>}
-        <label className="text-xs text-fg-3">Window
+        <label className="grid text-xs text-fg-3">Window
           <select className="field mt-1" disabled={busy} value={query.days}
             onChange={e => setQuery({ days: Number(e.target.value), left: left?.key, right: right?.key })}>
             {[1, 7, 30].map(d => <option key={d} value={d}>{d === 1 ? "24 hours" : `${d} days`}</option>)}

@@ -183,6 +183,22 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
   warnings remain visible. Inspect per-wallet issues and cohort coverage.
   Group means require complete coverage. A partial window is provisional.
 
+## Dashboard layout
+
+Use the theme and text size controls at the bottom of the navigation menu.
+Below 64rem the menu opens as a modal. Escape, the close button, a route
+selection or switching to the desktop layout dismisses it.
+
+The dashboard shares colors, type sizes and table styles in
+`frontend/src/app/globals.css`. Use the shared UI primitives for panels,
+actions and figures. Blue marks navigation and primary actions. Keep signs,
+labels and status text visible alongside outcome colors.
+
+Below 48rem the Overview and Forskning account tables switch to a grid
+per account. Each numeric cell needs a short `data-label` for this layout.
+Keep the table headers for assistive technology. Check both themes and
+the largest text size on a narrow viewport when changing these tables.
+
 ## Viewing research in the dashboard
 
 For server-managed enrollment, progress and automatic review, follow

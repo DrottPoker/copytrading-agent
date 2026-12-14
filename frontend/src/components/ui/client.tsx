@@ -180,7 +180,7 @@ export function Tabs<T extends string>({
             onClick={() => onChange(item.id)}
             className={cx(
               "-mb-px inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 text-sm transition-colors",
-              active ? "border-fg font-medium text-fg" : "border-transparent text-fg-3 hover:text-fg",
+              active ? "border-info font-semibold text-info" : "border-transparent text-fg-3 hover:text-fg",
             )}
           >
             {item.label}
@@ -207,7 +207,7 @@ export function Segmented<T extends string | number>({
   value: T;
 }) {
   return (
-    <div aria-label={label} className="inline-flex rounded-md border border-line bg-surface-2 p-0.5" role="group">
+    <div aria-label={label} className="inline-flex max-w-full flex-wrap rounded-md border border-line bg-surface-2 p-0.5" role="group">
       {options.map((option) => (
         <button
           key={String(option.value)}
@@ -215,8 +215,8 @@ export function Segmented<T extends string | number>({
           aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
           className={cx(
-            "h-6 rounded px-2 text-xs font-medium transition-colors",
-            option.value === value ? "bg-surface text-fg shadow-sm" : "text-fg-3 hover:text-fg",
+            "min-h-7 rounded px-2 text-xs font-medium transition-colors",
+            option.value === value ? "bg-surface text-info shadow-sm" : "text-fg-3 hover:text-fg",
           )}
         >
           {option.label}
@@ -455,7 +455,7 @@ export function Menu({
         aria-label={label}
         title={label}
         onClick={() => setOpen((current) => !current)}
-        className={trigger ? buttonClass({ size: "sm" }) : buttonClass({ size: "sm", variant: "ghost", className: "w-7 px-0" })}
+        className={trigger ? buttonClass({ size: "sm" }) : buttonClass({ size: "sm", variant: "ghost", className: "w-8 px-0!" })}
       >
         {trigger ?? <MoreHorizontal className="h-4 w-4" aria-hidden="true" />}
       </button>
@@ -532,7 +532,7 @@ export function RefreshControl({
   const shownAt = updatedAt ?? lastRefresh;
 
   return (
-    <div className="inline-flex items-center gap-2 text-xs text-fg-3">
+    <div className="refresh-control inline-flex items-center gap-2 text-xs text-fg-3">
       {shownAt ? (
         <span className="hidden sm:inline">
           Updated <TimeAgo value={shownAt} />
@@ -543,7 +543,7 @@ export function RefreshControl({
         onClick={refresh}
         title={intervalMs ? `Refresh now (auto every ${Math.round(intervalMs / 1000)}s)` : "Refresh now"}
         aria-label="Refresh"
-        className={buttonClass({ size: "sm", className: "w-7 px-0" })}
+        className={buttonClass({ size: "sm", className: "w-8 px-0!" })}
       >
         <RefreshCw className={cx("h-3.5 w-3.5", busy && "animate-spin")} aria-hidden="true" />
       </button>

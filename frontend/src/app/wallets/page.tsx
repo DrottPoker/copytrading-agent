@@ -89,7 +89,7 @@ export default async function WalletsPage({
             aria-current={view === tab.id ? "page" : undefined}
             className={cx(
               "-mb-px inline-flex h-9 items-center gap-1.5 border-b-2 text-sm",
-              view === tab.id ? "border-fg font-medium text-fg" : "border-transparent text-fg-3 hover:text-fg",
+              view === tab.id ? "border-info font-semibold text-info" : "border-transparent text-fg-3 hover:text-fg",
             )}
           >
             {tab.label}

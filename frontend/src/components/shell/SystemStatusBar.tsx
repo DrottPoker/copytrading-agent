@@ -78,7 +78,7 @@ export function SystemStatusBar() {
   }, [load, pollMs]);
 
   return (
-    <div className="flex h-9 items-center gap-4 overflow-x-auto px-3 text-xs text-fg-3 sm:px-5 lg:px-6">
+    <div className="flex min-h-10 items-center gap-4 overflow-x-auto py-1.5 lg:min-h-12 px-3 text-xs text-fg-3 sm:px-5 lg:px-6">
       {health.kind === "loading" ? (
         <span className="text-fg-4">Connecting to backend</span>
       ) : health.kind === "unreachable" ? (
@@ -106,30 +106,30 @@ function HealthSummary({ health }: { health: HealthResponse }) {
   const slotsFull = health.activeCopyWallets >= health.maxRealtimeWallets;
 
   return (
-    <div className="flex shrink-0 items-center gap-4">
+    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
       <span className="inline-flex items-center gap-1.5">
         <span
           className={cx(
-            "rounded px-1.5 py-px text-2xs font-semibold tracking-wide",
-            mode.tone === "negative" ? "bg-negative text-white" : "bg-surface-3 text-fg",
+            "rounded-md px-2 py-0.5 text-2xs font-semibold tracking-wide",
+            mode.tone === "negative" ? "bg-negative text-white dark:text-canvas" : "bg-info/10 text-info",
           )}
         >
           {mode.label}
         </span>
         <span>{health.hyperliquidNetwork}</span>
       </span>
-      <span className="flex items-center gap-3">
+      <span className="flex items-center gap-2 sm:gap-4 sm:border-l sm:border-line-strong sm:pl-5">
         {services.map((service) => (
           <StatusDot
             key={service.label}
             tone={serviceTone(service.status)}
-            label={<span className="hidden sm:inline">{service.label}</span>}
+            label={<span className="text-2xs sm:text-xs">{service.label}</span>}
             title={`${service.label}: ${service.status}`}
           />
         ))}
       </span>
       <span
-        className="hidden items-center gap-1 md:inline-flex"
+        className="hidden items-center gap-2 border-l border-line-strong pl-5 md:inline-flex"
         title="Wallets followed over a realtime subscription. Hyperliquid allows a limited number."
       >
         Realtime

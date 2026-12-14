@@ -137,13 +137,13 @@ export function PerformancePanel({
         </p>
       ) : null}
       <PerformanceChart closedPnl={closedPnl} equity={equity} markers={markers} trades={points} />
-      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line pt-3 sm:grid-cols-3 lg:grid-cols-6">
+      <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.5rem),1fr))] gap-x-4 gap-y-2 border-t border-line pt-3 [overflow-wrap:anywhere]">
         {stats.map((stat) => (
           <div key={stat.label} className="min-w-0">
-            <dt className="truncate text-xs text-fg-3" title={stat.title}>
+            <dt className="text-xs text-fg-3" title={stat.title}>
               {stat.title ? <span className="cursor-help border-b border-dotted border-fg-4">{stat.label}</span> : stat.label}
             </dt>
-            <dd className="truncate text-sm font-medium tabular-nums">{stat.value}</dd>
+            <dd className="text-sm font-medium tabular-nums">{stat.value}</dd>
           </div>
         ))}
       </dl>
@@ -225,9 +225,9 @@ export function RiskPanel({ view }: { view: AccountView }) {
       {marketRows.length === 0 ? (
         <p className="text-xs text-fg-3">No open market exposure.</p>
       ) : (
-        <ul className="grid gap-1.5">
+        <ul className="@container grid gap-1.5">
           {marketRows.slice(0, 6).map((row) => (
-            <li key={row.coin} className="grid grid-cols-[4rem_minmax(0,1fr)_5.25rem_4.75rem] items-center gap-2 text-xs">
+            <li key={row.coin} className="grid grid-cols-2 items-center gap-x-2 gap-y-1 text-xs [overflow-wrap:anywhere] @min-[18rem]:grid-cols-[4rem_minmax(0,1fr)_5.25rem_4.75rem]">
               <span className="truncate font-medium">
                 {row.coin}
                 <span className="ml-1 font-normal text-fg-4">
@@ -237,7 +237,7 @@ export function RiskPanel({ view }: { view: AccountView }) {
                 </span>
               </span>
               <Meter value={row.notionalUsd / maxNotional} tone="neutral" />
-              <span className="text-right tabular-nums text-fg-2">{formatUsd(row.notionalUsd)}</span>
+              <span className="tabular-nums text-fg-2 @min-[18rem]:text-right">{formatUsd(row.notionalUsd)}</span>
               <span className="text-right">
                 <Pnl value={row.unrealizedPnlUsd} />
               </span>

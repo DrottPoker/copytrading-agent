@@ -33,9 +33,9 @@ export function ResearchAccounts({
       meta={`${accounts.length} total · ${pluralize(experiments, "experiment")}`}
       description="Select an account to inspect its positions and history. Returns use each account's own starting balance."
     >
-      <div className="max-h-80 overflow-auto">
-        <table className="data-table">
-          <thead className="sticky top-0 bg-surface">
+      <div className="max-h-96 overflow-auto md:max-h-80">
+        <table className="data-table account-table research-table">
+          <thead className="md:sticky md:top-0 md:bg-surface">
             <tr>
               <th>Account</th>
               <th>Copy rules</th>
@@ -54,37 +54,37 @@ export function ResearchAccounts({
               const active = selectedKey === account.key;
               const Indicator = active ? CheckCircle2 : Circle;
               return (
-                <tr key={account.key} className={active ? "bg-surface-2" : undefined}>
-                  <td>
+                <tr key={account.key} className={active ? "bg-info/8" : undefined}>
+                  <td data-label="Account">
                     <button
                       type="button"
                       aria-pressed={active}
                       className="inline-flex cursor-pointer items-center gap-2 font-medium hover:underline"
                       onClick={() => onSelect(account.key)}
                     >
-                      <Indicator className={active ? "size-4 text-positive" : "size-4 text-fg-3"} aria-hidden="true" />
+                      <Indicator className={active ? "size-4 text-info" : "size-4 text-fg-3"} aria-hidden="true" />
                       {account.label}
                     </button>
                   </td>
-                  <td><Badge tone={account.experiment ? "warning" : "neutral"}>{ruleNames(paper.experiment)}</Badge></td>
-                  <td><StatusDot tone={account.stateTone} label={account.stateLabel} title={account.stateDetail ?? undefined} /></td>
-                  <td className="num">{formatUsd(paper.startingBalanceUsd)}</td>
-                  <td className="num">{formatUsd(account.equityUsd)}</td>
-                  <td className="num"><Pnl value={account.totalPnlUsd} /></td>
-                  <td className="num"><PnlPercent value={account.returnPct} /></td>
-                  <td className="num">{account.openPositionCount}</td>
-                  <td className="space-x-3">
+                  <td data-label="Copy rules"><Badge tone={account.experiment ? "warning" : "neutral"}>{ruleNames(paper.experiment)}</Badge></td>
+                  <td data-label="Status"><StatusDot tone={account.stateTone} label={account.stateLabel} title={account.stateDetail ?? undefined} /></td>
+                  <td data-label="Start" className="num">{formatUsd(paper.startingBalanceUsd)}</td>
+                  <td data-label="Equity" className="num">{formatUsd(account.equityUsd)}</td>
+                  <td data-label="Total PnL" className="num"><Pnl value={account.totalPnlUsd} /></td>
+                  <td data-label="Return" className="num"><PnlPercent value={account.returnPct} /></td>
+                  <td data-label="Open" className="num">{account.openPositionCount}</td>
+                  <td data-label="Details" className="space-x-3">
                     <Link
                       href={`/research/quality?account=${encodeURIComponent(account.key)}`}
                       aria-label={`Data quality for ${account.label}`}
-                      className="text-xs font-medium text-fg-2 hover:underline"
+                      className="text-xs font-medium text-info hover:underline"
                     >
                       Quality
                     </Link>
                     <Link
                       href={`/analytics?account=${encodeURIComponent(account.key)}`}
                       aria-label={`Analytics for ${account.label}`}
-                      className="text-xs font-medium text-fg-2 hover:underline"
+                      className="text-xs font-medium text-info hover:underline"
                     >
                       Analytics
                     </Link>
