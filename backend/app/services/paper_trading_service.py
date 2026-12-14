@@ -37,6 +37,7 @@ from app.integrations.hyperliquid_client import HyperliquidClient
 from app.integrations.hyperliquid_info_budget import info_priority
 from app.schemas.paper_trading import (
     PaperAccountPerformanceResponse,
+    PaperSummaryView,
     PaperTradingPolicyRead,
     PaperTradingSummaryResponse,
 )
@@ -366,6 +367,8 @@ async def get_paper_trading_summary(
     client: HyperliquidClient | None = None,
     include_market_prices: bool = True,
     refresh_allocations: bool = False,
+    view: PaperSummaryView = "full",
+    account_key: str | None = None,
 ) -> PaperTradingSummaryResponse:
     resolved_settings = settings or get_settings()
     source_allocations: dict[str, CopySourceAllocation] = {}
@@ -375,7 +378,7 @@ async def get_paper_trading_summary(
             settings=resolved_settings,
         )
         await session.commit()
-    else:
+    elif view != "overview":
         source_allocations = {
             allocation.source_wallet.lower(): allocation
             for allocation in await load_copy_source_allocations(
@@ -402,22 +405,8 @@ async def get_paper_trading_summary(
         .where(PaperTradingAccount.archived_at.is_(None))
         .order_by(PaperTradingAccount.key.asc())
     )
-    open_sources = open_copy_source_select().subquery("summary_open_copy_sources")
-    open_position_sources = select(open_sources.c.source_wallet).distinct()
-    allocations_result = await session.execute(
-        select(PaperCopyAllocation)
-        .join(PaperTradingAccount, PaperTradingAccount.key == PaperCopyAllocation.account_key)
-        .where(PaperTradingAccount.archived_at.is_(None))
-        .where(
-            PaperCopyAllocation.active.is_(True)
-            | PaperCopyAllocation.source_wallet.in_(open_position_sources)
-            | PaperCopyAllocation.source_wallet.in_(list(source_allocations.keys()))
-        )
-        .order_by(
-            PaperCopyAllocation.active.desc(),
-            PaperCopyAllocation.account_key.asc(),
-            PaperCopyAllocation.rank.asc(),
-        )
+    allocations = (
+        [] if view == "overview" else await load_summary_allocations(session, source_allocations)
     )
     positions_result = await session.execute(
         select(PaperPosition).order_by(
@@ -429,22 +418,32 @@ async def get_paper_trading_summary(
     account_rows = accounts_result.all()
     accounts = [row[0] for row in account_rows]
     ledger = {row[0].key: row[1] for row in account_rows}
-    allocations = list(allocations_result.scalars().all())
     positions = list(positions_result.scalars().all())
+    detail_keys = [account.key for account in accounts]
+    detail_account_key = None
+    if view == "overview":
+        detail_keys = []
+    elif view == "research" and detail_keys:
+        detail_account_key = account_key if account_key in detail_keys else detail_keys[0]
+        detail_keys = [detail_account_key]
+
     # The limit applies per account, so a busy account cannot crowd out another one.
     recent_fills: list[PaperCopyFill] = []
-    for account in accounts:
+    for key in detail_keys:
         fills_result = await session.scalars(
             select(PaperCopyFill)
-            .where(PaperCopyFill.account_key == account.key)
+            .where(PaperCopyFill.account_key == key)
             .order_by(PaperCopyFill.filled_at.desc(), PaperCopyFill.created_at.desc())
             .limit(recent_fill_limit)
         )
         recent_fills.extend(fills_result.all())
-    source_performance_rows = await load_paper_source_performance_rows(session)
+    # Monitoring time is shared, so the set of sources must still span all accounts.
+    source_performance_rows = (
+        await load_paper_source_performance_rows(session) if detail_keys else []
+    )
     summary_source_wallets = [
         *(allocation.source_wallet for allocation in allocations),
-        *(position.source_wallet for position in positions),
+        *(position.source_wallet for position in positions if view != "overview"),
         *(fill.source_wallet for fill in recent_fills),
         *(row["source_wallet"] for row in source_performance_rows),
         *(allocation.source_wallet for allocation in source_allocations.values()),
@@ -474,9 +473,8 @@ async def get_paper_trading_summary(
             quotes = await SUMMARY_MARKET_PRICE_CACHE.risk_quotes.fetch(client, coins, ttl)
     market_prices = fresh_marks(quotes, ttl)
     updated_at = datetime.now(UTC)
-    position_fill_counts = await load_paper_position_fill_counts(
-        session,
-        positions=positions,
+    position_fill_counts = (
+        await load_paper_position_fill_counts(session, positions=positions) if detail_keys else {}
     )
     position_rows = [
         paper_position_read(
@@ -491,6 +489,7 @@ async def get_paper_trading_summary(
         for position in positions
     ]
     return PaperTradingSummaryResponse(
+        detail_account_key=detail_account_key,
         recovery=await recovery_health(session),
         policy=paper_trading_policy(resolved_settings),
         accounts=paper_account_reads(
@@ -506,10 +505,12 @@ async def get_paper_trading_summary(
             source_allocations=source_allocations,
             source_labels=source_labels,
             realtime_monitoring=realtime_monitoring,
-        ),
-        positions=position_rows,
+        )
+        if view != "overview"
+        else [],
+        positions=position_rows if view != "overview" else [],
         wallet_performance=paper_wallet_performance_reads(
-            account_keys=[account.key for account in accounts],
+            account_keys=detail_keys,
             allocations=allocations,
             positions=position_rows,
             source_performance_rows=source_performance_rows,
@@ -528,6 +529,29 @@ async def get_paper_trading_summary(
             ),
         ),
     )
+
+
+async def load_summary_allocations(
+    session: AsyncSession, source_allocations: dict[str, CopySourceAllocation]
+) -> list[PaperCopyAllocation]:
+    open_sources = open_copy_source_select().subquery("summary_open_copy_sources")
+    open_position_sources = select(open_sources.c.source_wallet).distinct()
+    allocations_result = await session.execute(
+        select(PaperCopyAllocation)
+        .join(PaperTradingAccount, PaperTradingAccount.key == PaperCopyAllocation.account_key)
+        .where(PaperTradingAccount.archived_at.is_(None))
+        .where(
+            PaperCopyAllocation.active.is_(True)
+            | PaperCopyAllocation.source_wallet.in_(open_position_sources)
+            | PaperCopyAllocation.source_wallet.in_(list(source_allocations.keys()))
+        )
+        .order_by(
+            PaperCopyAllocation.active.desc(),
+            PaperCopyAllocation.account_key.asc(),
+            PaperCopyAllocation.rank.asc(),
+        )
+    )
+    return list(allocations_result.scalars().all())
 
 
 async def get_paper_account_performance(

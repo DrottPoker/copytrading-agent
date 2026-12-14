@@ -107,7 +107,7 @@ function Paged<T>({
 
 function SourceCell({ href, label, title }: { href: string | null; label: string; title?: string }) {
   return href ? (
-    <Link href={href} className="block max-w-[11.25rem] truncate hover:underline" title={title}>
+    <Link href={href} prefetch={false} className="block max-w-[11.25rem] truncate hover:underline" title={title}>
       {label}
     </Link>
   ) : (

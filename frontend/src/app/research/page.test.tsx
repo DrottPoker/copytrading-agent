@@ -9,6 +9,9 @@ import ResearchPage from "./page";
 vi.mock("next/navigation", () => ({
   redirect: (href: string) => { throw new Error(href); },
 }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => ({ value: "remembered" }) }),
+}));
 vi.mock("@/lib/api", () => ({
   getPaperTradingSummary: vi.fn(),
   getTradingAccounts: vi.fn(),
@@ -25,7 +28,18 @@ describe("workspace routes", () => {
   it("loads paper accounts without requesting live accounts", async () => {
     const page = await ResearchPage({ searchParams: Promise.resolve({ account: "a+b", create: "paper" }) });
     expect(page.props).toMatchObject({ accountType: "paper", initialCreate: true, initialAccountKey: "a+b" });
+    expect(getPaperTradingSummary).toHaveBeenCalledWith({
+      account: "a+b", view: "research", includeMarketPrices: false, recentFillLimit: 250,
+    });
     expect(getTradingAccounts).not.toHaveBeenCalled();
+  });
+
+  it("requests only the remembered account's details when the URL has no account", async () => {
+    const page = await ResearchPage({});
+    expect(getPaperTradingSummary).toHaveBeenCalledWith(expect.objectContaining({
+      account: "remembered", view: "research",
+    }));
+    expect(page.props.initialAccountKey).toBeNull();
   });
 
   it("redirects old paper bookmarks before a live form can open", async () => {

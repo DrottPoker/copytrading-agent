@@ -106,7 +106,7 @@ export function PositionsPanel({
                   </td>
                   <td>
                     {position.sourceHref ? (
-                      <Link href={position.sourceHref} className="block max-w-[11.25rem] truncate hover:underline" title={position.sourceWallet}>
+                      <Link href={position.sourceHref} prefetch={false} className="block max-w-[11.25rem] truncate hover:underline" title={position.sourceWallet}>
                         {position.sourceLabel}
                       </Link>
                     ) : (

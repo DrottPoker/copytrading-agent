@@ -24,10 +24,10 @@ import { toneText } from "@/components/ui/tone";
 import { ScoreDetailsDialog } from "@/components/wallets/ScoreDetailsDialog";
 import { WalletDetailActions, WalletHistory } from "@/components/wallets/WalletDetailClient";
 import {
-  getPaperTradingSummary,
   getWallet,
   getWalletCopyTrades,
   getWalletFills,
+  getWalletOverview,
   getWalletScoreDetail,
   getWalletSourceTrades,
   getWalletStats,
@@ -75,12 +75,10 @@ export default async function WalletDetailPage({ params }: { params: Promise<{ a
     getWalletSourceTrades(wallet.address),
     getWalletCopyTrades(wallet.address),
     getWalletScoreDetail(wallet.address),
-    getPaperTradingSummary({ includeMarketPrices: false, recentFillLimit: 1 }),
+    getWalletOverview(),
   ]);
   const followedLive = new Set(
-    [...summary.realtimeMonitoring.desiredWallets, ...summary.realtimeMonitoring.monitoredWallets].map((item) =>
-      item.toLowerCase(),
-    ),
+    summary ? [...summary.desiredWallets, ...summary.monitoredWallets].map((item) => item.toLowerCase()) : [],
   );
   const status = walletStatus(wallet, followedLive);
   const score = wallet.score;

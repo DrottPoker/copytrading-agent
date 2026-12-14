@@ -3,7 +3,7 @@
 import { ArrowDown, ArrowUp, Plus, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { startTransition, useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
 import { Address, Dialog, Pagination, TimeAgo, usePagination } from "@/components/ui/client";
@@ -156,10 +156,12 @@ export function WalletsTable({
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-4" aria-hidden="true" />
           <input
             type="search"
-            value={query}
             onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(0);
+              const value = event.currentTarget.value;
+              startTransition(() => {
+                setQuery(value);
+                setPage(0);
+              });
             }}
             placeholder="Search name, address, or notes"
             className="field w-full pl-8"
@@ -246,7 +248,7 @@ export function WalletsTable({
               {pageItems.map((wallet) => (
                 <tr key={wallet.id}>
                   <td>
-                    <Link href={`/wallets/${wallet.address}`} className="block max-w-[13.75rem] truncate font-medium hover:underline">
+                    <Link href={`/wallets/${wallet.address}`} prefetch={false} className="block max-w-[13.75rem] truncate font-medium hover:underline">
                       {walletDisplayName(wallet)}
                     </Link>
                     <Address address={wallet.address} />
@@ -328,6 +330,7 @@ export function WalletsTable({
                     <td>
                       <Link
                         href={`/wallets/${wallet.address}`}
+                        prefetch={false}
                         className="block max-w-[13.75rem] truncate font-medium hover:underline"
                         title={wallet.notes ?? undefined}
                       >

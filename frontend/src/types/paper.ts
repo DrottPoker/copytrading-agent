@@ -243,6 +243,7 @@ export type PaperClosedTrade = {
 };
 
 export type PaperTradingSummaryResponse = {
+  detailAccountKey?: string | null;
   recovery?: {
     depletedOrders?: number;
     unpricedBooks?: number;

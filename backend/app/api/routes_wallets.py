@@ -16,7 +16,13 @@ from app.schemas.fill import (
 from app.schemas.pool_import import PoolFillImportResponse
 from app.schemas.source_trade import SourceTradeListResponse
 from app.schemas.trade import CopyTradeListResponse
-from app.schemas.wallet import WalletCreate, WalletListResponse, WalletRead, WalletUpdate
+from app.schemas.wallet import (
+    WalletCreate,
+    WalletListResponse,
+    WalletOverview,
+    WalletRead,
+    WalletUpdate,
+)
 from app.schemas.wallet_cleanup import (
     CurrentDrawdownPruneResponse,
     LowScorePruneResponse,
@@ -47,6 +53,7 @@ from app.services.wallet_service import (
     create_wallet,
     delete_wallet,
     get_wallet,
+    get_wallet_overview,
     list_wallets,
     update_wallet,
 )
@@ -97,6 +104,14 @@ async def list_wallets_route(
         offset=offset,
     )
     return WalletListResponse(items=wallets, total=total, limit=resolved_limit, offset=offset)
+
+
+@router.get("/overview", response_model=WalletOverview)
+async def wallet_overview_route(
+    session: Annotated[AsyncSession, Depends(db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> WalletOverview:
+    return await get_wallet_overview(session, settings=settings)
 
 
 @router.post("/fills/import-pool", response_model=PoolFillImportResponse)

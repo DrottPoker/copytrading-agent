@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 
 import { TradingWorkspace } from "@/components/trading/TradingWorkspace";
 import { emptyTradingAccounts, getPaperTradingSummary } from "@/lib/api";
+import { accountFromCookie, SELECTED_ACCOUNT_COOKIE } from "@/lib/selected-account";
 
 export const metadata: Metadata = { title: "Forskning" };
 export const dynamic = "force-dynamic";
@@ -13,7 +15,10 @@ export default async function ResearchPage({
 }) {
   const params = await searchParams;
   const account = firstParam(params?.account);
-  const summary = await getPaperTradingSummary({ includeMarketPrices: false, recentFillLimit: 250 });
+  const preferred = account ?? accountFromCookie((await cookies()).get(SELECTED_ACCOUNT_COOKIE)?.value);
+  const summary = await getPaperTradingSummary({
+    view: "research", account: preferred, includeMarketPrices: false, recentFillLimit: 250,
+  });
   return (
     <TradingWorkspace
       key={account}

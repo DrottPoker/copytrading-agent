@@ -656,6 +656,15 @@ research book capture, which adds public reads after paper skips and
 increases storage. Measure API budget, database growth and worker latency
 on a separate research installation before enabling it.
 
+### Dashboard performance upgrade
+
+Revision `4f0e2c167ba9` follows `ab20e1da1846`. It adds a B-tree index on
+`wallet_fills.received_at` so Analytics can read the newest receipt directly.
+The deployment script stops application writers before migration. Allow
+time and disk space for the one-time index build on the full fill history.
+For a manual upgrade, stop writers first as the index build blocks writes.
+Downgrading removes only this index.
+
 ### Controlled trials upgrade
 
 Revision `ab20e1da1846` follows `925c2f71d848` and creates the trial
@@ -1145,7 +1154,7 @@ On an isolated Docker host with the specified Postgres image already present,
 rehearse a trusted, decrypted dump using its expected Alembic revision, e.g.
 
 ```bash
-bash infra/rehearse-restore.sh ab20e1da1846 < trusted.dump
+bash infra/rehearse-restore.sh 4f0e2c167ba9 < trusted.dump
 ```
 
 The drill starts a disposable Postgres container with networking disabled and

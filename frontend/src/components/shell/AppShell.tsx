@@ -16,12 +16,13 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { ConfirmProvider } from "@/components/ui/client";
+import { Spinner } from "@/components/ui/primitives";
 import { cx } from "@/lib/cx";
 
 import { SystemStatusBar } from "./SystemStatusBar";
@@ -213,6 +214,7 @@ function Sidebar({ pathname, close }: { pathname: string; close?: () => void }) 
                         aria-hidden="true"
                       />
                       {item.label}
+                      <NavigationProgress />
                     </Link>
                   </li>
                 );
@@ -228,6 +230,16 @@ function Sidebar({ pathname, close }: { pathname: string; close?: () => void }) 
       </div>
     </>
   );
+}
+
+function NavigationProgress() {
+  const { pending } = useLinkStatus();
+  return pending ? (
+    <span role="status" className="ml-auto text-info">
+      <Spinner />
+      <span className="sr-only">Loading page</span>
+    </span>
+  ) : null;
 }
 
 // Commit date and hash of the deployed build; "dev" outside a VPS deployment.

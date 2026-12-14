@@ -4,6 +4,16 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-15
+
+### Dashboard performance
+
+Overview shows jobs, wallet counts and activity while account prices load.
+Forskning loads execution history for the selected account. Wallets fetches
+one list at a time and uses a small summary for the counters. Analytics
+uses an index to find the newest fill receipt. Navigation gives immediate
+feedback and table timestamps share timers.
+
 ## 2026-12-14
 
 ### Dashboard design

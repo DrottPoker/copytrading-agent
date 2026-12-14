@@ -495,6 +495,15 @@ Server-rendered dashboard data fetches use `serverApiTimeoutMs` from
 cannot block page navigation for minutes. Fetches slower than 2000 ms are
 logged by the frontend container for diagnosis.
 
+Overview starts `GET /paper-trading?view=overview` alongside the other
+requests. React Suspense lets the navigation, wallet pipeline, jobs and
+activity render while market prices arrive. The account rows and attention
+checks share the same valuation request. Wallet counts come from
+`GET /wallets/overview` and the ranking table requests eight rows in score
+order. Wallet links in long tables do not prefetch every detail route.
+Timestamps share one timer per update interval and formatted cells reuse
+number and date formatters. These optimizations do not cache account data.
+
 The Analytics page reads `GET /analytics` with an `account` and a `period`. The
 endpoint returns pre-aggregated rows so the dashboard can render pool coverage,
 score buckets, opportunity and risk wallet lists, 30D source and coin
@@ -1340,13 +1349,13 @@ sequenceDiagram
     Worker->>HL: metaAndAssetCtxs, fundingHistory and candidate books
     Worker->>DB: equity snapshots, funding, liquidations, and exit-only latch
   end
-  UI->>API: GET /paper-trading
+  UI->>API: GET /paper-trading?view=research&account={account_key}
   API->>DB: load paper state
   opt include_market_prices=true
     API->>HL: current market prices for open paper positions
   end
   API->>API: compute unrealized PnL and per-account source-wallet PnL
-  API-->>UI: accounts, allocations, positions, wallet PnL, recent fills per account
+  API-->>UI: accounts, allocations, positions and selected account wallet PnL and fills
   UI->>API: GET /paper-trading/accounts/{account_key}/performance
   API->>DB: equity snapshots and round trips since the last reset
   API-->>UI: equity curve, drawdown, trade statistics, newest round trips

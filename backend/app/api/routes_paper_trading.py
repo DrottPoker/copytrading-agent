@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.integrations.hyperliquid_client import HyperliquidClient
 from app.schemas.paper_trading import (
     PaperAccountPerformanceResponse,
+    PaperSummaryView,
     PaperTradingAccountCreateRequest,
     PaperTradingSummaryResponse,
 )
@@ -44,6 +45,8 @@ async def get_paper_trading_route(
     recent_fill_limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     include_market_prices: Annotated[bool, Query()] = True,
     refresh_allocations: Annotated[bool, Query()] = False,
+    view: Annotated[PaperSummaryView, Query()] = "full",
+    account: Annotated[str | None, Query(max_length=200)] = None,
 ) -> PaperTradingSummaryResponse:
     return await get_paper_trading_summary(
         session,
@@ -51,6 +54,8 @@ async def get_paper_trading_route(
         recent_fill_limit=recent_fill_limit,
         include_market_prices=include_market_prices,
         refresh_allocations=refresh_allocations,
+        view=view,
+        account_key=account,
     )
 
 

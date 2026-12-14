@@ -10,6 +10,25 @@ const LOCALE = "en-US";
 const MINUS = "−";
 export const EMPTY = "-";
 
+// Tables reuse a small set of precisions across thousands of cells and refreshes.
+const numbers = new Map<number, Intl.NumberFormat>();
+const fixedNumbers = new Map<number, Intl.NumberFormat>();
+const compactNumber = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1, notation: "compact" });
+const smallPrice = new Intl.NumberFormat(LOCALE, { maximumSignificantDigits: 5 });
+
+function numberFormat(decimals: number, fixed = false) {
+  const cache = fixed ? fixedNumbers : numbers;
+  let formatter = cache.get(decimals);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(LOCALE, {
+      maximumFractionDigits: decimals,
+      minimumFractionDigits: fixed ? decimals : 0,
+    });
+    cache.set(decimals, formatter);
+  }
+  return formatter;
+}
+
 export function numberValue(value: string | number) {
   return typeof value === "number" ? value : Number(value);
 }
@@ -44,7 +63,7 @@ export function formatInteger(value: NumericInput) {
     return EMPTY;
   }
   return withSign(
-    new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 }).format(Math.abs(Math.round(parsed))),
+    numberFormat(0).format(Math.abs(Math.round(parsed))),
     Math.round(parsed),
     false,
   );
@@ -56,7 +75,7 @@ export function formatNumber(value: NumericInput, maximumFractionDigits = 2) {
     return EMPTY;
   }
   return withSign(
-    new Intl.NumberFormat(LOCALE, { maximumFractionDigits }).format(Math.abs(parsed)),
+    numberFormat(maximumFractionDigits).format(Math.abs(parsed)),
     parsed,
     false,
   );
@@ -68,9 +87,7 @@ export function formatCompact(value: NumericInput) {
     return EMPTY;
   }
   return withSign(
-    new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1, notation: "compact" }).format(
-      Math.abs(parsed),
-    ),
+    compactNumber.format(Math.abs(parsed)),
     parsed,
     false,
   );
@@ -87,9 +104,7 @@ export function formatUsd(
   const absolute = Math.abs(parsed);
   const compact = options.compact && absolute >= 10_000;
   const decimals = options.decimals ?? 2;
-  const formatted = new Intl.NumberFormat(LOCALE, compact
-    ? { maximumFractionDigits: 1, notation: "compact" }
-    : { maximumFractionDigits: decimals, minimumFractionDigits: decimals }).format(absolute);
+  const formatted = (compact ? compactNumber : numberFormat(decimals, true)).format(absolute);
   const rounded = Number(absolute.toFixed(compact ? 1 : decimals));
   return withSign(`$${formatted}`, rounded === 0 ? 0 : parsed, options.signed ?? false);
 }
@@ -110,10 +125,7 @@ export function formatPercent(
   const decimals = options.decimals ?? 1;
   const percent = parsed * 100;
   const rounded = Number(Math.abs(percent).toFixed(decimals));
-  const formatted = new Intl.NumberFormat(LOCALE, {
-    maximumFractionDigits: decimals,
-    minimumFractionDigits: decimals,
-  }).format(rounded);
+  const formatted = numberFormat(decimals, true).format(rounded);
   return withSign(`${formatted}%`, rounded === 0 ? 0 : percent, options.signed ?? false);
 }
 
@@ -163,9 +175,7 @@ export function formatScore(value: NumericInput) {
     return EMPTY;
   }
   return withSign(
-    new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(
-      Math.abs(parsed),
-    ),
+    numberFormat(1, true).format(Math.abs(parsed)),
     Number(Math.abs(parsed).toFixed(1)) === 0 ? 0 : parsed,
     false,
   );
@@ -180,10 +190,10 @@ export function formatPrice(value: NumericInput) {
   const absolute = Math.abs(parsed);
   const formatted =
     absolute >= 1000
-      ? new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 2 }).format(absolute)
+      ? numberFormat(2).format(absolute)
       : absolute >= 1
-        ? new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 4 }).format(absolute)
-        : new Intl.NumberFormat(LOCALE, { maximumSignificantDigits: 5 }).format(absolute);
+        ? numberFormat(4).format(absolute)
+        : smallPrice.format(absolute);
   return withSign(formatted, parsed, false);
 }
 
@@ -205,7 +215,7 @@ export function formatBytes(value: number | null | undefined) {
     size /= 1024;
     unitIndex += 1;
   }
-  return `${new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 }).format(size)} ${
+  return `${numberFormat(1).format(size)} ${
     units[unitIndex]
   }`;
 }
@@ -222,6 +232,12 @@ export function dateMs(value: DateInput) {
   return toDate(value)?.getTime() ?? 0;
 }
 
+const day = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" });
+const clock = { hour: "2-digit", hourCycle: "h23", minute: "2-digit" } as const;
+const hourMinute = new Intl.DateTimeFormat(LOCALE, clock);
+const hourMinuteSecond = new Intl.DateTimeFormat(LOCALE, { ...clock, second: "2-digit" });
+const dateTimes = new Map<string, Intl.DateTimeFormat>();
+
 /** Short date and time, for example "Oct 10, 23:51". Older years include the year. */
 export function formatDateTime(value: DateInput, options: { seconds?: boolean } = {}) {
   const date = toDate(value);
@@ -229,15 +245,19 @@ export function formatDateTime(value: DateInput, options: { seconds?: boolean } 
     return EMPTY;
   }
   const sameYear = date.getFullYear() === new Date().getFullYear();
-  return new Intl.DateTimeFormat(LOCALE, {
-    day: "numeric",
-    hour: "2-digit",
-    hourCycle: "h23",
-    minute: "2-digit",
-    month: "short",
-    second: options.seconds ? "2-digit" : undefined,
-    year: sameYear ? undefined : "numeric",
-  }).format(date);
+  const key = `${sameYear}:${Boolean(options.seconds)}`;
+  let formatter = dateTimes.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(LOCALE, {
+      ...clock,
+      day: "numeric",
+      month: "short",
+      second: options.seconds ? "2-digit" : undefined,
+      year: sameYear ? undefined : "numeric",
+    });
+    dateTimes.set(key, formatter);
+  }
+  return formatter.format(date);
 }
 
 /** Day of the year without the time, for example "Oct 10". */
@@ -246,7 +266,7 @@ export function formatDay(value: DateInput) {
   if (!date) {
     return EMPTY;
   }
-  return new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" }).format(date);
+  return day.format(date);
 }
 
 /** Hours and minutes, for example "23:51". */
@@ -255,7 +275,7 @@ export function formatHourMinute(value: DateInput) {
   if (!date) {
     return EMPTY;
   }
-  return new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", hourCycle: "h23", minute: "2-digit" }).format(date);
+  return hourMinute.format(date);
 }
 
 /** Full timestamp for tooltips, for example "2026-10-10 23:51:05". */
@@ -275,12 +295,7 @@ export function formatTime(value: DateInput) {
   if (!date) {
     return EMPTY;
   }
-  return new Intl.DateTimeFormat(LOCALE, {
-    hour: "2-digit",
-    hourCycle: "h23",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(date);
+  return hourMinuteSecond.format(date);
 }
 
 /** Relative time such as "4m ago" or "in 2h". */

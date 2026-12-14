@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConfirmProvider } from "@/components/ui/client";
@@ -50,6 +50,46 @@ afterEach(() => {
 });
 
 describe("account workspaces", () => {
+  it("requests one history, skips overlapping polls and discards late account responses", async () => {
+    const initial = { ...paper, detailAccountKey: "paper-test" };
+    const requests: { url: URL; signal?: AbortSignal | null; resolve: (response: Response) => void }[] = [];
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+      if (path.includes("/performance")) return Promise.resolve(Response.json({}, { status: 503 }));
+      return new Promise<Response>((resolve) => {
+        requests.push({ url: new URL(path, window.location.href), signal: init?.signal, resolve });
+      });
+    });
+    vi.useFakeTimers();
+    try {
+      const { unmount } = render(
+        <ConfirmProvider>
+          <TradingWorkspace accountType="paper" initialAccountKey={null} initialCreate={false}
+            initialSummary={initial} initialTradingAccounts={live} />
+        </ConfirmProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Trial X" }));
+      expect(screen.getByText("Loading copy sources and history")).toBeInTheDocument();
+      expect(requests[0].url.searchParams.get("view")).toBe("research");
+      expect(requests[0].url.searchParams.get("account")).toBe(experiment.key);
+      expect(requests[0].url.searchParams.get("recent_fill_limit")).toBe("250");
+      await act(() => vi.advanceTimersByTimeAsync(8000));
+      expect(requests).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Paper test" }));
+      expect(requests[0].signal?.aborted).toBe(true);
+      expect(requests[1].url.searchParams.get("account")).toBe("paper-test");
+      await act(async () => requests[1].resolve(Response.json(initial)));
+      await act(async () => requests[0].resolve(Response.json({ ...paper, detailAccountKey: experiment.key })));
+      expect(screen.queryByText("Loading copy sources and history")).toBeNull();
+      expect(screen.getByRole("button", { name: "Paper test" })).toHaveAttribute("aria-pressed", "true");
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(requests).toHaveLength(3);
+      unmount();
+      expect(requests[2].signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["live", "paper"] as const)("scopes the funding warning in %s", (type) => {
     mount(type);
     expect(Boolean(screen.queryByText("Paper funding is incomplete"))).toBe(type === "paper");

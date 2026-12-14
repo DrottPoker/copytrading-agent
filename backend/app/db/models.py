@@ -85,6 +85,7 @@ class WalletFill(Base, TimestampMixin):
         Index("ix_wallet_fills_wallet_timestamp", "wallet_address", "timestamp_ms"),
         Index("ix_wallet_fills_wallet_coin_timestamp", "wallet_address", "coin", "timestamp_ms"),
         Index("ix_wallet_fills_timestamp", "timestamp_ms"),
+        Index("ix_wallet_fills_received_at", "received_at"),
         Index(
             "ix_wallet_fills_liquidation_wallet_timestamp",
             "wallet_address",

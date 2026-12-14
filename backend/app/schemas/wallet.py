@@ -90,3 +90,19 @@ class WalletListResponse(CamelModel):
     total: int
     limit: int
     offset: int
+
+
+class WalletOverview(CamelModel):
+    measured_at: datetime
+    pool: int
+    archived: int
+    enabled: int
+    scored: int
+    strong: int
+    stale_24h: int
+    unpolled: int
+    estimated_fills: int
+    wallets_with_history: int
+    top_wallet_count: int
+    desired_wallets: list[str]
+    monitored_wallets: list[str]
