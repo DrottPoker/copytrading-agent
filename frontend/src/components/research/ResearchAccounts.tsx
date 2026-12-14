@@ -73,7 +73,14 @@ export function ResearchAccounts({
                   <td className="num"><Pnl value={account.totalPnlUsd} /></td>
                   <td className="num"><PnlPercent value={account.returnPct} /></td>
                   <td className="num">{account.openPositionCount}</td>
-                  <td>
+                  <td className="space-x-3">
+                    <Link
+                      href={`/research/quality?account=${encodeURIComponent(account.key)}`}
+                      aria-label={`Data quality for ${account.label}`}
+                      className="text-xs font-medium text-fg-2 hover:underline"
+                    >
+                      Quality
+                    </Link>
                     <Link
                       href={`/analytics?account=${encodeURIComponent(account.key)}`}
                       aria-label={`Analytics for ${account.label}`}

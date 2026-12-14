@@ -1,11 +1,12 @@
-import { ChartNoAxesCombined, ClipboardList, Files, FlaskConical } from "lucide-react";
+import { ChartNoAxesCombined, ClipboardList, Gauge, Files, FlaskConical } from "lucide-react";
 import Link from "next/link";
 
 import { cx } from "@/lib/cx";
 
-export function ResearchNav({ active }: { active: "accounts" | "studies" | "trials" }) {
+export function ResearchNav({ active }: { active: "accounts" | "quality" | "studies" | "trials" }) {
   const links = [
     { href: "/research", key: "accounts", label: "Accounts", icon: FlaskConical },
+    { href: "/research/quality", key: "quality", label: "Data quality", icon: Gauge },
     { href: "/research/trials", key: "trials", label: "Controlled trials", icon: ClipboardList },
     { href: "/research/studies", key: "studies", label: "Study reports", icon: Files },
     { href: "/analytics", key: "analytics", label: "Analytics", icon: ChartNoAxesCombined },

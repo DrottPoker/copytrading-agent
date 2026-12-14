@@ -554,6 +554,45 @@ cannot reconstruct exchange priority, intrainterval liquidations or
 alternative decisions the production engine never recorded. It cannot
 validate a wider limit, a different experiment rule or live profitability.
 
+## Research data quality
+
+Open **Forskning > Data quality** or follow **Quality** on a paper account.
+Select two accounts and a rolling 24-hour, 7-day or 30-day window. Refresh
+to take a new snapshot. The report defaults to seven days and lists
+experiments first. The summary describes observed records and cannot
+detect signals that never reached the database.
+
+- Decisions use source time in the current balance period. Each part of a
+  flip counts once. Unique signals use the source and external fill ID.
+  Manual, forced, reconciled, time-limit and synthetic retry records stay
+  outside the source decision denominator. Full closes include those paths
+  and exclude partial reductions. Close days and source counts describe
+  sample concentration. Correlated closes can share the same source or day.
+- Technical failures include missing inputs, valuation failures, missed
+  deadlines and ledger blocks. Unfilled IOC and price drift count as market
+  constraints. Minimum orders, copy or risk rules, and no-action skips
+  are separate. The share without a known technical problem divides known
+  nontechnical outcomes by all parts. Unknown reasons remain visible.
+- Realtime P95 uses nearest rank on valid receipt-to-decision intervals.
+  Recovery, retries, negative intervals and incomplete timestamps do not
+  contribute. The count next to P95 shows timing coverage.
+- Funding coverage divides settled payments by settled, captured and
+  pending exposures in the window. Disabled rows are flagged separately.
+  A missing denominator has no percentage. The quality view includes
+  recent unsettled hours while the operations warning allows a minute.
+- Return uses the first and last available equity snapshots. Drawdown uses
+  the largest percentage decline from a sampled peak. At least two distinct
+  times and a positive initial value are required. Check the actual dates
+  before comparing accounts with different starts or gaps.
+- Matching requires the same source, fill and sequence, agreeing market,
+  side, source price, size and time, and the same known engine. Versions
+  come from diagnostics or the recorded policy. Conflicting versions are
+  unknown. Different outcomes compare actions, reasons and copied sizes.
+  Earlier turns require the same processing batch and valid account turns.
+  The engine table groups decisions by version, including noncontiguous
+  periods. Differences can reflect settings, capital or market conditions.
+  Use controlled trials for conclusions about strategies.
+
 ## Paper funding audit
 
 Forskning and the operations warning report payments pending for at least

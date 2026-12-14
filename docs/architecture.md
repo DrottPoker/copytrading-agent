@@ -1580,6 +1580,15 @@ cannot authorize a new entry once that time has been cleared. Existing
 positions can still close. Recovery checks only position IDs present before
 the source observation, so a replacement waits for the next pass.
 
+The research quality page requests `GET /paper-trading/quality` with
+optional `left` and `right` account keys and `days` from 1 to 30. A
+read-only repeatable-read transaction selects up to two unarchived accounts
+for detail. Each decision sample uses the newest 10,000 rows after the
+latest reset within the window, including legacy rows without an epoch.
+One extra row detects truncation, which disables matching. Funding and
+equity use the whole selected window after reset. The browser receives
+aggregates without source addresses, order books or raw payloads.
+
 Realtime paper deliveries consisting entirely of single-part entries use
 ordered groups targeting at most 72 account decisions. The initial eligible
 account count is a sizing hint. Every group keeps all accounts for one fill
