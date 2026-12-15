@@ -11,6 +11,7 @@ from typing import TextIO
 from uuid import UUID
 
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
@@ -264,11 +265,18 @@ async def tick(factory: async_sessionmaker[AsyncSession], settings: Settings) ->
         return
     async with factory.begin() as session:
         await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
-        trial = await session.scalar(
-            select(ResearchTrial)
-            .where(ResearchTrial.status == "running")
-            .with_for_update(skip_locked=True)
-        )
+        try:
+            trial = await session.scalar(
+                select(ResearchTrial)
+                .where(ResearchTrial.status == "running")
+                .with_for_update(skip_locked=True)
+            )
+        except DBAPIError as exc:
+            # SKIP LOCKED cannot skip an update committed after our snapshot.
+            if getattr(exc.orig, "sqlstate", None) != "40001":
+                raise
+            await session.rollback()
+            return
         if not trial or trial.progress["due"] > clock():
             return
         try:

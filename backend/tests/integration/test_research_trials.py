@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.dependencies import db_session
 from app.api.routes_research import router
@@ -106,6 +107,34 @@ async def test_missing_evidence_stops_the_enrolled_pair_only(integration_session
         assert not await session.scalar(
             select(PaperTradingAccount.key).where(PaperTradingAccount.enabled)
         )
+
+
+async def test_worker_skips_trial_updated_between_snapshot_and_row_lock(
+    integration_engine, integration_sessionmaker
+):
+    settings = enabled()
+    identity = uuid4()
+    async with integration_sessionmaker.begin() as session:
+        trial = await start(session, settings, identity, "A", Decimal(35))
+        next_progress = {**trial.progress, "due": worker.clock() + 60_000}
+
+    class ContendedSession(AsyncSession):
+        async def scalar(self, statement, *args, **kwargs):
+            # Pin the snapshot before a competing worker commits and releases the row.
+            await self.execute(select(ResearchTrial.id))
+            async with integration_sessionmaker.begin() as other:
+                running = await other.get(ResearchTrial, identity)
+                running.progress = next_progress
+            return await super().scalar(statement, *args, **kwargs)
+
+    contended = async_sessionmaker(integration_engine, class_=ContendedSession)
+    await worker.tick(contended, settings)
+    await worker.tick(integration_sessionmaker, settings)
+    async with integration_sessionmaker() as session:
+        saved = await session.get(ResearchTrial, identity)
+        assert saved.status == "running"
+        assert saved.progress == next_progress
+        assert not await session.scalar(select(ResearchRecord.trial_id))
 
 
 async def test_tape_resumes_without_duplicate_sample_and_fails_closed(

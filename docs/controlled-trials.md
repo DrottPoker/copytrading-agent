@@ -17,6 +17,11 @@ It polls every 15 seconds while visible and displays the latest 50 registrations
 including incomplete, cancelled and rejected runs. Retuning requires a fresh
 protocol and future observations.
 
+The scheduler checks for work every ten seconds. If another worker holds
+the trial lock or has committed an update since the current snapshot,
+the scheduler skips that check. The next check reads the latest committed
+progress before collecting another observation.
+
 | Study | Candidate and control | Primary difference |
 |---|---|---|
 | A | Top ten and ranks 11 through 20 | Mean weekly net return |
