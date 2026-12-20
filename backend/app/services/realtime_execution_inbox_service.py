@@ -4,13 +4,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, or_, select, tuple_, update
+from sqlalchemy import and_, case, delete, or_, select, tuple_, update
 from sqlalchemy.orm import aliased
 
 from app.db.models import RealtimeExecutionInbox
 from app.services.realtime_fill_service import StoredRealtimeFills
 
 logger = logging.getLogger(__name__)
+EXIT_ADVANCE = timedelta(seconds=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,11 @@ async def claim_next_realtime_execution(
         query = query.where(item.payload["isSnapshot"].as_string().is_distinct_from("true"))
     if busy_wallets:
         query = query.where(item.wallet_address.not_in(busy_wallets))
+    # Rank only eligible source heads. A retry never runs before available_at.
+    priority = case(
+        (item.payload["hasExit"].as_string() == "true", item.available_at - EXIT_ADVANCE),
+        else_=item.available_at,
+    )
     async with sessionmaker() as session:
         inbox = await session.scalar(
             query.where(
@@ -74,6 +80,7 @@ async def claim_next_realtime_execution(
                 )
             )
             .order_by(
+                priority,
                 RealtimeExecutionInbox.available_at.asc(),
                 RealtimeExecutionInbox.created_at.asc(),
                 RealtimeExecutionInbox.id.asc(),

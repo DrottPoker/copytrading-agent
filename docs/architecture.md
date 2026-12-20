@@ -254,8 +254,13 @@ Trading worker responsibilities:
   At most two independent sources run concurrently per trading worker.
   One slot always remains available to non-snapshot work when catch-up
   occupies the other. The oldest due message for a wallet keeps its place
-  while locked or waiting for the snapshot slot. A failed message in
-  backoff still yields to newer ready work. Each claim has a unique owner
+  while locked or waiting for the snapshot slot. Among ready source heads,
+  a non-snapshot message containing a reduction, close or flip ranks as if
+  due one second earlier. This limits overtaking. The hint uses the same
+  fill plan as pricing. Older payloads without it keep their original rank.
+  The priority changes neither eligibility nor any trading deadline.
+  Failed messages in backoff still yield to newer ready work.
+  Each claim has a unique owner
   and renews every third of the timeout. Losing ownership interrupts the
   attempt. A restart can reclaim stale work and replay committed parts
   without booking them twice. Live orders retain their separate consumer.

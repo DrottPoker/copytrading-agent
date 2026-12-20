@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.8"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.9"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -41,6 +41,7 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         title="Paper can price two independent sources concurrently",
         detail=(
             "The realtime inbox allows two independent sources and at most one snapshot. "
+            "Ready exits get up to one second of priority across sources. "
             "Live orders use a separate durable consumer. The order in which different "
             "sources reach the same account can differ."
         ),

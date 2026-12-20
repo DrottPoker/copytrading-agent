@@ -285,6 +285,47 @@ async def test_realtime_inbox_retry_does_not_starve_newer_work_and_stale_claim_r
 
 
 @pytest.mark.asyncio
+async def test_ready_exits_get_bounded_priority_across_wallets_only(integration_sessionmaker):
+    now = datetime.now(UTC)
+    opening = {
+        "tid": "open",
+        "coin": "BTC",
+        "side": "B",
+        "dir": "Open Long",
+        "px": "100",
+        "sz": "1",
+        "startPosition": "0",
+        "time": int(now.timestamp() * 1000),
+    }
+    closing = dict(opening, tid="close", side="A", dir="Close Long", startPosition="1")
+    oldest, same, other = ("0x" + n * 40 for n in "123")
+    async with integration_sessionmaker() as session:
+        for i, (wallet, fill) in enumerate(
+            [(oldest, opening), (same, opening), (same, closing), (other, closing)]
+        ):
+            stored = await store_realtime_fills(
+                session, wallet_address=wallet, fills=[fill], is_snapshot=False
+            )
+            item = await session.get(RealtimeExecutionInbox, UUID(stored.inbox_id))
+            item.available_at = now - timedelta(seconds=3 if not i else 1 - i / 10)
+            await session.commit()
+
+    order = []
+    for _ in range(4):
+        claim = await claim_next_realtime_execution(
+            integration_sessionmaker, owner="worker", claim_timeout_seconds=60, retry_base_seconds=1
+        )
+        assert claim is not None
+        order.append(
+            (claim.stored.wallet_address, claim.stored.rows_for_execution[0]["externalFillId"])
+        )
+        assert await complete_realtime_execution(
+            integration_sessionmaker, inbox_id=claim.inbox_id, owner="worker"
+        )
+    assert order == [(oldest, "open"), (other, "close"), (same, "open"), (same, "close")]
+
+
+@pytest.mark.asyncio
 async def test_locked_or_deferred_snapshot_keeps_its_place(integration_sessionmaker):
     now = datetime.now(UTC)
     async with integration_sessionmaker() as session:

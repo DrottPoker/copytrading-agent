@@ -79,7 +79,7 @@ async def prepare(sessions, monkeypatch, count):
         await session.commit()
 
 
-async def ingest(sessions, count, *, page_size=44):
+async def ingest(sessions, count, *, page_size=44, include_entry=True):
     timestamp = int(datetime.now(UTC).timestamp() * 1000)
     entry = {
         "tid": "entry",
@@ -92,7 +92,10 @@ async def ingest(sessions, count, *, page_size=44):
         "time": timestamp,
     }
     async with sessions() as session:
-        await store_realtime_fills(session, wallet_address=OTHER, fills=[entry], is_snapshot=False)
+        if include_entry:
+            await store_realtime_fills(
+                session, wallet_address=OTHER, fills=[entry], is_snapshot=False
+            )
         pages = []
         for start in range(0, count, page_size):
             exits = [
@@ -114,12 +117,13 @@ async def ingest(sessions, count, *, page_size=44):
     return pages
 
 
-async def drain(sessions):
-    stop = asyncio.Event()
-    stop.set()
+async def drain(sessions, *, stop=None, queue=None):
+    if stop is None:
+        stop = asyncio.Event()
+        stop.set()
     async with asyncio.timeout(90):
         await worker.run_realtime_execution_loop(
-            execution_queue=asyncio.Queue(maxsize=1),
+            execution_queue=queue if queue is not None else asyncio.Queue(maxsize=1),
             sessionmaker=sessions,
             redis=object(),
             stop_event=stop,
@@ -170,7 +174,9 @@ async def test_throttled_entry_cannot_hold_another_sources_exits(
 ):
     sessions = integration_sessionmaker
     await prepare(sessions, monkeypatch, 3)
-    (page,) = await ingest(sessions, 3)
+    await ingest(sessions, 0)
+    stop = asyncio.Event()
+    queue = asyncio.Queue(maxsize=1)
     waiting, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     complete = worker.complete_realtime_execution
 
@@ -197,11 +203,14 @@ async def test_throttled_entry_cannot_hold_another_sources_exits(
 
     monkeypatch.setattr(paper.QuoteCache, "fetch", fetch)
     monkeypatch.setattr(worker, "complete_realtime_execution", finish)
-    task = asyncio.create_task(drain(sessions))
+    task = asyncio.create_task(drain(sessions, stop=stop, queue=queue))
     try:
         await asyncio.wait_for(waiting.wait(), 5)
-        await asyncio.wait_for(completed.wait(), 5)
+        (page,) = await ingest(sessions, 3, include_entry=False)
+        queue.put_nowait(worker.RealtimeExecutionWorkItem(inbox_id=str(page)))
+        await asyncio.wait_for(completed.wait(), 3)
     finally:
+        stop.set()
         release.set()
         await task
     await verify(sessions, 3, outage=True)

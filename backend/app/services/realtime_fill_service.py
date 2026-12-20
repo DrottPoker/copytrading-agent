@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import RealtimeExecutionInbox, WalletFill, WatchedWallet
 from app.schemas.wallet import normalize_wallet_address
+from app.services.copy_signal_service import fill_read_priority
 from app.services.fill_import_service import build_fill_record, fill_timestamp_ms
 from app.services.live_copy_state_service import LIVE_COPY_ORIGIN_REALTIME
 from app.services.live_copy_work_service import enqueue_live_copy_work_for_wallet_fills
@@ -197,9 +198,12 @@ async def store_realtime_fills(
         stored.execution_rows = [
             dict(row, queueAdmittedAt=admitted_at) for row in stored.rows_for_execution
         ]
+        payload = stored.execution_payload()
+        if not is_snapshot and fill_read_priority(stored.rows_for_execution) == "exit":
+            payload["hasExit"] = True
         inbox = RealtimeExecutionInbox(
             wallet_address=normalized_address,
-            payload=stored.execution_payload(),
+            payload=payload,
         )
         session.add(inbox)
         await session.flush()
