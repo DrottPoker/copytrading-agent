@@ -19,7 +19,7 @@ backup identifier, Git SHA, schema and effective timing settings.
 python -m app.cli.copy_audit --start 2026-12-14T00:59:13.795831Z --stop 2026-12-20T00:08:08.030598Z
 ```
 
-Version 2 uses one read-only repeatable-read transaction. The digest covers
+Version 3 uses one read-only repeatable-read transaction. The digest covers
 the canonical report before adding the digest field. The cohort uses paper
 record creation time. Each executed opening, add or flip opening counts
 once per account part. Match the source wallet, exact market, side and
@@ -47,6 +47,51 @@ pending state at the snapshot time. An absent group has no pending rows.
 Later settlements can change this result on a newer restore. Keep the
 backup identifier with the digest. A missing oracle cannot be reconstructed
 from an available rate or a later mark.
+
+### Review a paper week
+
+Select one deployed engine and exactly seven elapsed days from a known
+deployment boundary. The following example assumes the same release ran
+for the entire window. Use a completed interval ending at or before the
+database snapshot. For an interim review use an earlier stop.
+
+```sh
+python -m app.cli.copy_audit --engine 2026-12-20.7 --start 2026-12-20T01:48:10Z --stop 2026-12-27T01:48:10Z
+```
+
+`weeklyLatency` selects only the requested engine's realtime rows. Read
+all decisions, executed increases and executed exits separately. An observed
+p95 below two seconds gets the label `observed_below_target` only for
+seven 24-hour periods with activity in each and ordered first receipt,
+admission, claim and decision clocks on every part. Zero samples, partial
+windows, inactive days and incomplete clocks are explicit. A measured
+p95 at or above two seconds is flagged even on short windows. Inspect
+signal counts, active days, connection history and load before interpreting
+the result. This check cannot establish a representative sample, continuous
+uptime or permission to enable live execution.
+
+The other sections cover the whole cohort across all engines. In particular,
+
+- `timing` counts `complete_clocks` and `stale_signals`. Divide the latter
+  by `source_signals` in the same realtime group when nonzero. The
+  `signal_spread_p95_seconds` value on the total covers signals with multiple
+  parts and a decision time on each. It counts each such signal once,
+  including both parts of flips. `skips` breaks down rejection reasons.
+- `executionEvents` matches immutable observations to the original cohort
+  by fill ID. Inspect missing events, late inserts and changes in action,
+  reason or trace before relying on timing from operational rows.
+- `fundingCoverage` counts hourly boundaries with and without recorded
+  inventory. No exposures can mean idle markets or missing capture.
+  Inspect missing rates and invalid or missing oracles, pending or captured
+  exposures including those at least a minute old at the stop, and
+  excluded statuses. Payment checks compare the position and hour,
+  account, market, side, source, size, oracle and rate. Unmatched payments
+  appear separately. Settlement status reflects the snapshot.
+- `currentLedger` compares active epochs' cash events to the projection
+  and account balance, and funding events to account counters.
+  `currentPendingExits` includes manual closes and residual retries with
+  the oldest request time. Both describe the snapshot, including work
+  outside the selected window.
 
 ## 1. Marked returns
 
