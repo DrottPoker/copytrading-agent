@@ -8,6 +8,7 @@ The risk loop fetches market data before locking rows. It locks accounts in
 key order before positions and refreshes both, as the copy engine does.
 """
 
+import asyncio
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -36,6 +37,7 @@ from app.db.models import (
     WatchedWallet,
 )
 from app.integrations.hyperliquid_client import HyperliquidClient
+from app.integrations.hyperliquid_info_budget import info_priority
 from app.services.copy_policy import COPY_ENGINE_VERSION, copy_policy_stamp
 from app.services.copy_risk_rules import (
     DAILY_LOSS_RULE,
@@ -547,11 +549,6 @@ def mark_issue(
     return None
 
 
-def missing_mark_reason(coins: set[str], quotes: dict[str, RiskQuote], ttl: float) -> str | None:
-    issue = mark_issue(coins, quotes, ttl, datetime.now(UTC))
-    return issue[2] if issue else None
-
-
 def paper_entry_exposure(
     positions: Iterable[PaperPosition],
     *,
@@ -651,20 +648,26 @@ async def record_paper_equity_snapshots(
             )
         )
         source_activity = {address: since is not None for address, since in states}
-    btc_price = mark_prices.get(BENCHMARK_COIN)
+    valuation_start = monotonic_ns()
+    gaps: Counter[str] = Counter()
     recorded = 0
     for account in accounts:
         account_positions = [item for item in positions if item.account_key == account.key]
         if quotes is not None and settings is not None:
             ttl = settings.trading_copy_market_price_cache_stale_seconds
-            issue = missing_mark_reason({p.coin for p in account_positions}, quotes, ttl)
-            if issue:
+            blocked = mark_issue(
+                {p.coin for p in account_positions}, quotes, ttl, datetime.now(UTC)
+            )
+            if blocked:
+                _, reason, issue = blocked
+                gaps[reason] += 1
                 if retain:
                     sample(session, account, account_positions, mark_prices, now, issue)
                 valuation_gap(account, issue, now)
                 continue
         equity = paper_marked_equity(account, account_positions, mark_prices)
         if equity is None:
+            gaps["incomplete_coverage"] += 1
             if retain:
                 sample(
                     session,
@@ -684,6 +687,13 @@ async def record_paper_equity_snapshots(
             )
         if not retain:
             continue
+        btc_price = mark_prices.get(BENCHMARK_COIN)
+        if quotes is not None and settings is not None:
+            benchmark = quotes.get(BENCHMARK_COIN)
+            if not benchmark or not benchmark.fresh(
+                datetime.now(UTC), settings.trading_copy_market_price_cache_stale_seconds
+            ):
+                btc_price = None
         sample(
             session,
             account,
@@ -720,6 +730,15 @@ async def record_paper_equity_snapshots(
             )
         )
         recorded += 1
+    if gaps:
+        logger.warning(
+            "Paper valuation gaps accounts=%d blocked=%d reasons=%s retained=%s valuation_ms=%.1f",
+            len(accounts),
+            sum(gaps.values()),
+            dict(gaps),
+            retain,
+            (monotonic_ns() - valuation_start) / 1e6,
+        )
     if not retain:
         return 0
     await session.execute(
@@ -1051,6 +1070,47 @@ class PaperRiskRunResult:
     snapshots: int = 0
 
 
+type Preflight = list[tuple[Decimal, list[SimulatedPosition]]]
+
+
+def risk_inventory(
+    accounts: list[PaperTradingAccount], held: list[PaperPosition]
+) -> tuple[set[str], Preflight]:
+    return {p.coin for p in held}, [
+        (
+            a.cash_balance_usd,
+            [simulated_position(p, max_leverages={}) for p in held if p.account_key == a.key],
+        )
+        for a in accounts
+    ]
+
+
+async def risk_market_inputs(
+    client: HyperliquidClient,
+    settings: Settings,
+    cache: QuoteCache,
+    schedule: MarketFeeSchedule,
+    coins: set[str],
+    preflight: Preflight,
+) -> tuple[dict[str, MarketFeeTerms], dict[str, RiskQuote], dict[str, OrderBook]]:
+    fees = {}
+    if settings.paper_copy_liquidation_enabled and coins:
+        fees = await schedule.terms_for(client, coins)
+    ttl = settings.trading_copy_market_price_cache_stale_seconds
+    # Held positions need the execution budget. Exits still precede these reads.
+    async with info_priority("execution" if coins else "background"):
+        quotes = await cache.fetch(client, coins | {BENCHMARK_COIN}, ttl)
+    books = {}
+    if settings.paper_copy_liquidation_enabled and settings.paper_copy_order_book_fills:
+        candidates: set[str] = set()
+        tiers = {c: q.tiers for c, q in quotes.items() if q.tiers}
+        marks = {c: v for c, v in fresh_marks(quotes, ttl).items() if c in tiers}
+        for cash, positions in preflight:
+            candidates.update(liquidation_markets(positions, cash, marks, tiers))
+        books = await load_paper_order_books(client, coins=candidates, settings=settings)
+    return fees, quotes, books
+
+
 async def run_paper_risk_once(
     sessionmaker: Any,
     *,
@@ -1070,41 +1130,67 @@ async def run_paper_risk_once(
             session, now=resolved_now, enabled=settings.paper_copy_funding_enabled
         )
         held = list(await session.scalars(select(PaperPosition)))
-        coins = {p.coin for p in held}
-        preflight = [
-            (
-                a.cash_balance_usd,
-                [simulated_position(p, max_leverages={}) for p in held if p.account_key == a.key],
-            )
-            for a in accounts
-        ]
+        coins, preflight = risk_inventory(accounts, held)
         await session.commit()
 
     rate_start = monotonic_ns()
     rates = await fetch_rates(client, due, log_requests=True)
     markets_start = monotonic_ns()
-    if settings.paper_copy_liquidation_enabled and coins:
-        fees = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, coins)
-    else:
-        fees = {}
+    schedule = fee_schedule or MARKET_FEE_SCHEDULE
     ttl = settings.trading_copy_market_price_cache_stale_seconds
     cache = price_cache.risk_quotes if price_cache else QuoteCache()
-    quotes = await cache.fetch(client, coins | {BENCHMARK_COIN}, ttl)
-    books = {}
-    if settings.paper_copy_liquidation_enabled and settings.paper_copy_order_book_fills:
-        candidates: set[str] = set()
-        tiers = {c: q.tiers for c, q in quotes.items() if q.tiers}
-        marks = {c: v for c, v in fresh_marks(quotes, ttl).items() if c in tiers}
-        for cash, positions in preflight:
-            candidates.update(liquidation_markets(positions, cash, marks, tiers))
-        books = await load_paper_order_books(client, coins=candidates, settings=settings)
+    fees, quotes, books = await risk_market_inputs(
+        client, settings, cache, schedule, coins, preflight
+    )
     retain = state.last_snapshot_at is None or resolved_now - state.last_snapshot_at >= timedelta(
         seconds=settings.paper_copy_equity_snapshot_seconds
     )
     write_start = monotonic_ns()
     async with sessionmaker() as session:
-        await lock_paper_accounts(session)
-        await store_quotes(session, quotes, ttl, datetime.now(UTC))
+        for attempt in range(2):
+            accounts = await lock_paper_accounts(session)
+            held = await lock_paper_positions(session)
+            lock_ms = (monotonic_ns() - write_start) / 1e6
+            await store_quotes(session, quotes, ttl, datetime.now(UTC))
+            required = {p.coin for p in held}
+            checked = datetime.now(UTC)
+            expired = {c for c in required if c in quotes and not quotes[c].fresh(checked, ttl)}
+            added = required - coins
+            missing = {c for c in required if c not in quotes or quotes[c].mark is None}
+            retry = attempt == 0 and bool(expired or added)
+            if attempt or expired or missing or retain:
+                logger.info(
+                    "Paper risk marks attempt=%d held=%d new=%d expired=%d missing=%d "
+                    "btc_expired=%s lock_ms=%.1f oldest_ms=%.1f btc_receipt_age_ms=%s retry=%s",
+                    attempt + 1,
+                    len(required),
+                    len(added),
+                    len(expired),
+                    len(missing),
+                    BENCHMARK_COIN in expired,
+                    lock_ms,
+                    max(
+                        (quotes[c].age_seconds(checked) * 1000 for c in required & quotes.keys()),
+                        default=0,
+                    ),
+                    round((checked - quotes[BENCHMARK_COIN].received_at).total_seconds() * 1000)
+                    if BENCHMARK_COIN in quotes
+                    else None,
+                    retry,
+                )
+            if not retry:
+                break
+            coins, preflight = risk_inventory(accounts, held)
+            # Preserve eligible oracle receipts, then release all locks before the retry.
+            await session.commit()
+            try:
+                async with asyncio.timeout(min(ttl, 5)):
+                    fees, quotes, books = await risk_market_inputs(
+                        client, settings, cache, schedule, coins, preflight
+                    )
+            except TimeoutError:
+                logger.warning("Paper risk mark refresh timed out")
+            write_start = monotonic_ns()
         settled = (
             await apply_paper_funding(session, rates=rates, due=due, now=resolved_now)
             if settings.paper_copy_funding_enabled

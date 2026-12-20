@@ -797,8 +797,9 @@ field means unknown, including on retries of legacy synthetic IDs.
   or unreached. Never sum the offsets and durations as independent costs.
 - For `paper_valuation_unavailable`, `valuation` identifies the first
   blocking market, check stage, reason, UTC check time, effective quote age
-  and configured age limit in milliseconds. Age uses the earlier of request
-  and source time (receipt when source time is absent). A missing quote has
+  and configured age limit in milliseconds. Age uses the earlier of successful
+  HTTP dispatch and source time (dispatch alone when source time is absent).
+  Budget wait and previous attempts are measured separately. A missing quote has
   null age. Reasons cover missing quotes, missing marks, missing maintenance
   tiers, invalid timestamps, stale marks, collateral mismatch and incomplete
   equity or source valuation. The blocking market may differ from the trade.
@@ -827,7 +828,8 @@ over time and must predict live:
   date of the change whenever code changes what paper or live copies, how
   paper simulates it, or how a wallet is scored: the score picks the sources
   and sizes their allocations. A second change on the same day appends `.2`, a
-  third `.3`, so versions still sort by time. Paper fills carry the version in
+  third `.3` and so on. Compare the date and numeric revision together so
+  `.10` follows `.9`. A bare date is revision one. Paper fills carry the version in
   their policy fingerprint, so results before and after the change stay apart.
   A changed setting needs no bump: settings named `trading_copy_*`,
   `paper_copy_*` or `scoring_*`, and those in `EXTRA_POLICY_SETTINGS`, are

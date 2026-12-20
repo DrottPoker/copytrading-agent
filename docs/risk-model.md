@@ -241,6 +241,17 @@ the drawdown limit. Starting an account that is inside its limits changes
 nothing. A paper account inside a pause can be resumed by hand, which restarts
 the 24 hour limit; a live account inside a pause is stopped and started.
 
+## Paper mark freshness
+
+The mark lifetime includes transport, processing, waits for other markets
+and database locks. Time in the local request budget queue before dispatch
+does not age an unrequested quote. An earlier exchange timestamp still
+takes precedence. The periodic pass can refresh once outside locks and
+must validate the final marks for each account. A missing or expired
+required price leaves a valuation gap and cannot support an increase.
+An unavailable BTC benchmark is omitted if the account has no BTC risk.
+Live account values continue to come from exchange reconciliation.
+
 ## Hard Stop
 
 The loss limits stop new exposure and leave open positions to the sources'

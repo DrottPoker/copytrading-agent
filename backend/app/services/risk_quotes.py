@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from app.integrations.hyperliquid_client import HyperliquidClient
+from app.integrations.hyperliquid_client import HyperliquidClient, InfoRequestTiming
 
 type Tiers = tuple[tuple[Decimal, int], ...]
 logger = logging.getLogger(__name__)
@@ -187,13 +187,25 @@ class QuoteCache:
                 if self.failures.get(dex, 0) != failures:
                     return {}
                 try:
-                    data = await client.meta_and_asset_ctxs(dex=dex or None)
+                    timing = InfoRequestTiming()
+                    data = await client.meta_and_asset_ctxs(dex=dex or None, timing=timing)
+                    received = datetime.now(UTC)
+                    if (received - start).total_seconds() >= ttl / 2:
+                        logger.info(
+                            "Slow risk quotes dex=%s attempts=%d budget_ms=%.1f "
+                            "transport_ms=%.1f total_ms=%.1f",
+                            dex or "default",
+                            timing.attempts,
+                            timing.budget_ms,
+                            timing.transport_ms,
+                            (received - start).total_seconds() * 1000,
+                        )
                     result = parse_contexts(
                         data,
                         dex=dex,
                         dex_index=self.indices.get(dex),
-                        received_at=datetime.now(UTC),
-                        requested_at=start,
+                        received_at=received,
+                        requested_at=timing.dispatched_at or start,
                     )
                 except Exception:
                     self.failures[dex] = failures + 1

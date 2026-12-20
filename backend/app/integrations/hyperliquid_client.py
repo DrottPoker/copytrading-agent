@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -76,6 +78,16 @@ def info_response_extra_weight(payload: dict[str, Any], result: Any) -> int:
     return len(result) // items_per_unit
 
 
+@dataclass
+class InfoRequestTiming:
+    """Per-call timing. Only the successful attempt can supply a price."""
+
+    dispatched_at: datetime | None = None
+    budget_ms: float = 0
+    transport_ms: float = 0
+    attempts: int = 0
+
+
 class HyperliquidClient:
     def __init__(
         self,
@@ -106,7 +118,9 @@ class HyperliquidClient:
             await self._client.aclose()
             self._client = None
 
-    async def post_info(self, payload: dict[str, Any]) -> Any:
+    async def post_info(
+        self, payload: dict[str, Any], *, timing: InfoRequestTiming | None = None
+    ) -> Any:
         attempts = self.settings.hyperliquid_info_request_retries + 1
         last_response: httpx.Response | None = None
 
@@ -116,6 +130,7 @@ class HyperliquidClient:
         reserved_weight = weight + info_response_max_extra_weight(payload)
         request_type = str(payload.get("type") or "unknown")
         for attempt in range(attempts):
+            queued = time.monotonic_ns() if timing else 0
             grant = await INFO_BUDGET.acquire(
                 reserved_weight,
                 priority=self.priority,
@@ -123,7 +138,14 @@ class HyperliquidClient:
                 weight_per_minute=self.settings.hyperliquid_info_weight_per_minute,
             )
             try:
+                if timing:
+                    sent = time.monotonic_ns()
+                    timing.budget_ms += (sent - queued) / 1e6
+                    timing.attempts = attempt + 1
+                    timing.dispatched_at = datetime.now(UTC)
                 response = await self._post_info_once(payload)
+                if timing:
+                    timing.transport_ms = (time.monotonic_ns() - sent) / 1e6
             except BaseException:
                 await INFO_BUDGET.settle(grant, used_weight=weight)
                 raise
@@ -293,11 +315,13 @@ class HyperliquidClient:
             raise HyperliquidClientError("Hyperliquid perpDexs returned an unexpected shape.")
         return result
 
-    async def meta_and_asset_ctxs(self, *, dex: str | None = None) -> list[Any]:
+    async def meta_and_asset_ctxs(
+        self, *, dex: str | None = None, timing: InfoRequestTiming | None = None
+    ) -> list[Any]:
         payload: dict[str, Any] = {"type": "metaAndAssetCtxs"}
         if dex:
             payload["dex"] = dex
-        result = await self.post_info(payload)
+        result = await self.post_info(payload, timing=timing)
         if not isinstance(result, list):
             raise HyperliquidClientError(
                 "Hyperliquid metaAndAssetCtxs returned an unexpected shape."

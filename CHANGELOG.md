@@ -6,6 +6,14 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Paper risk marks
+
+Engine `2026-12-20.10` measures quote age from the successful request's
+dispatch or an earlier exchange timestamp. Periodic checks for held
+positions use execution priority and can refresh expired marks or new
+inventory once outside locks. Record request waits and valuation gaps
+without changing the mark lifetime or substituting a mid price.
+
 ### Source selection and capital diagnostics
 
 Forskning compares selected sources with eligible alternatives using
