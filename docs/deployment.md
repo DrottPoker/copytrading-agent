@@ -25,8 +25,11 @@ ports directly. Only Caddy is exposed publicly.
 Hyperliquid limits info requests to a weight of 1200 per minute per public IP.
 The backend and both workers share one budget through Redis,
 `hyperliquid_info_shared_weight_per_minute` in `backend/config/app.json`, which
-defaults to 1100. Copy execution always goes first, and background work leaves
-`hyperliquid_info_execution_reserve_weight` (60) for it. If Redis is
+defaults to 1100. Background work leaves
+`hyperliquid_info_execution_reserve_weight` (120) for copy execution.
+This covers one full exit history page. The default burst capacity of 275
+fits that reserve and another full page for maintenance. Review any local
+overrides together when deploying this configuration. If Redis is
 unavailable, each process falls back to its own
 `hyperliquid_info_weight_per_minute` (550) until Redis answers again. The
 System page shows each process's weight per minute, which budget it uses, and
@@ -717,6 +720,12 @@ FROM paper_trading_accounts WHERE archived_at IS NULL;
 For recurring valuation gaps, compare the following trading worker events
 with the UTC sample time and the worker's shared API usage counters.
 
+- `Slow info budget` identifies exit and execution grants that waited at
+  least one second by priority, request type, reserved weight, mode and
+  total wait. Multiple requests can wait concurrently. Compare the times
+  with exit watch progress and the gaps between BTC receipts. A stalled
+  risk pass can leave the last good valuation visible without recording
+  a failed sample. A granted request may still fail during transport.
 - `Slow risk quotes` reports cumulative budget wait, attempt count, final
   HTTP duration and elapsed request time per DEX when a request consumes
   at least half the mark lifetime. The durations overlap.

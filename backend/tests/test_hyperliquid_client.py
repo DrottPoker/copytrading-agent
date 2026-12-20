@@ -492,6 +492,27 @@ async def test_shared_budget_takes_from_redis_and_refunds_unused_weight() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("priority", ["exit", "execution"])
+async def test_priority_reads_notice_early_refunds_and_report_slow_grants(
+    priority: RequestPriority, caplog: pytest.LogCaptureFixture
+) -> None:
+    shared = FakeSharedBudget()
+    shared.waits = [5.0] * 12
+    budget, clock = budget_with_shared(shared)
+    with caplog.at_level("INFO"):
+        grant = await budget.acquire(
+            120, priority=priority, request_type="userFillsByTime", weight_per_minute=550
+        )
+    assert grant.mode == "shared"
+    assert clock.now == pytest.approx(1.2)
+    assert max(clock.sleeps) <= 0.1
+    assert (
+        f"Slow info budget priority={priority} type=userFillsByTime reserved=120 "
+        "mode=shared wait_ms=1200.0"
+    ) in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_unreachable_redis_falls_back_to_the_local_budget_until_retry() -> None:
     shared = FakeSharedBudget()
     shared.available = False

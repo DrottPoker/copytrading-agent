@@ -368,7 +368,7 @@ def test_app_config_shares_the_hyperliquid_budget_between_processes(
     assert settings.hyperliquid_info_shared_budget_enabled is True
     assert settings.hyperliquid_info_shared_weight_per_minute == 1100
     assert settings.hyperliquid_info_shared_burst_weight == 275
-    assert settings.hyperliquid_info_execution_reserve_weight == 60
+    assert settings.hyperliquid_info_execution_reserve_weight == 120
     assert settings.hyperliquid_info_weight_per_minute == 550
 
 

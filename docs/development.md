@@ -35,9 +35,13 @@ status monitoring, wallet pool page limit, network, and shared infrastructure
 request settings. `hyperliquid_info_shared_weight_per_minute` (1100) is the
 Hyperliquid info request weight that all processes sharing this Redis may use
 together, below Hyperliquid's 1200 per minute IP limit, with
-`hyperliquid_info_shared_burst_weight` and
-`hyperliquid_info_execution_reserve_weight` shaping bursts and the share kept
-for copy execution. `hyperliquid_info_weight_per_minute` (550) is each
+`hyperliquid_info_shared_burst_weight` (275) and
+`hyperliquid_info_execution_reserve_weight` (120) shaping bursts and the share
+kept for copy execution. When changing request weights, verify that a full
+exit page fits the reserve and a full maintenance page fits alongside it.
+`tests/integration/test_shared_info_budget.py` exercises both workers against
+one Redis bucket, including refunds and abandoned waits.
+`hyperliquid_info_weight_per_minute` (550) is each
 process's own budget when Redis is unavailable or
 `hyperliquid_info_shared_budget_enabled` is false. Lower the budgets when more
 deployments share the same public IP.

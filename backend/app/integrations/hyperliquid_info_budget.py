@@ -61,6 +61,8 @@ SHARED_BUDGET_REDIS_TIMEOUT_SECONDS = 2.0
 SHARED_BUDGET_RETRY_SECONDS = 30.0
 # Waiters re-check at least this often, so a refund or fallback is noticed.
 SHARED_BUDGET_MAX_POLL_SECONDS = 1.0
+SHARED_PRIORITY_POLL_SECONDS = 0.1
+SHARED_WAITER_TTL_SECONDS = 2
 SHARED_BUDGET_KEY_TTL_SECONDS = 3600
 
 # Refills by Redis time, so every process sees the same bucket. Returns the
@@ -73,9 +75,12 @@ local floor = tonumber(ARGV[3])
 local rate = tonumber(ARGV[4])
 local capacity = tonumber(ARGV[5])
 local ttl = tonumber(ARGV[6])
+local priority = ARGV[7]
+local waiter_ttl = tonumber(ARGV[8])
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
-local state = redis.call('HMGET', key, 'tokens', 'updated_at')
+local state = redis.call('HMGET', key, 'tokens', 'updated_at',
+                         'exit_weight', 'exit_until', 'execution_weight', 'execution_until')
 local tokens = tonumber(state[1])
 local updated_at = tonumber(state[2])
 if tokens == nil or updated_at == nil then
@@ -85,10 +90,31 @@ end
 tokens = math.min(capacity, tokens + math.max(0, now - updated_at) * rate)
 local wait_ms = 0
 if op == 'take' then
+  -- Protect the largest pending read in each tier across worker processes.
+  local function waiting(weight, deadline)
+    if tonumber(deadline or 0) > now then return tonumber(weight) end
+    return 0
+  end
+  local exit = waiting(state[3], state[4])
+  local execution = waiting(state[5], state[6])
+  if priority ~= 'exit' then
+    floor = math.max(floor, exit)
+  end
+  if priority == 'background' then
+    floor = math.max(floor, execution)
+  end
   if tokens - amount >= floor then
     tokens = tokens - amount
   else
     wait_ms = math.max(1, math.ceil((amount + floor - tokens) / rate * 1000))
+  end
+  local pending = priority == 'exit' and exit or execution
+  if priority ~= 'background' and amount >= pending then
+    if wait_ms > 0 then
+      redis.call('HSET', key, priority .. '_weight', amount, priority .. '_until', now + waiter_ttl)
+    elseif pending > 0 then
+      redis.call('HDEL', key, priority .. '_weight', priority .. '_until')
+    end
   end
 else
   tokens = math.min(capacity, tokens + amount)
@@ -285,7 +311,7 @@ class SharedInfoBudget:
         # Background work leaves the reserve for copy execution.
         floor = self.execution_reserve_weight if priority == "background" else 0
         floor = min(floor, self.burst_weight - amount)
-        wait_ms = await self._run("take", amount=amount, floor=floor)
+        wait_ms = await self._run("take", amount=amount, floor=floor, priority=priority)
         return wait_ms / 1000
 
     async def adjust(self, weight: int) -> None:
@@ -297,7 +323,9 @@ class SharedInfoBudget:
     async def aclose(self) -> None:
         await self.redis.aclose()
 
-    async def _run(self, op: str, *, amount: int, floor: int) -> int:
+    async def _run(
+        self, op: str, *, amount: int, floor: int, priority: RequestPriority = "background"
+    ) -> int:
         try:
             result = await self._script(
                 keys=[self.key],
@@ -308,6 +336,8 @@ class SharedInfoBudget:
                     self.weight_per_minute / 60,
                     self.burst_weight,
                     SHARED_BUDGET_KEY_TTL_SECONDS,
+                    priority,
+                    SHARED_WAITER_TTL_SECONDS,
                 ],
             )
         except (RedisError, OSError, TimeoutError) as exc:
@@ -372,7 +402,17 @@ class HyperliquidInfoBudget:
             mode = await self._take(weight, priority=priority, weight_per_minute=weight_per_minute)
         finally:
             self._waiting[priority] -= 1
-        self.meter.record_request(priority=priority, wait_seconds=self._clock() - started)
+        waited = self._clock() - started
+        self.meter.record_request(priority=priority, wait_seconds=waited)
+        if priority != "background" and waited >= 1:
+            logger.info(
+                "Slow info budget priority=%s type=%s reserved=%d mode=%s wait_ms=%.1f",
+                priority,
+                request_type,
+                weight,
+                mode,
+                waited * 1000,
+            )
         return InfoBudgetGrant(
             weight=weight,
             priority=priority,
@@ -438,6 +478,11 @@ class HyperliquidInfoBudget:
         *,
         priority: RequestPriority,
     ) -> None:
+        poll = (
+            SHARED_BUDGET_MAX_POLL_SECONDS
+            if priority == "background"
+            else SHARED_PRIORITY_POLL_SECONDS
+        )
         while True:
             if should_yield(priority, self._waiting):
                 await self._sleep(0.05)
@@ -445,7 +490,7 @@ class HyperliquidInfoBudget:
             wait_seconds = await shared.take(weight, priority=priority)
             if wait_seconds <= 0:
                 return
-            await self._sleep(min(wait_seconds, SHARED_BUDGET_MAX_POLL_SECONDS))
+            await self._sleep(min(wait_seconds, poll))
 
     def _mark_shared_unavailable(self, error: Exception) -> None:
         if not self._shared_retry_pending():
