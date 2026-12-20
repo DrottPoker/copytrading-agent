@@ -16,8 +16,10 @@ the execution and accounting checks pass.
 
 ## Phase one implementation status
 
-The deployment readiness check passed for `64298d2`, engine `2026-12-20.7`.
-The bounded inbox changes through `2026-12-20.9` have local measurements.
+The deployment readiness check passed for `1938828`, engine `2026-12-20.9`.
+After the trading worker restarted at 02:17 UTC, all seven paper cash
+balances reconciled. The first check found 207 previous pending funding
+exposures, no new pending exposures and no enabled live account.
 Production latency and funding coverage still require a new paper week.
 
 | Step | Implemented | Still to verify or implement |
@@ -135,6 +137,33 @@ Both drained without duplicate effects, missing decisions or residual
 BTC. Ingestion through drain took 0.713 and 5.621 seconds respectively.
 The overload run exceeds the latency target. Seven decisions on one
 opening cannot establish entry performance across independent signals.
+
+## Phase two implementation status
+
+The first part of [step 7](#7-make-exposure-and-execution-quality-visible)
+adds [marked results and retained risk](development.md#research-data-quality)
+to the private quality view. It records allocation evidence and position
+IDs going forward. It leaves scoring, order handling, risk limits and
+research switches unchanged.
+
+In the seven-day check at 02:23 UTC on December 20, all seven return
+series started before their attribution records. Matching the first and
+last available inventory and equity samples gave seven reconciliations
+within one cent. The earliest match was December 13 at 21:53 UTC.
+The [original review period](#what-the-review-established) also reconciled
+for all seven accounts within one cent using its full equity endpoints.
+Older fills lack position identifiers, so the historical split can be
+incomplete even when the total reconciles.
+
+At 02:10 UTC, 26 of 32 held positions had inactive account allocations,
+while only one had a retention timer. Position counts alone cannot
+establish the share of gross notional. None of the 12,110 sampled records
+in that check had source activity recorded. Do not extrapolate current
+membership into earlier intervals. Check coverage again after new samples
+accumulate.
+
+Full-window execution metrics and tested operator notifications remain
+in step 7. Research isolation and paired studies follow in steps 8 and 9.
 
 ## What the review established
 

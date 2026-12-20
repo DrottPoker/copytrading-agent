@@ -7,12 +7,14 @@ import { Badge, buttonClass, Callout, Panel, Spinner, Stat, StatStrip } from "@/
 import { formatDateTime, formatPercent } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
 
+import { ExposureDetails, type AccountExposure } from "./Exposure";
+
 type Counts = Record<string, number>;
 type Metrics = {
   parts: number; signals: number; days: number; sources: number; counts: Counts;
   unknownPath: number; p95Ms: number | null; timed: number; realtime: number;
 };
-type Account = Metrics & {
+type Account = Metrics & AccountExposure & {
   key: string; since: string; blocked: boolean; valuationIssue: string | null;
   closes: number; closeDays: number; excluded: number; truncated: boolean; funding: Counts;
   firstMark: string | null; lastMark: string | null; returnPct: number | null; drawdownPct: number | null;
@@ -62,6 +64,11 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
     a.timed < a.realtime && "Incomplete timing",
     a.parts > 0 && !a.realtime && !a.unknownPath && "No realtime traces",
     a.returnPct === null && "Insufficient equity snapshots",
+    (a.result === null || a.result?.partial || a.result?.partialWindow) && "Partial attribution",
+    a.result && Math.abs(Number(a.result.residual)) > 0.01 && "Equity difference",
+    a.exposure !== undefined && (!a.exposure?.latest || a.exposure.gaps || a.exposure.latest.unknownCount > 0) && "Incomplete exposure data",
+    (a.pendingExits ?? 0) > 0 && "Pending exits",
+    a.exitOnly && "Exit only",
   ].filter(Boolean);
   return (
     <Panel title={label} description={`From ${formatDateTime(a.since)} · Current balance period`}
@@ -81,6 +88,7 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
         <Stat label="Source signals" value={a.signals} sub={`${a.sources} sources · ${a.days} active UTC days`} />
         <Stat label="Full closes" value={a.closes} sub={`${a.closeDays} UTC days with closes`} />
       </StatStrip>
+      <ExposureDetails account={a} />
       <div className="space-y-2 p-3.5 text-xs text-fg-3">
         {a.firstMark && a.lastMark && <p>Equity samples from {formatDateTime(a.firstMark)} to {formatDateTime(a.lastMark)}</p>}
         {due > 0 && <p>Missing oracle {f.missingOracle ?? 0} · Missing rate {f.missingRate ?? 0}. Counts can overlap.</p>}
@@ -173,7 +181,7 @@ export function Quality({ initialAccount }: { initialAccount?: string }) {
         : data && !left ? <Panel title="No paper accounts" description="Create a paper account to start collecting observations.">{null}</Panel>
         : data && <>
           {truncated && <Callout title="Partial decision history" tone="warning">
-            Only the latest {data.limit} rows per account are included. Shorten the window to compare accounts.
+            Only the latest {data.limit} decision rows per account are included. Equity, exposure and funding use the full available history in the window. Shorten the window to compare decisions.
           </Callout>}
           <div className="grid gap-4 xl:grid-cols-2">
             {data.accounts.map((a,i) => <AccountQuality key={a.key} account={a} label={labels[i]} />)}
