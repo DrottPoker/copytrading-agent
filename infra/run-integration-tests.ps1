@@ -1,6 +1,7 @@
 param(
     [switch]$KeepServices,
-    [switch]$PaperBurst
+    [switch]$PaperBurst,
+    [switch]$ResearchRehearsal
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,6 +9,10 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $composeFile = Join-Path $repoRoot "docker-compose.test.yml"
 $python = Join-Path $repoRoot ".venv\Scripts\python.exe"
 $servicesStarted = $false
+
+if ($PaperBurst -and $ResearchRehearsal) {
+    throw "Select one benchmark per run."
+}
 
 if (-not (Test-Path -LiteralPath $python)) {
     throw "Python virtual environment was not found at $python."
@@ -42,7 +47,9 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Alembic migration failed."
         }
-        if ($PaperBurst) {
+        if ($ResearchRehearsal) {
+            & $python -m pytest tests/integration/research_rehearsal.py -q -s --tb=short
+        } elseif ($PaperBurst) {
             & $python -m pytest tests/integration/paper_burst.py -q -s --tb=short
         } else {
             & $python -m pytest tests -m integration -q -rxX

@@ -111,7 +111,14 @@ async def test_retained_pair_runs_through_actual_deadline(
     study = json.loads(path.read_text())["study"]
     with pytest.raises(ValueError, match="protocol"):
         report(study)
+
+    def overdue_without_execution(account):
+        account["events"].pop()
+        held = account["points"][hours + 1]["state"]["inventory"][0]
+        held["retained"] = started.isoformat()
+
     for mutate, issue in (
+        (overdue_without_execution, "no_timeout_execution"),
         (
             lambda a: a["events"][-1]["trace"].update(simulatedAt=started.isoformat()),
             "invalid_timeout_clock",

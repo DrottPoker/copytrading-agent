@@ -153,6 +153,7 @@ async def test_pair_uses_real_decisions_and_same_clock(
     envelope = json.loads(path.read_text())
     study = envelope["study"]
     for change, issue in (
+        (lambda a: a["events"][0].update(reason=None), "no_minimum_wait_observed"),
         (lambda a: a["events"].pop(), "different_source_inputs"),
         (lambda a: a["events"][0]["research"].update(sourceSize="55"), "different_source_inputs"),
         (lambda a: a["points"].pop(3), "unaligned_samples"),

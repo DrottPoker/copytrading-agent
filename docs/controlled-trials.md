@@ -20,6 +20,14 @@ execution events, attribution and trial records. Check available disk
 space and backup capacity separately. The panel neither enables collection
 nor starts a trial. Use **Data quality** for existing account comparisons.
 
+The page reads the application's current database. Comparing accounts and
+inspecting data collection require neither a separate server nor a new
+registration. For a registered pair the same workers process two more
+accounts, and history collection affects all accounts. Daily snapshots
+cannot establish what a worker knew when it acted. See the
+[deployment precautions](deployment.md#controlled-trials-upgrade) before
+changing either switch during an existing experiment.
+
 Choose one comparison and an absolute review budget in USD for $1,000 of
 simulated starting equity. The budget is an evaluation threshold. Existing
 risk controls still apply. Confirm the comparison and its account effects.
@@ -64,6 +72,26 @@ Existing positions continue to follow exit rules. Check them manually.
 Check any changed account separately. A stopped API cannot enforce the end
 of a study, and disabling the feature pauses the scheduler. Cancel a run
 before disabling it. The standalone CLI still leaves its accounts running.
+
+## Local collection rehearsal
+
+From the repository root with the integration dependencies and Docker
+running, use the disposable Compose database.
+
+```powershell
+.\infra\run-integration-tests.ps1 -ResearchRehearsal
+```
+
+The rehearsal runs with history off and on. It uses 133 synthetic wallets,
+deterministic ranks, one selected source, a simulated market and nine paper
+accounts. It checks score and selection links, a copied opening, recorded
+depth, funding settlement from a prepared hourly input and marked equity.
+It never registers a trial. Measurements cover five scoring and allocation
+passes after a warmup, index-inclusive growth of the three generation and
+selection tables, and the last of nine decisions on one fill. The timed
+custom-format dump of the small test database includes Docker invocation
+and compression. Output is discarded. This does not measure archive writes,
+public API requests, worker contention or recovery time on the VPS.
 
 ## Offline capacity replay
 
