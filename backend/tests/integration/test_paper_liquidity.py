@@ -21,6 +21,7 @@ from app.services import paper_trading_service as paper
 from app.services.copy_types import CopyBatchResult
 from app.services.paper_execution_simulator import OrderBook, parse_order_book
 from app.services.paper_recovery import pending_exits, recovery_health
+from app.workers.monitor_worker import CopyRecoveryRequests, run_copy_recovery_schedule
 
 from . import test_paper_simulation as sim
 from .test_paper_copy_activation import (
@@ -144,6 +145,50 @@ async def test_six_orders_share_depth_per_account_across_restarts(
         assert list(await session.scalars(select(PaperPosition.size))) == [Decimal("5.4")] * 2
         health = await recovery_health(session)
         assert health.depleted_orders >= 12 and health.pending_exits == 12
+
+
+async def test_recovery_waits_for_new_depth_and_finishes_before_the_exit_warning(
+    integration_sessionmaker: Sessions,
+    books: Books,
+) -> None:
+    async with integration_sessionmaker() as session:
+        await seed(session, position(opened_at=STARTED_AT))
+        assert (await process(session, reduction("fast-exit", "1"))).pending_closes == 1
+
+    requests = CopyRecoveryRequests(capacity=256)
+    stop = asyncio.Event()
+    attempts = []
+
+    async def recover(source: str | None) -> CopyBatchResult:
+        assert source == SOURCE
+        if attempts:
+            books.time = int(datetime.now(UTC).timestamp() * 1000)
+        async with integration_sessionmaker() as session:
+            result = await replay(session)
+            attempts.append(result.pending_closes)
+            if not result.pending_closes:
+                stop.set()
+            return result
+
+    requests.request([SOURCE])
+    await asyncio.wait_for(
+        run_copy_recovery_schedule(
+            recover=recover,
+            stop_event=stop,
+            interval_seconds=15,
+            recovery_requests=requests,
+            retry_pending_exits=True,
+        ),
+        timeout=10,
+    )
+    assert attempts == [1, 0]
+    async with integration_sessionmaker() as session:
+        assert await session.scalar(select(PaperPosition)) is None
+        assert await pending_exits(session, SOURCE, 25) == ([], {})
+        assert sorted(await session.scalars(select(PaperCopyFill.size))) == [
+            Decimal("0.4"),
+            Decimal("0.6"),
+        ]
 
 
 async def test_only_the_unfilled_part_of_a_reduction_is_retried(

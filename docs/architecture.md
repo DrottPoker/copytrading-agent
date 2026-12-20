@@ -1797,9 +1797,13 @@ do not delay exits for an extra attempt to find missing marks.
 
 After a realtime paper batch commits a partial or retryable exit, the
 worker wakes the existing recovery loop once per source. Repeated wakeups
-coalesce. Recovery still checks the original position, residual size and
-depth already used. A recovery attempt cannot request itself. Periodic
-replay remains the fallback after a restart or if no new depth appears.
+coalesce. The queue holds at most 256 paper sources and serves up to eight
+due sources per turn in deadline order. If a targeted pass reports an
+outstanding exit, it can trigger three more attempts after waits of one,
+two and four seconds. A new signal can bring a retry forward. Lock contention
+does not spend an attempt. Recovery checks the original position, residual
+size and depth already used. Periodic replay remains the durable fallback
+after a restart, queue overflow or exhausted attempts.
 Live exits continue through exchange reconciliation.
 
 Engine `2026-12-20` checks new openings, adds and the opening side of

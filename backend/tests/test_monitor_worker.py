@@ -1317,8 +1317,8 @@ async def test_realtime_paper_copy_receives_the_shared_resources(monkeypatch) ->
         paper_recovery_requests=recovery,
     )
 
-    assert recovery.take() == [stored.wallet_address]
-    assert recovery.take() == []
+    assert list(recovery.take()) == [stored.wallet_address]
+    assert not recovery.take()
     assert received[0]["client"] is resources.info_client
     assert received[0]["allocation_cache"] is resources.allocation_cache
     assert received[0]["source_state_cache"] is resources.source_state_cache
@@ -1728,6 +1728,56 @@ async def test_a_failed_copy_policy_record_does_not_stop_the_risk_pass(
     assert "copy policy record failed" in caplog.text
 
 
+def test_paper_recovery_deadlines_are_bounded_and_new_signals_win(monkeypatch) -> None:
+    now = 0.0
+    monkeypatch.setattr(monitor_worker, "monotonic", lambda: now)
+    requests = monitor_worker.CopyRecoveryRequests(capacity=2)
+    requests.request(["A", "A", "b", "overflow"])
+    assert requests.take() == {"a": (0, 0), "b": (0, 0)}
+    for attempt, delay in enumerate((1, 2, 4)):
+        requests.retry_later("a", attempt, busy=False)
+        assert not requests.take()
+        now += delay
+        assert requests.take() == {"a": (now, attempt + 1)}
+    requests.retry_later("a", 3, busy=False)
+    now += 60
+    assert not requests.take()
+    requests.retry_later("b", 1, busy=False)
+    requests.request(["B"])
+    requests.retry_later("b", 2, busy=True)
+    assert requests.take() == {"b": (now, 0)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paper", [True, False])
+async def test_only_paper_retries_pending_exits_between_periodic_sweeps(paper) -> None:
+    requests = monitor_worker.CopyRecoveryRequests(retry_seconds=0.005)
+    stop = asyncio.Event()
+    calls = []
+
+    async def recover(source):
+        calls.append(source)
+        if len(calls) == 3 or not paper:
+            stop.set()
+        return CopyBatchResult(pending_closes=int(len(calls) < 3))
+
+    requests.request(["a"])
+    await asyncio.wait_for(
+        monitor_worker.run_copy_recovery_schedule(
+            recover=recover,
+            stop_event=stop,
+            interval_seconds=60,
+            recovery_requests=requests,
+            retry_pending_exits=paper,
+        ),
+        timeout=2,
+    )
+    assert calls == ["a"] * (3 if paper else 1)
+    if not paper:
+        await asyncio.sleep(0.02)
+    assert not requests.take()
+
+
 @pytest.mark.asyncio
 async def test_requested_sources_recover_right_away_and_lock_contention_retries() -> None:
     requests = monitor_worker.CopyRecoveryRequests(retry_seconds=0.01)
@@ -1822,8 +1872,8 @@ async def test_exit_watch_catches_up_exits_of_sources_without_a_slot_and_request
 
     assert excluded == [{"0xslot"}, {"0xslot"}]
     assert caught_up == ["0xretained"]
-    assert paper_requests.take() == ["0xretained"]
-    assert live_requests.take() == ["0xretained"]
+    assert list(paper_requests.take()) == ["0xretained"]
+    assert list(live_requests.take()) == ["0xretained"]
     # One poll a pass fits the budget share, so the configured interval stands.
     assert persisted == [(("0xretained",), 5.0), (("0xretained",), 5.0)]
     assert {
@@ -1938,20 +1988,20 @@ async def test_exit_watch_keeps_an_exit_until_its_fills_arrive(
 
     await harness.run_once()
     # Recovery still runs: it closes the copies of a source that went flat.
-    assert harness.requests.take() == [harness.SOURCE]
+    assert list(harness.requests.take()) == [harness.SOURCE]
     assert harness.recorded_size() == Decimal("10")
 
     await harness.run_once()
-    assert harness.requests.take() == []
+    assert not harness.requests.take()
     assert harness.recorded_size() == Decimal("10")
 
     # A fetch cut off at its page limit continues on the next pass.
     await harness.run_once()
-    assert harness.requests.take() == [harness.SOURCE]
+    assert list(harness.requests.take()) == [harness.SOURCE]
     assert harness.recorded_size() == Decimal("10")
 
     await harness.run_once()
-    assert harness.requests.take() == [harness.SOURCE]
+    assert list(harness.requests.take()) == [harness.SOURCE]
     assert harness.recorded_size() == Decimal("4")
     assert harness.caught_up == 4
     assert [event.split(" for ")[0] for event in harness.events] == [
@@ -1996,7 +2046,7 @@ async def test_exit_watch_says_when_a_source_has_no_fill_history_to_continue(
         await harness.run_once()
 
     assert harness.recorded_size() == Decimal("4")
-    assert harness.requests.take() == [harness.SOURCE]
+    assert list(harness.requests.take()) == [harness.SOURCE]
     assert "exit watch cannot fetch fills wallet=0xretained status=never_polled" in caplog.text
 
 

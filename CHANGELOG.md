@@ -6,6 +6,11 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Pending paper exits
+
+Engine `2026-12-20.6` schedules up to three further recovery attempts
+for pending paper exits between periodic sweeps.
+
 ### Funding observations
 
 Engine `2026-12-20.5` retries an incomplete paper oracle sample once per
