@@ -199,6 +199,7 @@ from app.services.realtime_subscription_state_service import (
     realtime_subscription_stale_after_seconds,
 )
 from app.services.risk_quotes import QuoteCache, RiskQuote, fresh_marks
+from app.services.source_entry import check_committed_source
 from app.services.trading_account_service import sync_paper_trading_account_mirrors
 from app.services.trading_core import (
     MinOrderAdjustment as PaperMinOrderAdjustment,
@@ -2128,6 +2129,7 @@ async def process_paper_page(
         fill = dict(
             fill,
             _batch_metrics=batch_metrics,
+            _require_stored=recovery_page is not None or first_observed_at_by_fill_id is None,
             _signal_id=signal_id(normalized_source_wallet, external_id),
             _batch_start=batch_start,
             # A repeated ID may have just been written by this transaction.
@@ -4525,6 +4527,12 @@ async def apply_open_part(
     execution_context = decision.execution_context
     if decision.reason is not None or execution_context is None or decision.sizing is None:
         return await skip(decision.reason or "execution_price_unavailable", execution_context)
+    clock.advance("sourceCheck")
+    check = await check_committed_source(session, allocation.source_wallet, fill, part)
+    if check.reason:
+        return await skip(check.reason, execution_context)
+    if risk_quotes is not None and not check_marks(risk_quotes, "after_source_check"):
+        return await skip("paper_valuation_unavailable", execution_context)
     experiment_rule = JOIN_PREEXISTING_ON_ADD if decision.joined or follow_fill_only else None
     if opening:
         if reason := opening.blocked(part, execution_context.observed_price, settings):

@@ -4,6 +4,14 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-20
+
+### Source position checks
+
+Engine `2026-12-20` checks for an already closed source position before
+increasing exposure in paper and live. Recheck unsent live dispatches
+after preparation. Record paper claim times and add a read-only copy audit.
+
 ## 2026-12-15
 
 ### Dashboard performance

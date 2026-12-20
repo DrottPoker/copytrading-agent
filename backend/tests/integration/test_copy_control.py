@@ -1,14 +1,14 @@
 """Compare both engines on identical snapshots without a signer or exchange connection."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
 import pytest
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.db.models import PaperCopyFill, PaperPosition, TradingOrder
+from app.db.models import PaperBookDepth, PaperCopyFill, PaperPosition, TradingOrder, WalletFill
 from app.services import live_copy_service as live
 from app.services.copy_parity import current_parity_gaps
 from app.services.copy_policy import copy_policy_fingerprint
@@ -150,6 +150,65 @@ async def replay(
         is None
     )
     return row, recorder.intents, reason
+
+
+@pytest.mark.parametrize(
+    "visibility", ["committed", "uncommitted", "partial", "truncated", "corrected"]
+)
+async def test_entry_checks_the_last_visible_source_close(
+    integration_sessionmaker, monkeypatch, visibility
+):
+    event = snapshot()
+    start = datetime.now(UTC) - timedelta(seconds=5)
+    event["first_observed_at"] = start + timedelta(milliseconds=380)
+    event["fill"].update(
+        timestampMs=int(start.timestamp() * 1000),
+        size="10",
+        rawJson={"dir": "Open Long", "startPosition": "0"},
+    )
+
+    def trade(key, offset, held, size):
+        return WalletFill(
+            wallet_address=fixture.SOURCE,
+            external_fill_id=key,
+            coin="BTC",
+            timestamp_ms=event["fill"]["timestampMs"] + offset,
+            received_at=start + timedelta(milliseconds=offset + 380),
+            price=D(100),
+            size=D(size),
+            side="sell" if held else "buy",
+            raw_json={"dir": "Close Long" if held else "Open Long", "startPosition": str(held)},
+        )
+
+    async with integration_sessionmaker() as writer, integration_sessionmaker() as session:
+        writer.add_all([trade("source-event", 0, 0, 10), trade("exit-a", 1129, 10, 4)])
+        await writer.commit()
+        if visibility == "truncated":
+            monkeypatch.setattr("app.services.source_entry.MAX_EVENTS", 1)
+        if visibility == "corrected":
+            event["fill"]["price"] = "100.01"
+        if visibility in {"committed", "uncommitted"}:
+            writer.add(trade("exit-b", 1199, 6, 6))
+            await writer.flush()
+            if visibility == "committed":
+                await writer.commit()
+        row, intents, reason = await replay(session, monkeypatch, event)
+        check = row.raw_payload["diagnostics"]["sourceCheck"]
+        if visibility in {"committed", "truncated", "corrected"}:
+            expected = (
+                "source_position_already_closed"
+                if visibility == "committed"
+                else "source_lifecycle_unknown"
+            )
+            assert row.skipped_reason == expected
+            assert reason == f"live_{expected}"
+            assert check["status"] == ("closed" if visibility == "committed" else "unknown")
+            assert not intents and row.fee_usd == 0
+            assert await session.scalar(select(PaperPosition)) is None
+            assert await session.scalar(select(PaperBookDepth)) is None
+        else:
+            assert row.action == "open" and len(intents) == 1
+            assert check["status"] == "open"
 
 
 @pytest.mark.parametrize(

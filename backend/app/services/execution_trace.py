@@ -33,6 +33,7 @@ def decision_trace(fill: dict[str, Any]) -> dict[str, Any]:
         "firstReceivedAt": observed.isoformat() if observed else None,
         "queueAdmittedAt": fill.get("queueAdmittedAt"),
         "claimedAt": fill.get("_claimed_at"),
+        **({"sourceCheck": fill["_source_check"]} if "_source_check" in fill else {}),
         "pricedAt": pricing.priced_at if pricing else None,
         "pricingMs": pricing.elapsed_ms if pricing else None,
         "pricedToDecisionMs": (monotonic_ns() - pricing.finished_ns) / 1e6

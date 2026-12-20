@@ -146,6 +146,7 @@ from app.services.live_trading_errors import (
 from app.services.market_price_cache import MarketPriceCache, dex_from_coin
 from app.services.order_precision import normalize_perp_entry
 from app.services.paper_trading_service import copy_allocations, refresh_copy_allocations
+from app.services.source_entry import check_committed_source
 from app.services.source_fill_ordering import (
     decimal_or_none as source_order_decimal_or_none,
 )
@@ -733,6 +734,7 @@ async def process_live_copy_fills(
             fill,
             _pricing_clock=pricing_clock,
             _first_observed=first_observed_at,
+            _require_stored=first_observed_at_by_fill_id is None,
             _claimed_at=execution_claimed_at.isoformat() if execution_claimed_at else None,
         )
         entry_admission = (
@@ -2809,6 +2811,10 @@ async def apply_live_open_part(
             )
         if decision_expired(fill, settings):
             raise LiveCopyPartTerminal("live_decision_deadline_exceeded")
+        # A retry cannot adopt a corrected fill under the original order identity.
+        original_check = (intent.execution_trace or {}).get("sourceCheck")
+        if original_check:
+            fill = dict(fill, _source_check=original_check)
         return await submit_live_copy_intent(
             session,
             account=account,
@@ -3034,6 +3040,10 @@ async def apply_live_open_part(
             sized=sizing is not None,
         )
 
+    fill = dict(fill)
+    check = await check_committed_source(session, allocation.source_wallet, fill, part)
+    if check.reason:
+        raise LiveCopyPartTerminal(live_decision_reason(check.reason))
     if decision_expired(fill, settings):
         return await skip(
             "live_decision_deadline_exceeded",

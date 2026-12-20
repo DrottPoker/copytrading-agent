@@ -51,13 +51,103 @@ from app.services.live_copy_state_service import (
     synchronize_live_copy_account_source_activity,
     synchronize_live_copy_source_activity,
 )
-from app.services.live_order_submission import submit_live_trade_intent
+from app.services.live_execution_state import prepare_live_order_dispatch
+from app.services.live_order_submission import recheck_unsent_entry, submit_live_trade_intent
 from app.services.live_trading_errors import LiveCopyEntryLifecycleDeferred
 from app.services.paper_trading_service import refresh_copy_allocations
 from app.services.trading_core import build_copy_trade_intent
 from tests.fakes.live_modules import patch_live
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["closed", "retained", "unchanged"])
+async def test_dispatch_reads_source_again_after_prepare(integration_sessionmaker, change):
+    observed = datetime.now(UTC) - timedelta(seconds=2)
+    entry = wallet_fill("0xdispatch", "entry", timestamp_ms=int(observed.timestamp() * 1000))
+    entry.raw_json = {"dir": "Open Long", "startPosition": "0"}
+    intent = build_copy_trade_intent(
+        account_key="live_dispatch",
+        account_type="live",
+        source_wallet=entry.wallet_address,
+        source_fill_id="entry",
+        sequence_index=0,
+        coin=entry.coin,
+        action="open",
+        side="long",
+        size=Decimal(1),
+        notional_usd=Decimal(10),
+        margin_usd=Decimal(10),
+        leverage=Decimal(1),
+        limit_price=Decimal(10),
+        source_price=Decimal(10),
+        observed_price=Decimal(10),
+        price_drift_bps=Decimal(0),
+        price_source="source",
+        allocation_pct=Decimal("0.25"),
+        allocation_usd=Decimal(250),
+        source_perp_equity_usd=Decimal(1000),
+        source_exposure_pct=Decimal("0.01"),
+    )
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                entry,
+                TradingAccount(
+                    key=intent.account_key,
+                    account_type="live",
+                    label="Test",
+                    status="enabled",
+                    network="testnet",
+                ),
+            ]
+        )
+        await session.commit()
+        await ensure_live_copy_source_state(
+            session,
+            account_key=intent.account_key,
+            source_wallet=entry.wallet_address,
+            entry_eligible=True,
+            now=observed,
+        )
+        order, dispatch, _ = await prepare_live_order_dispatch(session, intent=intent)
+        if change == "retained":
+            async with integration_sessionmaker.begin() as writer:
+                state = await get_live_copy_source_state(
+                    writer,
+                    account_key=intent.account_key,
+                    source_wallet=entry.wallet_address,
+                )
+                assert state is not None
+                state.entry_eligible = False
+            with pytest.raises(
+                LiveCopyEntryLifecycleDeferred, match="live_source_lifecycle_inactive"
+            ):
+                await recheck_unsent_entry(
+                    session, intent, order, dispatch, Settings(_env_file=None)
+                )
+            assert order.status == dispatch.status == "canceled"
+        elif change == "closed":
+            async with integration_sessionmaker.begin() as writer:
+                exit_fill = wallet_fill(
+                    entry.wallet_address, "end", timestamp_ms=entry.timestamp_ms + 1200
+                )
+                exit_fill.raw_json = {"dir": "Close Long", "startPosition": "1"}
+                writer.add(exit_fill)
+            with pytest.raises(
+                LiveCopyEntryLifecycleDeferred, match="live_source_position_already_closed"
+            ):
+                await recheck_unsent_entry(
+                    session, intent, order, dispatch, Settings(_env_file=None)
+                )
+            assert order.status == dispatch.status == "canceled"
+            assert dispatch.execution_trace["dispatchSourceCheck"]["status"] == "closed"
+        else:
+            await recheck_unsent_entry(session, intent, order, dispatch, Settings(_env_file=None))
+            assert order.status == "ready" and dispatch.status == "pending"
+            assert dispatch.execution_trace["dispatchSourceCheck"]["status"] == "open"
+        assert dispatch.attempt_count == 0
 
 
 @pytest.mark.asyncio

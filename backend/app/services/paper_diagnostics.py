@@ -40,6 +40,7 @@ def diagnostics(fill: dict[str, Any]) -> dict[str, Any]:
         "accountScopeMs": fill.get("_scope_ms"),
         "partMs": clock.snapshot() if clock else None,
         "valuation": fill.get("_valuation"),
+        "sourceCheck": fill.get("_source_check"),
     }
 
 

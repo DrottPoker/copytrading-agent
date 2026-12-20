@@ -1773,6 +1773,30 @@ position snapshots store Hyperliquid `positionValue` in
 
 ### Shared Copy Decisions
 
+Engine `2026-12-20` checks new openings, adds and the opening side of
+flips against committed wallet fills for the exact source and market.
+The indexed read starts at the candidate millisecond, includes ties and
+uses the canonical source order. A continuous signed position ending at
+zero or flipping closes that lifecycle even if the source reopened.
+Partial reductions preserve it. Missing or corrected candidates, broken
+continuity and more than 512 rows fail closed. These checks do not apply
+to reductions or exits. Paper repeats mark freshness checks after the read.
+
+The shared rule uses only data visible to the decision. A receipt awaiting
+commit or an exit that arrives later can still race an opening. Live also
+checks the current candidate and later fills after order preparation and
+before marking each unsent attempt dispatching. Only a ready order with
+a pending, unattempted dispatch can be canceled here. Possible submissions
+still require reconciliation. No exchange request runs under these locks.
+
+Paper records `diagnostics.sourceCheck` with the observed status, UTC time,
+row count, truncation flag and hashed references. A proven close records
+`source_position_already_closed` as a policy skip. Inconclusive evidence
+records `source_lifecycle_unknown` as a technical miss. Dispatch evidence
+uses `dispatchSourceCheck`. Older records cannot establish visibility.
+The [copy audit](audit-measurements.md#reproduce-the-december-20-entry-check)
+compares these checks to reconstructed positions separately.
+
 Paper and live copy apply the same rules to a source fill. The code is split so
 each engine keeps only its own execution and bookkeeping:
 

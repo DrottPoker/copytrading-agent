@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-14.2"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -115,7 +115,8 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="live_dispatch_limits",
         title="Live applies extra checks before submission",
         detail=(
-            "Live checks submission deadlines, order rate and exchange account limits. "
+            "Live rechecks source closure and deadlines after preparing each dispatch. "
+            "It also checks order rate and exchange account limits. "
             "Paper uses simulated margin and retains the position's margin mode on adds. "
             "An exchange can reject a change of leverage or margin mode."
         ),
