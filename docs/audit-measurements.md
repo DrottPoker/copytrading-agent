@@ -88,7 +88,11 @@ The other sections cover the whole cohort across all engines. In particular,
   account, market, side, source, size, oracle and rate. Unmatched payments
   appear separately. Settlement status reflects the snapshot.
 - `currentLedger` compares active epochs' cash events to the projection
-  and account balance, and funding events to account counters.
+  and account balance, and funding events to account counters. The
+  `funding_differences` count includes any difference between exact SQL
+  sums and decimal counters. `funding_mismatches` applies the existing
+  account cash tolerance of 0.01. `payment_event_mismatches` compares
+  retained payments to their cash events across epochs without tolerance.
   `currentPendingExits` includes manual closes and residual retries with
   the oldest request time. Both describe the snapshot, including work
   outside the selected window.

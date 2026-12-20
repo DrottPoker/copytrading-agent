@@ -1,11 +1,18 @@
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 
 from app.cli.copy_audit import report
-from app.db.models import PaperCopyFill, PaperFundingExposure, PaperFundingHour
+from app.db.models import (
+    PaperCopyFill,
+    PaperFundingExposure,
+    PaperFundingHour,
+    PaperFundingPayment,
+    PaperTradingAccount,
+)
 from app.services.decision_history import digest
 
 from .test_paper_copy_activation import ACCOUNT, SOURCE, seed, source_fill, stored_fill
@@ -257,3 +264,66 @@ async def test_bad_ingress_clock_cannot_qualify_a_week(integration_sessionmaker)
     exits = result["weeklyLatency"]["groups"]["exit"]
     assert exits["complete_clocks"] == 4 and exits["reversed"] == 1
     assert exits["status"] == "incomplete_clocks"
+
+
+@pytest.mark.parametrize(("delta", "mismatches"), [("1e-22", 0), ("0.01", 0), ("-0.011", 1)])
+async def test_exact_funding_differences_are_distinct_from_cash_tolerance(
+    integration_sessionmaker, delta, mismatches
+):
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        owner = await session.get(PaperTradingAccount, ACCOUNT)
+        owner.funding_usd = Decimal(delta)
+        await session.commit()
+    async with integration_sessionmaker() as session:
+        stop = datetime.now(UTC)
+        ledger = (await report(session, stop - timedelta(days=1), stop))["currentLedger"]
+    assert ledger["funding_differences"] == 1
+    assert ledger["funding_mismatches"] == mismatches
+    assert ledger["payment_event_mismatches"] == 0
+
+
+async def test_settled_funding_has_matching_payment_and_cash_event(integration_sessionmaker):
+    stop = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    boundary = stop - timedelta(hours=1)
+    position = dict(
+        position_id=uuid4(),
+        account_key=ACCOUNT,
+        source_wallet=SOURCE,
+        coin="BTC",
+        side="long",
+        size=1,
+    )
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        owner = await session.get(PaperTradingAccount, ACCOUNT)
+        owner.funding_usd = Decimal("-1")
+        owner.cash_balance_usd -= 1
+        session.add_all(
+            [
+                PaperFundingExposure(**position, boundary=boundary, epoch=1, status="settled"),
+                PaperFundingHour(
+                    coin="BTC",
+                    boundary=boundary,
+                    observed_at=boundary,
+                    oracle=100,
+                    rate=Decimal("0.01"),
+                ),
+                PaperFundingPayment(
+                    **position,
+                    funding_time=boundary,
+                    funding_rate=Decimal("0.01"),
+                    price=100,
+                    amount_usd=-1,
+                ),
+            ]
+        )
+        await session.commit()
+    async with integration_sessionmaker() as session:
+        result = await report(session, boundary, stop)
+    evidence = result["fundingCoverage"]
+    assert evidence["payments"] == evidence["settled"] == 1
+    assert evidence["mismatches"] == evidence["orphan_payments"] == 0
+    ledger = result["currentLedger"]
+    assert ledger["funding_differences"] == ledger["payment_event_mismatches"] == 0
+    assert ledger["cash_mismatches"] == 0

@@ -216,7 +216,14 @@ WITH totals AS (
 SELECT count(*) accounts, count(*) FILTER (WHERE a.ledger_blocked_at IS NOT NULL) blocked,
        count(*) FILTER (WHERE t.cash IS NULL OR t.cash IS DISTINCT FROM e.cash_usd
            OR abs(a.cash_balance_usd-t.cash) > :tolerance) cash_mismatches,
-       count(*) FILTER (WHERE t.funding IS DISTINCT FROM a.funding_usd) funding_mismatches
+       count(*) FILTER (WHERE t.funding IS DISTINCT FROM a.funding_usd) funding_differences,
+       count(*) FILTER (WHERE t.funding IS NULL
+           OR abs(t.funding-a.funding_usd) > :tolerance) funding_mismatches,
+       (SELECT count(*) FROM paper_funding_payments p
+        JOIN paper_trading_accounts owner ON owner.key = p.account_key
+        LEFT JOIN paper_cash_events ce ON ce.account_id=owner.account_id
+           AND ce.kind='funding' AND ce.event_key='funding:' || p.id
+        WHERE ce.amount_usd IS DISTINCT FROM p.amount_usd) payment_event_mismatches
 FROM paper_trading_accounts a
 LEFT JOIN paper_cash_epochs e ON (e.account_id,e.epoch)=(a.account_id,a.balance_epoch)
 LEFT JOIN totals t ON (t.account_id,t.epoch)=(a.account_id,a.balance_epoch)
