@@ -243,7 +243,11 @@ async def test_restart_after_commit_reclaims_only_unacknowledged_work(
     async with sessions() as session:
         first = await session.get(RealtimeExecutionInbox, pages[0])
         assert first.status == "processing"
-        first.claimed_at = datetime.now(UTC) - timedelta(minutes=10)
+        # A crash can also interrupt acknowledgment on the other execution slot.
+        for item in await session.scalars(
+            select(RealtimeExecutionInbox).where(RealtimeExecutionInbox.status == "processing")
+        ):
+            item.claimed_at = datetime.now(UTC) - timedelta(minutes=10)
         await session.commit()
     monkeypatch.setattr(worker, "complete_realtime_execution", complete)
     await drain(sessions)

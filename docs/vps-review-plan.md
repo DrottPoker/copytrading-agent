@@ -16,17 +16,17 @@ the execution and accounting checks pass.
 
 ## Phase one implementation status
 
-The deployment readiness check passed for `f883391`, engine `2026-12-20.3`.
-The subsequent changes through `2026-12-20.7` have local measurements.
+The deployment readiness check passed for `64298d2`, engine `2026-12-20.7`.
+The bounded inbox changes through `2026-12-20.9` have local measurements.
 Production latency and funding coverage still require a new paper week.
 
 | Step | Implemented | Still to verify or implement |
 |---|---|---|
-| 1-2 | [Read-only report](audit-measurements.md#reproduce-the-december-20-entry-check), paper claim and attempt clocks, synthetic split closes under two transactions and an isolated restore. | Measure trace coverage on new data. Earlier decisions lack explicit final-read evidence. |
-| 3 | Shared source continuity check at entry, repeat check at live dispatch, separate reasons for closed and unknown. Tests include a close after preparation, a retained source, a partial reduction, corrected history and a pending minimum-size order. | Measure residual races after the last read on new paper data. Exercise a restart during a real burst in isolation. |
-| 4 | Profile SQL, group writes, reuse locked inputs, retry residual paper exits with bounded backoff and check seven-account bursts. | Assess mixed traffic, concurrent sources, snapshot catch-up and overload. Check whether inbox contention justifies scheduling changes. |
-| 5 | Recheck held markets after contention, share concurrent DEX refreshes and retry missing marks once on entry-only pages. Record the quote clocks on a valuation gap. | Measure stale rates per signal under real contention and test throttling with concurrent exits. |
-| 6 | Instrument the independent funding observer and retry only incomplete exchanges inside the pre-hour window. Reconcile historical gaps by hour. | Check separate archives for independently sourced evidence. Verify new hourly coverage and worker health through a full paper week. |
+| 1-2 | [Read-only weekly report](audit-measurements.md#review-a-paper-week), paper claim and attempt clocks, synthetic split closes under two transactions and an isolated restore. | Measure trace coverage on new data. Earlier decisions lack explicit final-read evidence. |
+| 3 | Shared source continuity check at entry, repeat check at live dispatch, separate reasons for closed and unknown. Tests include a close after preparation, a retained source, a partial reduction, corrected history and a pending minimum-size order. | Measure residual races after the last read on new paper data. |
+| 4 | Group writes, reuse locked inputs and retry residual paper exits. Limit concurrent source claims, give ready exits bounded priority, renew ownership and reclaim interrupted work. Test mixed traffic, slow snapshot catch-up and tenfold overload. | Measure queue delay on representative production traffic, including reconnects. Investigate sustained overload separately. |
+| 5 | Recheck held markets after contention, share concurrent DEX refreshes including failures and retry missing marks once on entry-only pages. Verify independent exits during HTTP 429 responses. | Measure stale rates per signal under real contention. |
+| 6 | Instrument the funding observer, retry incomplete exchanges before the hour and compare ten local archives. | Verify new hourly coverage and worker health through a full paper week. Historical corrections require separate independent evidence. |
 
 ### Isolated restore and reconciliation
 
@@ -45,6 +45,39 @@ boundaries had no usable market observation. At two others only one
 exchange group lacked data. This supports a targeted retry but does not
 identify the cause of the missing observations. Historical exceptions
 remain pending. No corrections were booked.
+
+On December 20 a server-local check read only the `paper_funding_hours`
+table from the ten retained dumps from December 13 at 22:04:51 through
+December 20 at 01:18:40 UTC. All 70 missing market and hour combinations
+appeared in at least one archive captured after the boundary. None had
+a positive finite oracle observed within 30 seconds up to the boundary.
+These are snapshots of the same deployment. They provide no independent
+feed history for the missing observations.
+
+### First hour on the deployed release
+
+The `2026-12-20.7` trading worker started at 01:48:09 UTC on December 20.
+Both worker roles reported heartbeats. All ten requested streams were
+connected. Polling and streams together covered every source with open
+inventory. The inbox had no pending work, recovery had no stalled sources
+and live trading remained off.
+
+At 02:00 UTC, 12 exchange-group samples produced no logged request
+failures, retries or timeouts. All 32 exposures across nine markets had
+valid oracles. The first eligible risk pass started at 02:01:13.
+All 32 were briefly overdue under the one-minute rule. Payment rows
+were timestamped at 02:02:02. By 02:02:15 each exposure had a matching
+payment and every retained payment had a matching cash event. The 207
+older exceptions remained open. The deployed timestamps cannot separate
+the history requests from other pricing and database waits. The next
+release logs those durations and commit completion separately.
+
+All seven active cash projections reconciled to their events. Each
+funding counter differed from its exact SQL event sum by at most
+1e-18, within the existing cash tolerance. There were no paper decisions
+on this release through 02:05:24. Receipt latency, source checks and
+valuation coverage therefore remain unmeasured on that interval.
+Review the first day and a full active week per engine version.
 
 ### Local seven-account measurements
 
@@ -73,6 +106,35 @@ Receipt-to-decision p95 moved from 1.873 to 0.606 seconds. No residual
 positions or skipped exits remained. The 500-signal entry burst still
 exceeds the two-second target. Keep the final source read, book depth,
 age checks and exposure limits in further load tests.
+
+### Mixed execution and recovery
+
+The original consumer blocked a second source while an earlier snapshot
+was held for two seconds in a controlled test. Two execution slots with
+at most one snapshot let another source complete before catch-up resumes.
+The tests also stop a worker after the first page commits, reclaim the
+unacknowledged message and verify fees, sizes, cash and one decision per
+account and signal. Throttling an entry mark request leaves independent
+exits actionable. The affected entry fails closed if both requests fail.
+
+The local `2026-12-20.9` matrix includes ingestion, claims and commits on
+seven accounts. One paid ETH opening competes with BTC reductions from a
+second source. The receipt-to-decision percentiles below are seconds.
+The smaller run used 305 SQL statements and the larger used 2,239.
+
+| Reductions | Group | Parts | p50 | p95 | p99 |
+|---:|---|---:|---:|---:|---:|
+| 44 | All | 315 | 0.347 | 0.550 | 0.658 |
+| 44 | Increase | 7 | 0.658 | 0.694 | 0.694 |
+| 44 | Exit | 308 | 0.337 | 0.540 | 0.559 |
+| 440 | All | 3,087 | 2.845 | 5.091 | 5.287 |
+| 440 | Increase | 7 | 0.909 | 0.943 | 0.943 |
+| 440 | Exit | 3,080 | 2.846 | 5.091 | 5.287 |
+
+Both drained without duplicate effects, missing decisions or residual
+BTC. Ingestion through drain took 0.713 and 5.621 seconds respectively.
+The overload run exceeds the latency target. Seven decisions on one
+opening cannot establish entry performance across independent signals.
 
 ## What the review established
 
