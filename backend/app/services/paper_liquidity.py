@@ -58,6 +58,7 @@ async def consume_paper_book(
     observed_price: Decimal,
     settings: Settings,
     normalized_limit: Decimal | None = None,
+    locked_depth: dict[tuple[str, str], PaperBookDepth] | None = None,
 ) -> IocFill | None:
     """Only explicit model mode permits an execution without a book."""
     if not settings.paper_copy_order_book_fills:
@@ -69,14 +70,17 @@ async def consume_paper_book(
             observed_price, is_buy=is_buy, slippage_bps=settings.live_trading_limit_slippage_bps
         )
     )
-    state = await session.get(
-        PaperBookDepth, (account_key, coin), with_for_update=True, populate_existing=True
-    )
+    key = (account_key, coin)
+    state = locked_depth.get(key) if locked_depth is not None else None
+    if state is None:
+        state = await session.get(PaperBookDepth, key, with_for_update=True, populate_existing=True)
     if state is None:
         state = PaperBookDepth(
             account_key=account_key, coin=coin, bids=[], asks=[], unpriced_ms=0, depleted_orders=0
         )
         session.add(state)
+    if locked_depth is not None:
+        locked_depth[key] = state
     now = datetime.now(UTC)
     if (
         book is None

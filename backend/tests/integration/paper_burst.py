@@ -1,21 +1,31 @@
 """Opt-in real Postgres entry burst matrix with deterministic market inputs."""
 
+import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from decimal import Decimal
 from math import ceil
 from time import perf_counter
 
 import pytest
 from sqlalchemy import event, select
 
-from app.db.models import PaperCopyFill
+from app.db.models import PaperCopyFill, PaperPosition, PaperTradingAccount
 from app.services import paper_trading_service as paper
+from app.services.decision_history import digest
+from app.services.realtime_execution_inbox_service import (
+    claim_next_realtime_execution,
+    complete_realtime_execution,
+)
+from app.services.realtime_fill_service import store_realtime_fills
 
 from .test_paper_copy_activation import (
     SOURCE,
+    STARTED_AT,
     NoFees,
     account,
     copy_market,  # noqa: F401
+    position,
     seed,
     settings,
     source_fill,
@@ -34,11 +44,18 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
     async with integration_sessionmaker() as session:
         await seed(session, *(account(key=f"trial_{i}") for i in range(1, accounts)))
         engine = session.get_bind()
-    statements = 0
+    calls = Counter()
+    sql_ms = Counter()
 
-    def capture(*args):
-        nonlocal statements
-        statements += 1
+    def before(conn, cursor, statement, params, context, many):
+        context.burst_started = perf_counter()
+
+    def after(conn, cursor, statement, params, context, many):
+        elapsed_ms = (perf_counter() - context.burst_started) * 1000
+        match = re.search(r"\b(?:FROM|INTO|UPDATE)\s+(\w+)", statement)
+        name = statement.split(maxsplit=1)[0] + "/" + (match[1] if match else "other")
+        calls[name] += 1
+        sql_ms[name] += elapsed_ms
 
     reads = Counter()
 
@@ -57,7 +74,8 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
     config = settings(trading_copy_max_decision_age_seconds=20)
     received = datetime.now(UTC)
     fills = [source_fill(f"burst-{i:04}", at=received, start_position=str(i)) for i in range(count)]
-    event.listen(engine, "before_cursor_execute", capture)
+    event.listen(engine, "before_cursor_execute", before)
+    event.listen(engine, "after_cursor_execute", after)
     start = perf_counter()
     try:
         async with integration_sessionmaker() as session:
@@ -71,7 +89,9 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
                 fee_schedule=NoFees(),
             )
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        event.remove(engine, "before_cursor_execute", before)
+        event.remove(engine, "after_cursor_execute", after)
+    statements = sum(calls.values())
     elapsed = (perf_counter() - start) * 1000
     async with integration_sessionmaker() as session:
         rows = list(await session.scalars(select(PaperCopyFill)))
@@ -95,18 +115,106 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
         for group in by_signal.values()
     )
     delays = [t for group in by_signal.values() for t, _ in group]
+    outcome_hash = digest(
+        sorted(
+            (r.account_key, r.source_fill_id, r.action, r.skipped_reason, r.size, r.fee_usd)
+            for r in rows
+        )
+    )
+    print(" SQL calls/ms", {key: (calls[key], round(ms)) for key, ms in sql_ms.most_common(9)})
     print(
         f" burst={count} accounts={accounts} elapsed={elapsed:.0f}ms sql={statements}"
         f" n={len(delays)} p50={percentile(delays, 0.5)}ms p95={percentile(delays, 0.95)}ms"
         f" p99={percentile(delays, 0.99)}ms"
         f" first={min(first.values())}-{max(first.values())} gap95={percentile(gaps, 0.95)}ms"
         f" different={disagreements} batches={len(batches)} {dict(outcomes)}"
+        f" digest={outcome_hash[:16]}"
     )
     assert outcomes["open"] == accounts
     assert max(first.values()) - min(first.values()) <= 1
     assert sum(first.values()) == count
     assert len(batches) == ceil(count / paper.entry_page_size(accounts))
-    assert statements <= 8 * count * accounts + 30 * len(batches)
+    assert statements <= 3 * count * accounts + 30 * len(batches)
+    assert calls["SELECT/paper_account_equity_snapshots"] <= accounts * len(batches)
+    assert calls["INSERT/paper_copy_fills"] <= count
     assert reads["load_source_account_states"] == len(batches)
     assert len(batches) <= reads["fetch"] <= 2 * len(batches)
     assert len(batches) <= reads["load_paper_order_books"] <= 2 * len(batches)
+
+
+async def test_stored_exit_burst(integration_sessionmaker):
+    count = 44
+    async with integration_sessionmaker() as session:
+        await seed(session, *(account(key=f"trial_{i}") for i in range(6)))
+        for key in await session.scalars(select(PaperTradingAccount.key)):
+            held = position(opened_at=STARTED_AT)
+            held.account_key = key
+            held.size = Decimal(count)
+            held.notional_usd = held.size * held.entry_price
+            held.margin_usd = held.notional_usd / held.leverage
+            session.add(held)
+        await session.commit()
+        engine = session.get_bind()
+    received = datetime.now(UTC)
+    fills = [
+        {
+            "tid": f"exit-{i:03}",
+            "coin": "BTC",
+            "side": "A",
+            "dir": "Close Long",
+            "px": "100",
+            "sz": "1",
+            "startPosition": str(count - i),
+            "time": int(received.timestamp() * 1000),
+        }
+        for i in range(count)
+    ]
+    calls = 0
+
+    def capture(*args):
+        nonlocal calls
+        calls += 1
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        async with integration_sessionmaker() as session:
+            await store_realtime_fills(
+                session, wallet_address=SOURCE, fills=fills, is_snapshot=False
+            )
+        claim = await claim_next_realtime_execution(
+            integration_sessionmaker, owner="burst", claim_timeout_seconds=60, retry_base_seconds=1
+        )
+        assert claim is not None
+        async with integration_sessionmaker() as session:
+            outcome = await paper.process_paper_copy_fills(
+                session,
+                source_wallet=SOURCE,
+                fills=claim.stored.rows_for_execution,
+                settings=settings(),
+                client=object(),
+                fee_schedule=NoFees(),
+            )
+        assert await complete_realtime_execution(
+            integration_sessionmaker, inbox_id=claim.inbox_id, owner="burst"
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    async with integration_sessionmaker() as session:
+        rows = list(await session.scalars(select(PaperCopyFill)))
+        remaining = list(await session.scalars(select(PaperPosition)))
+    assert len(rows) == count * 7
+    delays = [
+        (datetime.fromisoformat(r.raw_payload["trace"]["decidedAt"]) - received).total_seconds()
+        * 1000
+        for r in rows
+    ]
+    print(
+        f" stored exits n={len(rows)} sql={calls} p50={percentile(delays, 0.5)}ms"
+        f" p95={percentile(delays, 0.95)}ms p99={percentile(delays, 0.99)}ms"
+        f" pending={outcome.pending_closes} skipped={outcome.skipped_fills}"
+    )
+    assert not outcome.pending_closes and not outcome.skipped_fills
+    assert not remaining
+    assert calls <= 6 * count + 50
+    assert sum(r.action == "close" for r in rows) == 7
+    assert sum(r.size for r in rows) == count * 7

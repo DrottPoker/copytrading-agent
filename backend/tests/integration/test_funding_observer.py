@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -91,6 +92,64 @@ async def test_observer_reports_missing_oracles_and_missed_windows(
     assert "Funding outside window" in caplog.text
     async with integration_sessionmaker() as session:
         assert await session.scalar(select(PaperFundingHour)) is None
+
+
+async def test_funding_retry_uses_only_incomplete_dex_once_per_hour(
+    integration_sessionmaker, monkeypatch
+):
+    class Intermittent(Client):
+        def __init__(self):
+            self.requested = []
+
+        async def meta_and_asset_ctxs(self, *, dex):
+            self.requested.append(dex)
+            if dex is None:
+                return await super().meta_and_asset_ctxs(dex=dex)
+            if self.requested.count(dex) == 2:
+                return [{"universe": [{"name": "xyz:ABC"}]}, [{"oraclePx": "33"}]]
+            raise TimeoutError
+
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position(), sim.position(coin="xyz:ABC"))
+    monkeypatch.setattr(observer, "datetime", Clock)
+    monkeypatch.setattr(observer, "RETRY_DELAY", timedelta(milliseconds=1))
+    retried = set()
+    client = Intermittent()
+    for seconds in (22, 14):
+        Clock.current = HOUR - timedelta(seconds=seconds)
+        await observer.sample_with_retry(
+            integration_sessionmaker,
+            client,
+            HOUR,
+            2,
+            scheduled=None,
+            retried=retried,
+            stop=asyncio.Event(),
+        )
+    assert retried == {"xyz"}
+    assert client.requested.count(None) == 2
+    assert client.requested.count("xyz") == 3
+    async with integration_sessionmaker() as session:
+        rows = (await session.execute(select(PaperFundingHour.coin, PaperFundingHour.oracle))).all()
+        assert dict(rows) == {"BTC": 10, "xyz:ABC": 33}
+
+
+async def test_funding_retry_never_runs_past_the_hour(integration_sessionmaker, monkeypatch):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position(coin="xyz:ABC"))
+    monkeypatch.setattr(observer, "datetime", Clock)
+    Clock.current = HOUR - timedelta(milliseconds=500)
+    retried = set()
+    await observer.sample_with_retry(
+        integration_sessionmaker,
+        Client(),
+        HOUR,
+        2,
+        scheduled=None,
+        retried=retried,
+        stop=asyncio.Event(),
+    )
+    assert not retried
 
 
 async def test_overdue_report_and_archive_require_matching_market_hour(integration_sessionmaker):

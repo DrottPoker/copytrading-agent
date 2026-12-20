@@ -1,7 +1,8 @@
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import batched
@@ -18,6 +19,7 @@ from app.db.models import (
     AuditLog,
     LiveCopyFillState,
     PaperAccountEquitySnapshot,
+    PaperBookDepth,
     PaperCashEpoch,
     PaperCopyAllocation,
     PaperCopyFill,
@@ -179,6 +181,7 @@ from app.services.paper_recovery import (
     superseded_inputs,
 )
 from app.services.paper_risk_service import (
+    LockedEntryInputs,
     apply_account_fee,
     apply_account_realized_result,
     clear_paper_account_exit_only,
@@ -1825,6 +1828,15 @@ class DecisionPage:
     retries: set[DecisionKey]
 
 
+@dataclass
+class LockedExitInputs:
+    """Positions cannot be replaced during one locked, close-only source page."""
+
+    positions: dict[tuple[str, str], PaperPosition | None] = field(default_factory=dict)
+    reserved: dict[UUID, Decimal] = field(default_factory=dict)
+    depth: dict[tuple[str, str], PaperBookDepth] = field(default_factory=dict)
+
+
 async def load_decision_page(
     session: AsyncSession,
     source: str,
@@ -2051,6 +2063,7 @@ async def process_paper_page(
         else {}
     )
     batch.advance("booksAndLocks")
+    entry_only = needs_marks and all(is_single_entry(row) for row in fills)
     accounts, order_books = await lock_source_with_books(
         session,
         client=client,
@@ -2059,7 +2072,7 @@ async def process_paper_page(
         settings=resolved_settings,
         risk_quotes=risk_quotes,
         quote_cache=quote_cache,
-        entry_only=needs_marks and all(is_single_entry(row) for row in fills),
+        entry_only=entry_only,
     )
     batch.advance("prepareAccounts")
     first_observed_at = await load_paper_first_observations(
@@ -2105,6 +2118,16 @@ async def process_paper_page(
     duplicates = 0
     changed = await superseded_inputs(session, recovery_page) if recovery_page else set()
     page = await load_decision_page(session, normalized_source_wallet, accounts, fills)
+    burst = len(fills) > 1 and recovery_page is None and retry_targets is None and not page.retries
+    entry_inputs = {a.key: LockedEntryInputs() for a in accounts} if burst and entry_only else {}
+    exit_inputs = (
+        LockedExitInputs()
+        if burst and not needs_marks and all(len(plan_source_fill(row)) == 1 for row in fills)
+        else None
+    )
+    grouped = bool(entry_inputs or exit_inputs)
+    # Match the created_at server default while avoiding one RETURNING per decision.
+    transaction_at = await session.scalar(select(func.now())) if grouped else None
     # A close-only page cannot create exposure while we hold these accounts.
     flat_accounts: set[str] = set()
     if not needs_marks and len(fills) > 1:
@@ -2131,6 +2154,8 @@ async def process_paper_page(
         fill = dict(
             fill,
             _batch_metrics=batch_metrics,
+            _transaction_at=transaction_at,
+            _exit_inputs=exit_inputs,
             _require_stored=recovery_page is not None or first_observed_at_by_fill_id is None,
             _signal_id=signal_id(normalized_source_wallet, external_id),
             _batch_start=batch_start,
@@ -2207,6 +2232,7 @@ async def process_paper_page(
             for part in parts:
                 fill = start_part(source_fill, scope_ms)
                 fill["_account_turn"] = turn
+                fill["_entry_inputs"] = entry_inputs.get(account.key)
                 decision_key = (account.key, external_id, part.sequence_index)
                 if decision_key in completed:
                     continue
@@ -2298,24 +2324,26 @@ async def process_paper_page(
                     skipped += fill_result.skipped_fills
                     continue
 
-                fill_result = await apply_paper_fill_part(
-                    session,
-                    account=account,
-                    allocation=allocation,
-                    fill=fill,
-                    part=part,
-                    source_account_state=source_account_state,
-                    source_perp_equity=source_perp_equity,
-                    source_leverages=source_leverages,
-                    market_prices=market_prices,
-                    settings=resolved_settings,
-                    retrying=retry_targets is not None,
-                    known_flat=account.key in flat_accounts,
-                    first_observed_at=fill_first_observed_at,
-                    order_book=order_books.get(str(fill.get("coin") or "")),
-                    risk_quotes=risk_quotes,
-                    fee_terms=fee_terms,
-                )
+                # One part per account. No account reads another account's writes.
+                with session.no_autoflush if grouped else nullcontext():
+                    fill_result = await apply_paper_fill_part(
+                        session,
+                        account=account,
+                        allocation=allocation,
+                        fill=fill,
+                        part=part,
+                        source_account_state=source_account_state,
+                        source_perp_equity=source_perp_equity,
+                        source_leverages=source_leverages,
+                        market_prices=market_prices,
+                        settings=resolved_settings,
+                        retrying=retry_targets is not None,
+                        known_flat=account.key in flat_accounts,
+                        first_observed_at=fill_first_observed_at,
+                        order_book=order_books.get(str(fill.get("coin") or "")),
+                        risk_quotes=risk_quotes,
+                        fee_terms=fee_terms,
+                    )
                 processed += fill_result.processed_fills
                 skipped += fill_result.skipped_fills
                 pending_closes += fill_result.pending_closes
@@ -2323,6 +2351,9 @@ async def process_paper_page(
                 fee_usd += fill_result.fee_usd
                 if fill_result.accounts_updated > 0:
                     accounts_updated.add(account.key)
+        if grouped:
+            # Run depth, cash and funding effects before the next signal.
+            await session.flush()
 
     if recovery_page:
         await acknowledge_page(session, recovery_page, duplicates)
@@ -4334,15 +4365,23 @@ async def apply_open_part(
         return await skip(admission_reason)
 
     # The account is locked. Read one consistent portfolio for ownership and risk.
-    account_positions = list(
-        await session.scalars(
-            select(PaperPosition)
-            .where(PaperPosition.account_key == account.key)
-            .order_by(PaperPosition.opened_at, PaperPosition.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
+    inputs: LockedEntryInputs | None = fill.get("_entry_inputs")
+    account_positions = inputs.positions if inputs else None
+    if account_positions is None:
+        account_positions = list(
+            await session.scalars(
+                select(PaperPosition)
+                .where(PaperPosition.account_key == account.key)
+                .order_by(PaperPosition.opened_at, PaperPosition.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         )
-    )
+        if inputs is not None:
+            inputs.positions = account_positions
+    else:
+        # A newly opened position has its database id after the signal flush.
+        account_positions.sort(key=lambda p: (p.opened_at, p.id))
     position = next(
         (
             p
@@ -4476,6 +4515,7 @@ async def apply_open_part(
         equity_usd=equity_usd,
         account_positions=account_positions,
         missing=missing,
+        inputs=inputs,
     )
     if missing:
         fill["_valuation"] = valuation(
@@ -4573,6 +4613,7 @@ async def apply_open_part(
         is_buy=trade_is_buy(side=part.side, reduce_only=False),
         size=paper_size,
         normalized_limit=price if decision.sizing_audit else None,
+        locked_depth=inputs.depth if inputs is not None else None,
         observed_price=execution_context.observed_price,
         settings=settings,
     )
@@ -4653,6 +4694,8 @@ async def apply_open_part(
             joined_preexisting=decision.joined,
         )
         session.add(position)
+        if inputs is not None:
+            account_positions.append(position)
     else:
         previous_notional = position.notional_usd
         previous_margin = position.margin_usd
@@ -4674,6 +4717,10 @@ async def apply_open_part(
         position.fee_usd += fee
 
     apply_account_fee(account, fee)
+    # Entries change realized source results only by their fees. Unrealized
+    # loss always uses the current locked positions and marks.
+    if inputs is not None and fee != ZERO:
+        inputs.amounts = None
     session.add(
         paper_copy_fill(
             account=account,
@@ -4734,16 +4781,21 @@ async def apply_close_part(
             settings=settings,
             activation=None,
         )
-    position = (
-        None
-        if known_flat
-        else await load_paper_position(
+    exits: LockedExitInputs | None = fill.get("_exit_inputs")
+    key = (account.key, coin)
+    if known_flat:
+        position = None
+    elif exits is not None and key in exits.positions:
+        position = exits.positions[key]
+    else:
+        position = await load_paper_position(
             session,
             account_key=account.key,
             source_wallet=allocation.source_wallet,
             coin=coin,
         )
-    )
+        if exits is not None:
+            exits.positions[key] = position
     leverage = (
         safe_leverage(position.leverage)
         if position is not None
@@ -4756,6 +4808,8 @@ async def apply_close_part(
         requested_close_size: Decimal | None = None,
         book_fill: IocFill | None = None,
     ) -> CopyBatchResult:
+        if exits is not None and position is not None:
+            exits.reserved.pop(position.id, None)
         return await record_skip(
             session,
             account=account,
@@ -4777,12 +4831,19 @@ async def apply_close_part(
     retry_size = fill.get("_retry_size")
     available = position.size if position else ZERO
     if position and retry_size is None:
-        reserved = await session.scalar(
-            select(func.sum(PaperCopyFill.retry_size)).where(
-                PaperCopyFill.retry_position_id == position.id
+        reserved = exits.reserved.get(position.id) if exits else None
+        if reserved is None:
+            reserved = (
+                await session.scalar(
+                    select(func.sum(PaperCopyFill.retry_size)).where(
+                        PaperCopyFill.retry_position_id == position.id
+                    )
+                )
+                or ZERO
             )
-        )
-        available = max(ZERO, available - (reserved or ZERO))
+            if exits is not None:
+                exits.reserved[position.id] = reserved
+        available = max(ZERO, available - reserved)
     if retry_size is not None:
         available = min(available, retry_size)
     clock.advance("policy")
@@ -4840,6 +4901,7 @@ async def apply_close_part(
         coin=coin,
         is_buy=trade_is_buy(side=part.side, reduce_only=True),
         size=close_size,
+        locked_depth=exits.depth if exits else None,
         observed_price=execution_context.observed_price,
         settings=settings,
     )
@@ -4875,6 +4937,11 @@ async def apply_close_part(
     remaining_size = await reduce_paper_position(
         session, position, close_size=close_size, realized_pnl=realized_pnl, fee=fee
     )
+    if exits is not None:
+        if not remaining_size:
+            exits.positions[key] = None
+        if book_fill and book_fill.partial:
+            exits.reserved.pop(position.id, None)
     action = (
         "reduce" if remaining_size else ("flip_close" if part.action == "flip_close" else "close")
     )
@@ -5251,6 +5318,8 @@ def paper_copy_fill(
     depth = fill.get("_depth")
     activation = paper_copy_activation(account, source_selected_at=fill.get("_selected_at"))
     return PaperCopyFill(
+        id=uuid4() if fill.get("_transaction_at") else None,
+        created_at=fill.get("_transaction_at"),
         account_key=account.key,
         source_wallet=allocation.source_wallet,
         source_fill_id=str(fill.get("externalFillId") or ""),

@@ -23,8 +23,10 @@ from app.services.paper_funding import store_quotes
 from app.services.paper_liquidity import reduce_paper_position
 from app.services.paper_opportunities import events
 from app.services.paper_risk_service import (
+    LockedEntryInputs,
     PaperRiskLoopState,
     paper_source_net_loss_usd,
+    refresh_paper_loss_limits,
     run_paper_liquidations,
     run_paper_risk_once,
     simulated_position,
@@ -309,6 +311,74 @@ async def test_late_funding_uses_retained_share_for_margin_only(integration_sess
         await reduce_paper_position(session, held, close_size=D(2), realized_pnl=D(0), fee=D(0))
         assert held.funding_usd == D("-0.036")
         assert simulated_position(held, max_leverages={}).funding_usd == D("-0.009")
+
+
+@pytest.mark.parametrize("days", [1, 7])
+async def test_locked_loss_references_expire_at_snapshot_boundary(integration_sessionmaker, days):
+    async with integration_sessionmaker() as session:
+        start = sim.NOW - timedelta(days=days)
+        await sim.seed(
+            session,
+            *(
+                PaperAccountEquitySnapshot(
+                    account_key=sim.ACCOUNT,
+                    recorded_at=start + timedelta(seconds=offset),
+                    equity_usd=D(value),
+                )
+                for offset, value in [(-1, "1000"), (1, "900")]
+            ),
+        )
+        account = await session.get(PaperTradingAccount, sim.ACCOUNT, with_for_update=True)
+        inputs = LockedEntryInputs()
+        for seconds, expected in [(0, 1000), (0.999, 1000), (1, 900), (0, 1000)]:
+            now = sim.NOW + timedelta(seconds=seconds)
+            await refresh_paper_loss_limits(
+                session,
+                account,
+                settings=sim.settings(),
+                now=now,
+                current_value=D("1000"),
+                inputs=inputs,
+            )
+            refs = inputs.references
+            assert (refs.daily if days == 1 else refs.weekly) == expected
+
+
+async def test_locked_source_loss_includes_future_fills_and_expires_old_fees(
+    integration_sessionmaker,
+):
+    async with integration_sessionmaker() as session:
+        await sim.seed(
+            session,
+            *(
+                PaperCopyFill(
+                    account_key=sim.ACCOUNT,
+                    source_wallet=sim.SOURCE,
+                    source_fill_id=key,
+                    coin="BTC",
+                    action="open",
+                    filled_at=stamp,
+                    fee_usd=D(fee),
+                )
+                for key, stamp, fee in [
+                    ("old", sim.NOW - timedelta(days=7) + timedelta(seconds=2), 3),
+                    ("future", sim.NOW + timedelta(seconds=1), 5),
+                ]
+            ),
+        )
+        account = await session.get(PaperTradingAccount, sim.ACCOUNT, with_for_update=True)
+        inputs = LockedEntryInputs()
+        for seconds, expected in [(0, 3), (1, 8), (2, 8), (2.001, 5), (0, 3)]:
+            kwargs = dict(
+                account_key=sim.ACCOUNT,
+                source_wallet=sim.SOURCE,
+                mark_prices={},
+                now=sim.NOW + timedelta(seconds=seconds),
+                locked_account=account,
+                account_positions=[],
+            )
+            cached = await paper_source_net_loss_usd(session, **kwargs, inputs=inputs)
+            assert cached == expected == await paper_source_net_loss_usd(session, **kwargs)
 
 
 async def test_entry_checks_current_loss_before_the_next_snapshot(integration_sessionmaker):

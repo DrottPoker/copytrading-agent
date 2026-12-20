@@ -4,6 +4,7 @@ import signal
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Any
 
 from sqlalchemy import case, desc, func, select
@@ -168,33 +169,55 @@ class CopyRecoveryRequests:
     holding the job lock is kept and tried again shortly.
     """
 
-    def __init__(self, *, retry_seconds: float = 1.0) -> None:
+    def __init__(
+        self,
+        *,
+        retry_seconds: float = 1.0,
+        capacity: int | None = None,
+    ) -> None:
         self.retry_seconds = retry_seconds
-        self._sources: set[str] = set()
+        self.capacity = capacity
+        self._due: dict[str, tuple[float, int]] = {}
         self._requested = asyncio.Event()
 
     def request(self, source_wallets: Iterable[str]) -> None:
-        sources = {source.lower() for source in source_wallets if source}
-        if not sources:
+        now = monotonic()
+        for source in source_wallets:
+            if source:
+                self._enqueue(source.lower(), now, 0)
+
+    def _enqueue(self, source: str, due: float, attempt: int) -> None:
+        current = self._due.get(source)
+        if current is not None and current[0] <= due:
             return
-        self._sources.update(sources)
+        if current is None and self.capacity is not None and len(self._due) >= self.capacity:
+            logger.warning("Paper exit wake queue full, periodic recovery will pick up overflow")
+            return
+        self._due[source] = (due, attempt)
         self._requested.set()
 
-    def retry_later(self, source_wallet: str) -> None:
-        self._sources.add(source_wallet.lower())
+    def retry_later(self, source: str, attempt: int, *, busy: bool) -> None:
+        if not busy and attempt >= 3:
+            return
+        delay = self.retry_seconds * (1 if busy else 2**attempt)
+        self._enqueue(source, monotonic() + delay, attempt if busy else attempt + 1)
 
-    def take(self) -> list[str]:
-        sources = sorted(self._sources)
-        self._sources.clear()
+    def take(self) -> dict[str, tuple[float, int]]:
+        """Take only due work, in deadline order. Leave time for the full sweep."""
         self._requested.clear()
-        return sources
+        now = monotonic()
+        ready = sorted((due, key) for key, (due, _) in self._due.items() if due <= now)
+        if self.capacity is not None:
+            ready = ready[:8]
+        return {key: self._due.pop(key) for _, key in ready}
 
     async def wait(self, stop_event: asyncio.Event, timeout: float) -> None:
         """Wait for a request, the stop, or the timeout; a kept retry shortens it."""
 
-        if self._sources:
-            timeout = min(timeout, self.retry_seconds)
-        if timeout <= 0 or self._requested.is_set():
+        self._requested.clear()
+        if self._due:
+            timeout = min(timeout, min(self._due.values())[0] - monotonic())
+        if timeout <= 0:
             return
         waiters = (
             asyncio.ensure_future(self._requested.wait()),
@@ -573,7 +596,7 @@ async def run_monitor_loops(
             ),
         )
 
-    paper_recovery_requests = CopyRecoveryRequests()
+    paper_recovery_requests = CopyRecoveryRequests(capacity=256)
     live_recovery_requests = CopyRecoveryRequests()
     if runs_trading and settings.paper_trading_enabled and settings.paper_copy_enabled:
         if settings.paper_copy_funding_enabled:
@@ -1499,6 +1522,7 @@ async def run_paper_copy_recovery_loop(
         stop_event=stop_event,
         interval_seconds=settings.paper_copy_recovery_interval_seconds,
         recovery_requests=recovery_requests,
+        retry_pending_exits=True,
     )
 
 
@@ -1508,6 +1532,7 @@ async def run_copy_recovery_schedule(
     stop_event: asyncio.Event,
     interval_seconds: float,
     recovery_requests: CopyRecoveryRequests | None,
+    retry_pending_exits: bool = False,
 ) -> None:
     """Run a full recovery pass every interval, and requested sources right away."""
 
@@ -1522,10 +1547,20 @@ async def run_copy_recovery_schedule(
         if stop_event.is_set():
             return
         if recovery_requests is not None:
-            for source_wallet in recovery_requests.take():
-                if await recover(source_wallet) is None:
-                    # Another recovery holds the job lock; try again shortly.
-                    recovery_requests.retry_later(source_wallet)
+            for source_wallet, (due, attempt) in recovery_requests.take().items():
+                started = monotonic()
+                result = await recover(source_wallet)
+                if retry_pending_exits:
+                    logger.info(
+                        "Paper recovery wake attempt=%d due_to_start_ms=%.1f elapsed_ms=%.1f "
+                        "pending=%s",
+                        attempt,
+                        (started - due) * 1000,
+                        (monotonic() - started) * 1000,
+                        result.pending_closes if result is not None else "busy",
+                    )
+                if result is None or (retry_pending_exits and result.pending_closes):
+                    recovery_requests.retry_later(source_wallet, attempt, busy=result is None)
         if clock.time() < next_full_pass_at:
             continue
         await recover(None)

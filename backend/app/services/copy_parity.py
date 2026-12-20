@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.3"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.7"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -41,7 +41,8 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         title="Paper refreshes inputs between groups of entry signals",
         detail=(
             "Paper groups realtime entry-only bursts by account count and rotates evaluation "
-            "order. Live processes durable work per account with exchange execution."
+            "order. Locked pages reuse stable risk inputs until a fill or a window change. "
+            "Live processes durable work per account with exchange execution."
         ),
         since_engine_version="2026-12-14.2",
     ),
@@ -60,7 +61,7 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         title="Paper uses sampled marks and funding oracles",
         detail=(
             "Paper retries missing marks once on entry-only pages. Funding uses the last "
-            "bounded pre-hour oracle observation, including independent samples. "
+            "bounded pre-hour oracle observation, with one extra retry per incomplete DEX. "
             "Exchange settlement, collateral netting "
             "and liquidation execution can differ. Live funding requires unique attribution."
         ),
@@ -80,7 +81,7 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="paper_residual_exits",
         title="Paper retries confirmed residuals by position",
         detail=(
-            "Paper wakes recovery for unfilled realtime reductions, retries dashboard closes "
+            "Paper shares locked depth across close bursts, backs off exit retries "
             "and blocks a hard-stop restart until flat. Live must reconcile orders by client ID "
             "before any new submission."
         ),

@@ -16,36 +16,63 @@ the execution and accounting checks pass.
 
 ## Phase one implementation status
 
-The first changes through engine `2026-12-20.3` are ready for controlled
-testing. They do not establish production performance or release readiness.
+The deployment readiness check passed for `f883391`, engine `2026-12-20.3`.
+The subsequent changes through `2026-12-20.7` have local measurements.
+Production latency and funding coverage still require a new paper week.
 
 | Step | Implemented | Still to verify or implement |
 |---|---|---|
-| 1-2 | [Read-only report](audit-measurements.md#reproduce-the-december-20-entry-check), paper claim and attempt clocks, synthetic split closes under two transactions. | Run against an isolated restore, reconcile the original window and measure the remaining gaps in trace coverage. |
-| 3 | Shared source continuity check at entry, repeat check at live dispatch, separate reasons for closed and unknown. Tests include a close committed after preparation, a retained source, a partial reduction and a correction. | Check residual races after the final read on new paper data. Complete the account reset, minimum-size and restart matrix. |
-| 4 | Wake paper recovery after pending realtime exits. Test duplicate delivery from ingestion through paper commit on seven accounts. Expand the local burst matrix. | Profile SQL and account processing under mixed traffic, measure residual wake times and address the latency tail. |
+| 1-2 | [Read-only report](audit-measurements.md#reproduce-the-december-20-entry-check), paper claim and attempt clocks, synthetic split closes under two transactions and an isolated restore. | Measure trace coverage on new data. Earlier decisions lack explicit final-read evidence. |
+| 3 | Shared source continuity check at entry, repeat check at live dispatch, separate reasons for closed and unknown. Tests include a close after preparation, a retained source, a partial reduction, corrected history and a pending minimum-size order. | Measure residual races after the last read on new paper data. Exercise a restart during a real burst in isolation. |
+| 4 | Profile SQL, group writes, reuse locked inputs, retry residual paper exits with bounded backoff and check seven-account bursts. | Assess mixed traffic, concurrent sources, snapshot catch-up and overload. Check whether inbox contention justifies scheduling changes. |
 | 5 | Recheck held markets after contention, share concurrent DEX refreshes and retry missing marks once on entry-only pages. Record the quote clocks on a valuation gap. | Measure stale rates per signal under real contention and test throttling with concurrent exits. |
-| 6 | Instrument the independent funding observer from scheduling through storage, including rejected samples and unchanged rows. | Correlate outages with worker health, audit historical exceptions and verify a full paper week before changing the schedule. |
+| 6 | Instrument the independent funding observer and retry only incomplete exchanges inside the pre-hour window. Reconcile historical gaps by hour. | Check separate archives for independently sourced evidence. Verify new hourly coverage and worker health through a full paper week. |
 
-### Local seven-account measurement
+### Isolated restore and reconciliation
+
+The pre-deployment backup from December 20 at 01:18:40 UTC restored in
+65 seconds into a temporary PostgreSQL 18 container with no network or
+application services. Revision `4f0e2c167ba9` contained seven accounts,
+32 positions, 100,450 paper decisions and 5,533,148 source fills.
+No cash epoch differed from its events. All seven active balances matched
+their projections within the existing tolerance. The original decision
+window reproduced all 851 increases, 96 late parts and 95 early receipts.
+No historical receipt establishes that a close was committed in time.
+
+The 207 unsettled exposures all had rates and lacked oracles. Of these,
+108 preceded the common window and 99 were inside it. Five hourly
+boundaries had no usable market observation. At two others only one
+exchange group lacked data. This supports a targeted retry but does not
+identify the cause of the missing observations. Historical exceptions
+remain pending. No corrections were booked.
+
+### Local seven-account measurements
 
 The [synthetic entry benchmark](development.md#copy-operation-regression-checks)
-on December 20 used local PostgreSQL, fixture prices and one source. All
-16 matrix cases passed their correctness and query budget assertions.
+on December 20 used local PostgreSQL, fixture prices and one source.
 The times below cover all paper decisions including skips, measured
 from the shared fixture receipt. This benchmark excludes network and
 inbox waits. It does not measure exit latency or prove an improvement
 over the VPS baseline.
 
-| Source fills | Decisions | p50 (s) | p95 (s) | p99 (s) | SQL statements |
-|---:|---:|---:|---:|---:|---:|
-| 10 | 70 | 0.501 | 0.941 | 0.976 | 416 |
-| 100 | 700 | 4.756 | 7.990 | 8.265 | 4,151 |
-| 500 | 3,500 | 14.547 | 30.622 | 32.120 | 19,323 |
+| Entry signals | Decisions | Previous p95 (s) | New p50 (s) | New p95 (s) | New p99 (s) | Previous SQL | New SQL |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 70 | 0.941 | 0.121 | 0.162 | 0.163 | 416 | 83 |
+| 44 | 308 | n/a | 0.344 | 0.603 | 0.630 | n/a | 366 |
+| 100 | 700 | 7.990 | 0.717 | 1.399 | 1.430 | 4,151 | 767 |
+| 500 | 3,500 | 30.622 | 3.246 | 5.481 | 5.690 | 19,323 | 3,173 |
 
-The two-second p95 target remains open. Profile the repeated queries
-per account and signal before increasing concurrency. Preserve the final
-source read, actual book depth, age checks and exposure limits.
+The table compares the original local run and a full matrix run on
+`2026-12-20.7`. In an additional instrumented run before optimization the
+100-signal p95 was 6.653 seconds. The 10- and 100-signal decision digests
+matched across the instrumented runs. Host load affects wall time.
+
+A separate 44-signal close burst included ingestion, durable claim and
+seven held positions. The 308 exits took 215 SQL calls, down from 2,173.
+Receipt-to-decision p95 moved from 1.873 to 0.606 seconds. No residual
+positions or skipped exits remained. The 500-signal entry burst still
+exceeds the two-second target. Keep the final source read, book depth,
+age checks and exposure limits in further load tests.
 
 ## What the review established
 
@@ -59,7 +86,7 @@ amounts and source identities outside the repository.
 |---|---|
 | 96 of 851 executed opening and add decisions came after the source had closed. The 96 parts came from five reconstructed positions. In 95 cases the recorded receipt of the final closing fills preceded the decision. | A single signal can affect several accounts. Receipt time alone cannot establish database visibility. Reproduce the race in steps 1-3. |
 | The IMX source closed after about 1.2 seconds. Paper opened later and one account needed two further exit attempts. | Test entry validity and partial fills independently. A better entry rule must not hide a slow exit. |
-| 18,978 realtime decisions had median 3.01 s and p95 16.94 s. Executed increases had p95 7.55 s and executed reductions and closes 39.86 s. | A GMX burst dominated the exit tail. Measure the full distribution and individual bursts in step 4. |
+| 18,777 realtime decisions had median 2.99 s and p95 16.94 s. Executed increases had p95 7.55 s and executed reductions and closes 39.86 s. | The original count of 18,978 included 201 timed retries with p95 94.75 s. Another 15 retries lacked timing. A GMX burst dominated the exit tail. |
 | 580 distinct source signals had an expired recovery entry. 868 account decisions lacked a valuation, including 794 with a stale BTC mark. | Separate late discovery, safety rejections and avoidable delays in steps 4-5. A skip need not be a missed trade. |
 | All seven cash balances reconciled. 207 funding exposures across seven UTC boundaries lacked oracles, including 99 in the common window. | Cash equality only covers booked payments. Preserve the old exceptions and prevent new ones in step 6. |
 | Exposure groups present at the start explained about 88% and 96% of the two largest percentage losses. More than 97% of both accounts' gross exposure was subsequently outside the active selection. | Attribution by source and market may combine reopened positions. Measure individual lifecycles and test timeouts in steps 7-9. |

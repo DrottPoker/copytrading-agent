@@ -1773,6 +1773,26 @@ position snapshots store Hyperliquid `positionValue` in
 
 ### Shared Copy Decisions
 
+Engine `2026-12-20.4` reuses data only within the locked transaction for
+a multi-signal realtime page containing single-part openings or adds.
+Positions and consumed depth are the same mutable rows each account owns.
+Every signal flushes before the next, including cash and funding triggers.
+Account rotation never changes lock order. Each fill receives the same
+transaction timestamp PostgreSQL would supply and a unique UUID.
+
+The engine recomputes equity, unrealized loss, peak and entry limits per
+decision. Daily and weekly snapshot anchors expire when the next snapshot
+enters a window. Realized source totals include both endpoints. They expire
+when a fee changes them, an old event leaves the window or a future-dated
+event enters. A backward clock invalidates both sets of references. Neither
+the current mark check nor the final committed source read is cached.
+Starting with engine `2026-12-20.7`, close-only realtime bursts also group
+their writes per signal. Under the source and account locks each market
+retains its position and depth. Pending sizes belong to the position ID
+and are read again after any partial fill or skip. A closed position stays
+flat for the remainder of the page. Mixed pages, recovery, flips and
+existing retries keep their individual reads.
+
 Risk quote cache hits require fresh marks for the requested markets on
 each DEX. Concurrent readers share a refresh. On entry-only paper pages
 the first locked read checks the actual held markets again. A missing or
@@ -1782,9 +1802,13 @@ do not delay exits for an extra attempt to find missing marks.
 
 After a realtime paper batch commits a partial or retryable exit, the
 worker wakes the existing recovery loop once per source. Repeated wakeups
-coalesce. Recovery still checks the original position, residual size and
-depth already used. A recovery attempt cannot request itself. Periodic
-replay remains the fallback after a restart or if no new depth appears.
+coalesce. The queue holds at most 256 paper sources and serves up to eight
+due sources per turn in deadline order. If a targeted pass reports an
+outstanding exit, it can trigger three more attempts after waits of one,
+two and four seconds. A new signal can bring a retry forward. Lock contention
+does not spend an attempt. Recovery checks the original position, residual
+size and depth already used. Periodic replay remains the durable fallback
+after a restart, queue overflow or exhausted attempts.
 Live exits continue through exchange reconciliation.
 
 Engine `2026-12-20` checks new openings, adds and the opening side of
@@ -1910,6 +1934,11 @@ and `paper_risk_service.py` applies them to stored paper state.
   deadline. The observer tests freshness at receipt and writes only hourly
   oracle observations. Risk and entry samples remain eligible. The latest
   eligible observation wins until the rate is checked or recorded.
+  When a DEX fails or returns incomplete prices, the observer waits one
+  second and checks held markets again for that DEX only. It can make one
+  such extra request per DEX and UTC hour per worker run, within the same
+  eight-second deadline and the original pre-hour observation window.
+  The ordinary schedule, API budget and independent rate retries still apply.
   Logs include scheduled and actual starts, held-market discovery time,
   per-DEX requests, receipts, rejection reasons and storage duration.
   A valid sample can leave the row unchanged if a newer observation or

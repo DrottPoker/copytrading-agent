@@ -7,7 +7,7 @@ from decimal import Decimal as D
 import pytest
 from sqlalchemy import select
 
-from app.db.models import PaperCopyFill, PaperPosition, PaperTradingAccount
+from app.db.models import PaperCopyFill, PaperPosition, PaperTradingAccount, WalletFill
 from app.services.copy_signal_service import ExecutionMarketPrices
 from app.services.paper_experiments import PaperExperimentRules
 from app.services.paper_trading_service import apply_paper_fill_part
@@ -19,11 +19,20 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def send(
-    factory, name, start, size, *, price="100", mode="default", close=False, account_key=EXPERIMENT
+    factory,
+    name,
+    start,
+    size,
+    *,
+    price="100",
+    mode="default",
+    close=False,
+    account_key=EXPERIMENT,
+    timestamp=None,
 ):
     async with factory() as session:
         account = await session.get(PaperTradingAccount, account_key, with_for_update=True)
-        fill = {**sim.source_fill(name), "price": price, "size": size}
+        fill = {**sim.source_fill(name, timestamp=timestamp), "price": price, "size": size}
         part = sim.close_part("1") if close else add_part(held_before=start, size=size)
         state = replace(
             sim.source_state(holds=True),
@@ -53,6 +62,37 @@ async def setup_accounts(factory):
         await seed(session, rules=PaperExperimentRules(wait_for_minimum=True), copied=True)
     first = await send(factory, "start", "0", "2")
     assert first.skip_reasons == {"waiting_for_minimum": 1}
+
+
+@pytest.mark.parametrize("size", ["1", "8"])
+async def test_known_source_close_cancels_pending_even_if_add_crosses_minimum(
+    integration_sessionmaker, size
+):
+    await setup_accounts(integration_sessionmaker)
+    stamp = datetime.now(UTC)
+    async with integration_sessionmaker.begin() as writer:
+        for key, offset, held, quantity, direction in [
+            ("next", 0, "2", size, "Open Long"),
+            ("end", 1, str(2 + int(size)), str(2 + int(size)), "Close Long"),
+            ("reopen", 2, "0", "10", "Open Long"),
+        ]:
+            writer.add(
+                WalletFill(
+                    wallet_address=sim.SOURCE,
+                    external_fill_id=key,
+                    coin="BTC",
+                    price=D(100),
+                    size=D(quantity),
+                    side="sell" if key == "end" else "buy",
+                    timestamp_ms=int(stamp.timestamp() * 1000) + offset,
+                    raw_json={"dir": direction, "startPosition": held},
+                )
+            )
+    result = await send(integration_sessionmaker, "next", "2", size, timestamp=stamp)
+    assert result.skip_reasons == {"source_position_already_closed": 1}
+    async with integration_sessionmaker() as session:
+        assert await session.scalar(select(PaperPosition)) is None
+        assert not any(await session.scalars(select(PaperCopyFill.pending_entry_until)))
 
 
 async def test_pending_survives_restart_duplicate_and_buffered_minimum(integration_sessionmaker):

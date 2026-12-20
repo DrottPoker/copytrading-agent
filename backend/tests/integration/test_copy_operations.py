@@ -3,15 +3,23 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from time import perf_counter
 
 import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import PaperCopyAllocation, PaperCopyFill, PaperTradingAccount, TradingAccount
+from app.db.models import (
+    PaperCopyAllocation,
+    PaperCopyFill,
+    PaperPosition,
+    PaperTradingAccount,
+    TradingAccount,
+)
 from app.services import paper_trading_service as paper
 from app.services.copy_health import load_copy_health
+from app.services.paper_execution_simulator import parse_order_book
 from app.services.realtime_execution_inbox_service import (
     claim_next_realtime_execution,
     complete_realtime_execution,
@@ -384,6 +392,78 @@ async def test_paper_dashboard_keeps_positions_without_a_simulation_clock(
             "ETH": 450,
         }
         assert len(payload["accounts"]) == 1
+
+
+@pytest.mark.usefixtures("copy_market")
+async def test_entry_page_shares_exact_depth_and_keeps_the_ledger_balanced(
+    integration_sessionmaker: Sessions, monkeypatch
+):
+    now = datetime.now(UTC)
+    size = Decimal("0.12")
+
+    async def limited(*args, **kwargs):
+        return {
+            "BTC": parse_order_book(
+                {
+                    "time": int(now.timestamp() * 1000),
+                    "levels": [[{"px": "99", "sz": "1000"}], [{"px": "100", "sz": str(size)}]],
+                }
+            )
+        }
+
+    monkeypatch.setattr(paper, "load_paper_order_books", limited)
+    fills = [source_fill(str(i), at=now, start_position=str(i)) for i in range(20)]
+    async with integration_sessionmaker() as session:
+        await seed(session, account(key="second"))
+        await paper.process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=fills,
+            client=object(),
+            fee_schedule=NoFees(),
+            settings=settings(paper_copy_fee_rate=Decimal("0.001")),
+            first_observed_at_by_fill_id={f["externalFillId"]: now for f in fills},
+        )
+    async with integration_sessionmaker() as session:
+        accounts = list(await session.scalars(select(PaperTradingAccount).with_for_update()))
+        positions = list(await session.scalars(select(PaperPosition)))
+        assert len(positions) == 2 and all(p.size == size for p in positions)
+        await paper.reconcile_paper_cash(session, accounts, verify_events=True)
+        rows = list(await session.scalars(select(PaperCopyFill)))
+        for owner in accounts:
+            assert owner.ledger_blocked_at is None
+            decisions = [r for r in rows if r.account_key == owner.key]
+            assert len(decisions) == 20
+            assert sum(r.size or 0 for r in decisions) == size
+            assert any(r.skipped_reason == "paper_ioc_unfilled" for r in decisions)
+            assert owner.fee_usd == sum(r.fee_usd for r in decisions) > 0
+
+
+@pytest.mark.usefixtures("copy_market")
+async def test_paid_entry_blocks_the_next_signal_at_the_source_loss_limit(
+    integration_sessionmaker: Sessions,
+):
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        now = datetime.now(UTC)
+        fills = [source_fill(str(i), at=now, start_position=str(i)) for i in range(2)]
+        await paper.process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=fills,
+            client=object(),
+            fee_schedule=NoFees(),
+            settings=settings(
+                paper_copy_fee_rate=Decimal("0.01"),
+                live_trading_max_source_loss_pct=Decimal("0.000001"),
+            ),
+            first_observed_at_by_fill_id={"0": now, "1": now},
+        )
+        first, second = await session.scalars(
+            select(PaperCopyFill).order_by(PaperCopyFill.source_fill_id)
+        )
+        assert first.action == "open" and first.fee_usd > 0
+        assert second.skipped_reason == "source_loss_limit"
 
 
 @pytest.mark.usefixtures("copy_market")

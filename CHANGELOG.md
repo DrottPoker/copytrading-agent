@@ -6,6 +6,28 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Realtime exit processing
+
+Engine `2026-12-20.7` reuses locked positions, depth and reservations
+within a realtime burst of reductions. A partial fill or skip forces
+a new reservation read before another reduction.
+
+### Pending paper exits
+
+Engine `2026-12-20.6` schedules up to three further recovery attempts
+for pending paper exits between periodic sweeps.
+
+### Funding observations
+
+Engine `2026-12-20.5` retries an incomplete paper oracle sample once per
+DEX and hour if the current pre-hour window still has time.
+
+### Realtime entry processing
+
+Engine `2026-12-20.4` groups paper writes per source signal and reuses
+locked positions, depth and historical loss inputs during an entry burst.
+Refresh the inputs when a rolling window changes or a fee is charged.
+
 ### Risk marks
 
 Engine `2026-12-20.3` refreshes incomplete market data for paper
