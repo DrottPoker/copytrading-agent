@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useConfirm } from "@/components/ui/client";
 import { Badge, buttonClass, Callout, Meter, Panel, Spinner } from "@/components/ui/primitives";
-import { formatDateTime, formatPercent, formatUsd } from "@/lib/format";
+import { formatBytes, formatDateTime, formatPercent, formatUsd } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
 
 const endpoint = "/research/trials";
@@ -59,12 +59,40 @@ type Trial = {
   result: Review | null;
 };
 type Dashboard = {
+  evidence?: Evidence;
   blocked: string | null;
   trials: Trial[];
   engineering: string[];
   parityGaps: string[];
   now: number;
 };
+
+type Evidence = {
+  apiHistory: boolean; apiTrials: boolean; live: boolean; accountsEnabled: boolean;
+  scoredAt: string | null; selectedAt: string | null; members: number;
+  selected: number; activated: number; linked: number; issues: string[];
+  decisions: number; clocks: number; books: number; historyBytes: number; databaseBytes: number;
+};
+
+function TrialEvidence({ data }: { data: Evidence }) {
+  const flag = (value: boolean) => value ? "On" : "Off";
+  return (
+    <Panel title="Research data in this database" description="Checks the latest scoring run and selection. Existing account comparisons are available in Data quality."
+      actions={<Link className={buttonClass({ size: "sm" })} href="/research/quality">Data quality</Link>}>
+      <div className="space-y-3 p-4 text-xs text-fg-3">
+        <p>API settings · Decision history {flag(data.apiHistory)} · Registration {flag(data.apiTrials)} · Paper copying {flag(data.accountsEnabled)} · Live trading {flag(data.live)}</p>
+        <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div><dt>Latest score run</dt><dd className="text-sm text-fg">{data.scoredAt ? formatDateTime(data.scoredAt) : "Unavailable"}</dd>{data.members} members</div>
+          <div><dt>Selection</dt><dd className="text-sm text-fg">{data.selectedAt ? formatDateTime(data.selectedAt) : "Unavailable"}</dd>{data.linked} of {data.selected} active sources linked · {data.activated} activated</div>
+          <div><dt>Recent evidence</dt><dd className="text-sm text-fg">{data.clocks} of {data.decisions} decisions with clocks</dd>{data.books} order books · Up to 500 events in 24h</div>
+          <div><dt>History storage</dt><dd className="text-sm text-fg">{formatBytes(data.historyBytes)}</dd>{formatBytes(data.databaseBytes)} database total</div>
+        </dl>
+        {data.issues.length > 0 && <p className="text-warning">{data.issues.join(" · ")}</p>}
+        <p>Check worker settings, API capacity and backup space before enrollment. Daily scores cannot reconstruct missing selection history.</p>
+      </div>
+    </Panel>
+  );
+}
 
 function paired(kind: Kind) {
   return kind === "B" || kind === "C24" || kind === "C72";
@@ -153,7 +181,7 @@ function newId() {
 export function Trials() {
   const confirm = useConfirm();
   const [data, setData] = useState<Dashboard | null>(null);
-  const [kind, setKind] = useState<Kind>("A");
+  const [kind, setKind] = useState<Kind>("C24");
   const [budget, setBudget] = useState("");
   const [busy, setBusy] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -225,6 +253,7 @@ export function Trials() {
     <>
       {offline || error ? <Callout title="Check trial status" tone="negative">{error ?? "Connection lost. Retrying."}</Callout> : null}
       {data?.blocked ? <Callout title="Read only" tone="warning">{data.blocked}</Callout> : null}
+      {data?.evidence && <TrialEvidence data={data.evidence} />}
       <Panel title={running ? `Trial ${running.trialNumber} · ${choices[running.kind]}` : "New controlled trial"}
         actions={<button type="button" className={buttonClass({ size: "sm" })} onClick={() => void refresh()}>
           <RefreshCw className="size-3.5" aria-hidden="true" /> Refresh

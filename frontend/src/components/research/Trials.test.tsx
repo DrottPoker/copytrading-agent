@@ -44,6 +44,22 @@ it("requires a loss budget and explicit confirmation before starting a paper pai
   expect(fetcher.mock.calls.every(([url]) => url.endsWith("/research/trials"))).toBe(true);
 });
 
+it("shows missing collection on the existing research page without starting a trial", async () => {
+  const evidence = {
+    apiHistory: false, apiTrials: false, live: false, accountsEnabled: true,
+    members: 0, selected: 0, linked: 0, activated: 0, decisions: 20, clocks: 12, books: 0,
+    historyBytes: 12345, databaseBytes: 45678, issues: ["No selection recorded"],
+  };
+  const fetcher = vi.fn(async () => Response.json({ ...dashboard, evidence, blocked: "Disabled" }));
+  show(fetcher);
+  expect(await screen.findByText(/No selection recorded/)).toBeVisible();
+  expect(screen.getByText(/12 of 20 decisions with clocks/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "Data quality" })).toHaveAttribute("href", "/research/quality");
+  expect(screen.getByRole("combobox")).toHaveValue("C24");
+  expect(screen.getByRole("button", { name: "Start trial" })).toBeDisabled();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("requires confirmation to cancel and keeps the outcome in the register", async () => {
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") return Response.json({});

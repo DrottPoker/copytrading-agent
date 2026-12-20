@@ -794,6 +794,13 @@ async def test_history_records_exact_generations_and_preserves_selection(
         )
         frame = await session.scalar(select(SelectionFrame))
         assert frame and frame.state["eligible"][WALLET]["slotReason"] == "admitted"
+        from app.services.research_evidence import evidence
+
+        summary = await evidence(session, settings)
+        assert summary["issues"] == []
+        assert summary["members"] == 3
+        assert summary["linked"] == summary["selected"] == summary["activated"] == 1
+        assert summary["historyBytes"] > 0 and WALLET not in str(summary)
         kwargs = dict(horizon=timedelta(days=1), interval=300, controls=1, seed=13)
         with pytest.raises(ValueError, match="earlier selection"):
             await freeze_study(session, start=frame.observed_at, **kwargs)

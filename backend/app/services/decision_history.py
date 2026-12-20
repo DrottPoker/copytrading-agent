@@ -155,6 +155,7 @@ async def append_score_run(
         "engine": COPY_ENGINE_VERSION,
         "version": settings.app_version,
         "scoreIntervalSeconds": settings.scoring_interval_seconds,
+        "memberCount": len(records),
         "settings": copy_policy_settings(settings),
         "includeDisabled": include_disabled,
         "fees": {coin: asdict(term) for coin, term in fee_terms.items()},

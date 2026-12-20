@@ -9,6 +9,17 @@ Check the network, available public API capacity, storage and clock
 synchronization. Confirm a fresh score generation and selection frame before
 enrollment. The default installation keeps the register read-only.
 
+**Research data in this database** shows the API flags and the evidence
+written by the workers. The check compares the latest score run with its
+declared membership count, verifies its age against two scoring intervals,
+and checks the next selection's timing, policy, environment, fingerprint,
+activation and member links. Older runs without a count are unverified.
+Recent coverage uses at most the newest 500 events from the past day.
+Storage includes indexes on score generations, members, selection frames,
+execution events, attribution and trial records. Check available disk
+space and backup capacity separately. The panel neither enables collection
+nor starts a trial. Use **Data quality** for existing account comparisons.
+
 Choose one comparison and an absolute review budget in USD for $1,000 of
 simulated starting equity. The budget is an evaluation threshold. Existing
 risk controls still apply. Confirm the comparison and its account effects.
@@ -36,6 +47,9 @@ B and C create and enable two fresh paper accounts in one transaction.
 Follow both account links and check the last common sampling time. These
 are seven-day diagnostics using the existing paired report and its coverage,
 execution, cash and funding checks. One pair can never qualify for review.
+The form opens on C24. Use fresh pairs for C72 and B afterwards. The
+common sample time requires a marked value for both enrolled accounts at
+the same timestamp and balance epochs. A failed valuation cannot advance it.
 The review compares the largest marked dollar decline from a prior peak
 with the declared budget. The dashboard stops entries for the original
 account activations on completion, cancellation or recorded failure.
