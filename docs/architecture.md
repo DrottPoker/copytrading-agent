@@ -1925,6 +1925,11 @@ and `paper_risk_service.py` applies them to stored paper state.
   deadline. The observer tests freshness at receipt and writes only hourly
   oracle observations. Risk and entry samples remain eligible. The latest
   eligible observation wins until the rate is checked or recorded.
+  When a DEX fails or returns incomplete prices, the observer waits one
+  second and checks held markets again for that DEX only. It can make one
+  such extra request per DEX and UTC hour per worker run, within the same
+  eight-second deadline and the original pre-hour observation window.
+  The ordinary schedule, API budget and independent rate retries still apply.
   Logs include scheduled and actual starts, held-market discovery time,
   per-DEX requests, receipts, rejection reasons and storage duration.
   A valid sample can leave the row unchanged if a newer observation or

@@ -6,6 +6,11 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Funding observations
+
+Engine `2026-12-20.5` retries an incomplete paper oracle sample once per
+DEX and hour if the current pre-hour window still has time.
+
 ### Realtime entry processing
 
 Engine `2026-12-20.4` groups paper writes per source signal and reuses

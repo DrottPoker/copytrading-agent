@@ -17,6 +17,7 @@ from app.services.risk_quotes import parse_contexts
 logger = logging.getLogger(__name__)
 type Sessions = async_sessionmaker[AsyncSession]
 INTERVAL = timedelta(seconds=8)
+RETRY_DELAY = timedelta(seconds=1)
 
 
 def next_sample(now: datetime, last: datetime | None) -> tuple[datetime, datetime]:
@@ -39,7 +40,9 @@ async def observe_markets(
     ttl: float,
     *,
     scheduled: datetime | None = None,
-) -> None:
+    only_dexes: set[str] | None = None,
+) -> set[str]:
+    """Return exchanges that could not supply every held market on this pass."""
     started = datetime.now(UTC)
     discovery = monotonic_ns()
     async with sessions() as session:
@@ -55,7 +58,10 @@ async def observe_markets(
     )
     groups: dict[str, set[str]] = {}
     for coin in coins:
-        groups.setdefault(coin.partition(":")[0] if ":" in coin else "", set()).add(coin)
+        dex = coin.partition(":")[0] if ":" in coin else ""
+        if only_dexes is None or dex in only_dexes:
+            groups.setdefault(dex, set()).add(coin)
+    incomplete = set(groups)
 
     async def sample(dex: str, markets: set[str]) -> None:
         start = datetime.now(UTC)
@@ -100,6 +106,8 @@ async def observe_markets(
                 async with sessions.begin() as session:
                     for q in valid:
                         written += int(await store_oracle(session, q))
+            if not rejected:
+                incomplete.remove(dex)
             logger.log(
                 logging.WARNING if rejected else logging.INFO,
                 "Funding boundary=%s dex=%s fresh=%d held=%d rejected=%s requested=%s "
@@ -129,11 +137,43 @@ async def observe_markets(
     async with asyncio.TaskGroup() as tasks:
         for dex, markets in groups.items():
             tasks.create_task(sample(dex, markets))
+    return incomplete
+
+
+async def sample_with_retry(
+    sessions: Sessions,
+    client: HyperliquidClient,
+    boundary: datetime,
+    ttl: float,
+    *,
+    scheduled: datetime | None,
+    retried: set[str],
+    stop: asyncio.Event,
+) -> None:
+    """Use spare time within this tick for at most one extra request per DEX and hour."""
+    deadline = min(boundary, datetime.now(UTC) + INTERVAL)
+    missing = await observe_markets(sessions, client, boundary, ttl, scheduled=scheduled)
+    retry = missing - retried
+    at = datetime.now(UTC) + RETRY_DELAY
+    if not retry or at >= deadline or stop.is_set():
+        return
+    try:
+        await asyncio.wait_for(stop.wait(), RETRY_DELAY.total_seconds())
+        return
+    except TimeoutError:
+        pass
+    if stop.is_set() or datetime.now(UTC) >= deadline:
+        return
+    retried.update(retry)
+    logger.info("Funding retry boundary=%s dex_count=%d", boundary, len(retry))
+    await observe_markets(sessions, client, boundary, ttl, scheduled=at, only_dexes=retry)
 
 
 async def run_funding_observer(sessions: Sessions, stop: asyncio.Event, settings: Settings) -> None:
     last = None
     scheduled = None
+    retry_boundary = None
+    retried: set[str] = set()
     async with HyperliquidClient(settings) as client:
         while not stop.is_set():
             now = datetime.now(UTC)
@@ -149,14 +189,19 @@ async def run_funding_observer(sessions: Sessions, stop: asyncio.Event, settings
                         )
                 continue
             last = now
+            if retry_boundary != boundary:
+                retry_boundary = boundary
+                retried.clear()
             try:
                 async with asyncio.timeout(INTERVAL.total_seconds()):
-                    await observe_markets(
+                    await sample_with_retry(
                         sessions,
                         client,
                         boundary,
                         settings.trading_copy_market_price_cache_stale_seconds,
                         scheduled=scheduled,
+                        retried=retried,
+                        stop=stop,
                     )
             except TimeoutError:
                 logger.warning("Funding observation timed out boundary=%s", boundary)
