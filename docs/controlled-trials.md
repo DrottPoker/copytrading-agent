@@ -65,6 +65,41 @@ Check any changed account separately. A stopped API cannot enforce the end
 of a study, and disabling the feature pauses the scheduler. Cancel a run
 before disabling it. The standalone CLI still leaves its accounts running.
 
+## Offline capacity replay
+
+Run from `backend`. No database, worker, trading credentials or network
+access are required. The fixture contains synthetic depth.
+
+```powershell
+python -m app.cli.capacity tests/fixtures/capacity-synthetic.json
+python -m app.cli.capacity tests/fixtures/capacity-synthetic.json --cap-usd 1000
+```
+
+Use the [fixture](../backend/tests/fixtures/capacity-synthetic.json) as
+the input schema. For recorded data preserve the decision arrival time
+(`at`), contemporaneous mark, mid, lot precision, fee rate, minimum,
+leverage and limit slippage. Each `book` uses the captured paper depth
+format with exchange milliseconds, receipt time and ordered price/size
+pairs. Keep the file private. The evidence label is a statement by the
+supplier. Do not label reconstructed or generated depth as recorded.
+
+The comparison takes one isolated position on one market, starting flat,
+with target entry notional equal to the capital tier before an optional
+cap. It reuses the order precision, IOC and isolated liquidation functions.
+Each tier has its own depth. Equal exchange times reuse only the remainder.
+A newer book restores available depth. Supply one opening followed by
+mark observations and explicit full-exit attempts, including retries.
+A mark can trigger liquidation. Time to flat starts at the first attempted
+exit, including a forced one. Unfilled openings and outstanding residuals
+have no time to flat. Net marked PnL includes both sides' fees and any
+open residual at the final mark.
+
+The replay rejects stale, future, conflicting and crossed books and tapes
+crossing an hourly funding boundary. It assumes constant leverage limits
+and no tier changes. The input hash stays fixed across size caps. This
+measures sensitivity to capacity on the supplied arrivals. It cannot
+determine future market impact or simulate a whole trading account.
+
 ## Forward comparisons
 
 A, D and E use public observations and never enroll trading accounts.
