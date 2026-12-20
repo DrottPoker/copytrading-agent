@@ -1964,6 +1964,7 @@ async def process_paper_page(
     offset: int,
 ) -> CopyBatchResult:
     batch_start = monotonic_ns()
+    started_at = datetime.now(UTC)
     batch = StageClock("allocation")
     allocations = await copy_allocations(
         session,
@@ -2115,6 +2116,8 @@ async def process_paper_page(
     followups: list[PaperCopyFill] = []
     batch_metrics = {
         "id": uuid4().hex,
+        "startedAt": started_at.isoformat(),
+        "attempt": fills[0].get("_attempt"),
         "size": len(fills),
         "stagesMs": batch.snapshot(),
         "sourceStateMs": source_clock.elapsed_ms,
@@ -2318,7 +2321,15 @@ async def process_paper_page(
 
     if recovery_page:
         await acknowledge_page(session, recovery_page, duplicates)
+    committing = monotonic_ns()
     await session.commit()
+    logger.debug(
+        "Paper batch committed batch=%s at=%s commit_ms=%.3f elapsed_ms=%.3f",
+        batch_metrics["id"],
+        datetime.now(UTC).isoformat(),
+        (monotonic_ns() - committing) / 1e6,
+        (monotonic_ns() - batch_start) / 1e6,
+    )
     if followups:
         try:
             await record_followups(session, client, followups, resolved_settings)

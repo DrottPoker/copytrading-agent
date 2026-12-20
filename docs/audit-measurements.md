@@ -8,6 +8,34 @@ Use a consistent snapshot when comparing changing tables. The original
 review used several short reads. Re-import, pruning, new account state or
 a new policy can change results. Save an immutable manifest for future runs.
 
+## Reproduce the December 20 entry check
+
+Run on an isolated PostgreSQL 18 restore from the backend directory. Bind
+an inclusive start and exclusive stop in UTC. The final microsecond below
+includes the reviewed observation. Save the output privately with the
+backup identifier, Git SHA, schema and effective timing settings.
+
+```sh
+python -m app.cli.copy_audit --start 2026-12-14T00:59:13.795831Z --stop 2026-12-20T00:08:08.030598Z
+```
+
+Version 1 uses one read-only repeatable-read transaction. The digest covers
+the canonical report before adding the digest field. The cohort uses paper
+record creation time. Each executed opening, add or flip opening counts
+once per account part. Match the source wallet, exact market, side and
+exchange time to a unique reconstructed lifecycle. Missing or multiple
+matches and missing decision times are unclassified. The last receipt at
+the closing millisecond is a proxy. It cannot prove a committed close at
+decision time. Report visible violations only from explicit engine evidence.
+Do not treat absent historical diagnostics as proof the check ran.
+
+Timing includes skips and separates retries and recovery by path. The
+three decision percentiles are nearest-rank p50, p95 and p99 in seconds.
+Queue delay runs from admission before commit to the current claim. Only
+ordered timestamps contribute. Reversed intervals and missing fields can
+reduce coverage. The earlier review also used execution observation time
+for latency, so reconcile boundary rows before comparing distributions.
+
 ## 1. Marked returns
 
 At review time all three accounts had no reset and a common policy start

@@ -79,11 +79,17 @@ async def claim_next_realtime_execution(
             logger.error("Invalid realtime execution inbox payload id=%s: %s", inbox.id, exc)
             return None
 
+        claimed_at = datetime.now(UTC)
         inbox.status = "processing"
-        inbox.claimed_at = now
+        inbox.claimed_at = claimed_at
         inbox.claimed_by = owner
         inbox.last_error = None
         await session.commit()
+        # Attempt clocks belong to the claim, never to the durable input.
+        stored.execution_rows = [
+            dict(row, _claimed_at=claimed_at.isoformat(), _attempt=inbox.attempt_count)
+            for row in stored.rows_for_execution
+        ]
         return ClaimedRealtimeExecution(
             inbox_id=inbox.id,
             stored=stored,

@@ -655,7 +655,11 @@ field means unknown, including on retries of legacy synthetic IDs.
   replacement and deduplication rules still apply. Synthetic position
   closures without a source trade do not have a signal ID.
 - `batch.id` groups one processing attempt. Count shared timings once per
-  batch. `batch.stagesMs` covers allocation, parallel inputs, fees, open
+  batch. `batch.startedAt` uses UTC. Realtime inbox deliveries include
+  `batch.attempt` and `trace.claimedAt` for the current claim. Original
+  receipts and admission survive retries. The paper batch debug log
+  records completion and commit duration after the write succeeds.
+  `batch.stagesMs` covers allocation, parallel inputs, fees, open
   market lookup, quote loading, books and locks, and account preparation.
   Source state and pricing durations overlap inside parallel inputs.
 - `accountScopeMs` is shared across parts for an account and fill.
