@@ -619,6 +619,17 @@ Check the trading worker's `paper-funding-observer` status and per-DEX logs
 for sample counts, request failures and latency. Multiple samples can
 cover the same market. A failed sample alone does not imply a missed hour.
 
+The one-minute warning coincides with eligibility for the first history
+lookup. Inspect the next completed risk pass. The stored `checked_at`
+uses the start of that pass. The worker logs one `Funding history`
+result per successful market request with queue time, request duration,
+receipt and whether the requested hour was published. `Funding settlement`
+reports actual commit completion and new payments per boundary and DEX,
+including zero for requested groups without a new payment. Rate batch,
+other market input and risk transaction durations are shared across
+groups on the same pass. Count each pass once for latency. A rate with
+no eligible oracle leaves the payment pending.
+
 Run the following from the backend directory with a configured database.
 The first invocation lists overdue payments grouped by market and boundary.
 The second runs against a separate, restored archive from the same
