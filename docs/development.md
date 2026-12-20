@@ -659,6 +659,14 @@ detect signals that never reached the database.
   The engine table groups decisions by version, including noncontiguous
   periods. Differences can reflect settings, capital or market conditions.
   Use controlled trials for conclusions about strategies.
+- **Shared market** compares an account with recorded `share_cross_market`
+  policy to a standard account that skipped a matched part because its
+  market was reserved. It counts increases, opposite sides and isolated
+  margin conflicts. For actual sharing, the new fill records combined
+  gross value at the decision mark and total market margin after the
+  increase. Peaks use only recorded measurements. An older fill, or a
+  candidate with no coexisting position, cannot supply a combined value.
+  Compare one pair at a time to avoid counting the same fill repeatedly.
 
 ## Paper funding audit
 

@@ -4723,11 +4723,19 @@ async def apply_open_part(
     # loss always uses the current locked positions and marks.
     if inputs is not None and fee != ZERO:
         inputs.amounts = None
+    detail = dict(fill, _origin=position.origin_policy, _position_id=position.id)
+    if other_source_positions:
+        # Capture exposure at the decision mark before another fill changes it.
+        shared = [position, *other_source_positions]
+        detail["_shared_market"] = {
+            "marginUsd": str(sum(p.margin_usd for p in shared)),
+            "grossUsd": str(sum(p.size for p in shared) * resolved_mark_prices[coin]),
+        }
     session.add(
         paper_copy_fill(
             account=account,
             allocation=allocation,
-            fill=dict(fill, _origin=position.origin_policy, _position_id=position.id),
+            fill=detail,
             part=part,
             action=action,
             price=price,
@@ -5353,6 +5361,7 @@ def paper_copy_fill(
             "trace": fill.get("_executed_trace") or paper_trace(fill, executed=action != "skip"),
             "originPolicy": fill.get("_origin"),
             **({"positionId": str(fill["_position_id"])} if fill.get("_position_id") else {}),
+            **({"sharedMarket": fill["_shared_market"]} if fill.get("_shared_market") else {}),
             "research": {
                 **(
                     {

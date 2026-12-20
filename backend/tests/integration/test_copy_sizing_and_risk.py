@@ -677,6 +677,10 @@ async def test_sharing_experiment_lets_sources_share_a_coin_only_on_one_side_in_
             margin_mode="isolated",
         )
         await copy(session, source_wallet=OTHER_SOURCE, fill_id="other-eth", coin="ETH")
+        joined = await session.scalar(
+            select(PaperCopyFill).where(PaperCopyFill.source_fill_id == "joining-hype")
+        )
+        shared = joined.raw_payload["sharedMarket"]
 
         positions = (
             await session.scalars(
@@ -700,6 +704,9 @@ async def test_sharing_experiment_lets_sources_share_a_coin_only_on_one_side_in_
         (OTHER_SOURCE, "HYPE"): ("long", Decimal("3"), "cross"),
         (SOURCE, "ETH"): ("long", Decimal("2"), "isolated"),
     }
+    hype = [p for p in positions if p.coin == "HYPE"]
+    assert Decimal(shared["grossUsd"]) == sum(p.size for p in hype) * 100
+    assert Decimal(shared["marginUsd"]) == sum(p.margin_usd for p in hype)
     assert {item.source_fill_id: item.skipped_reason for item in skips} == {
         "third-short": "paper_market_held_on_opposite_side",
         "third-isolated": "paper_shared_market_requires_cross",

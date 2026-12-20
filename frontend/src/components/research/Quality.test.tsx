@@ -160,6 +160,19 @@ it("keeps reconstructed closes distinct from explicit evidence and reports missi
   expect(screen.queryByText(/increases with confirmed closed/)).toBeNull();
 });
 
+it("reports shared-market opportunities without inferring historical margin", async () => {
+  const sharedMarket = [{ account: "A", engine: "v1", reserved: 6, increases: 2, opposite: 3,
+    isolated: 1, measured: 0, peakGrossUsd: null, peakMarginUsd: null }];
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...report, comparison: { ...report.comparison, sharedMarket },
+  })));
+  render(<Quality />);
+  expect(await screen.findByText(/2 increased exposure on A/)).toBeVisible();
+  expect(screen.getByText(/Opposite side 3 · Isolated margin 1/)).toBeVisible();
+  expect(screen.getByText(/Combined exposure measured on 0 of 2/)).toBeVisible();
+  expect(screen.queryByText(/Peak margin/)).toBeNull();
+});
+
 it("warns about a capped sample and never compares it", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({
     ...report, accounts: [{ ...account, truncated: true }], comparison: null,
