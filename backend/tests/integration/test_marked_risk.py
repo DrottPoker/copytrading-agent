@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from app.db.models import (
     PaperAccountEquitySnapshot,
+    PaperAttributionPoint,
     PaperCopyFill,
     PaperFundingExposure,
     PaperFundingPayment,
@@ -17,6 +18,7 @@ from app.db.models import (
     PaperTradingAccount,
     TradingFundingPayment,
 )
+from app.services import paper_risk_service as risk
 from app.services import paper_trading_service as paper
 from app.services.copy_risk_rules import HARD_STOP_RULE
 from app.services.live_order_submission import live_source_net_loss_usd
@@ -44,7 +46,7 @@ class Market:
     mark = "100"
     published = False
 
-    async def meta_and_asset_ctxs(self, *, dex):
+    async def meta_and_asset_ctxs(self, *, dex, timing=None):
         return [
             {"universe": [{"name": "BTC", "maxLeverage": 20}]},
             [{"markPx": self.mark, "midPx": "125", "oraclePx": "90"}],
@@ -54,6 +56,162 @@ class Market:
         if not self.published:
             return []
         return [{"coin": coin, "time": start_time_ms + 40, "fundingRate": "0.0001"}]
+
+
+@pytest.mark.parametrize("outcome", ["fresh", "expired", "missing", "timeout"])
+async def test_risk_pass_retries_expired_marks_once_outside_locks(
+    integration_sessionmaker, monkeypatch, caplog, outcome
+):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position())
+    caplog.set_level(logging.INFO, logger=risk.__name__)
+    original = risk.risk_market_inputs
+    attempts = 0
+
+    async def delayed(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            async with integration_sessionmaker() as writer:
+                await writer.scalar(select(PaperTradingAccount).with_for_update(nowait=True))
+                position = await writer.scalar(select(PaperPosition).with_for_update(nowait=True))
+                position.size = D(2)
+                await writer.commit()
+            if outcome == "timeout":
+                raise TimeoutError
+        fees, quotes, books = await original(*args)
+        if attempts == 1 or outcome == "expired":
+            quotes["BTC"] = replace(
+                quotes["BTC"], requested_at=datetime.now(UTC) - timedelta(seconds=5)
+            )
+        elif outcome == "missing":
+            quotes.clear()
+        return fees, quotes, books
+
+    monkeypatch.setattr(risk, "risk_market_inputs", delayed)
+    market = Market()
+    market.mark = "105"
+    result = await run_paper_risk_once(
+        integration_sessionmaker,
+        client=market,
+        settings=sim.settings(paper_copy_funding_enabled=False),
+        state=PaperRiskLoopState(),
+    )
+    assert attempts == 2 and result.snapshots == int(outcome == "fresh")
+    assert "btc_expired=True" in caplog.text and "retry=True" in caplog.text
+    async with integration_sessionmaker() as session:
+        account = await session.get(PaperTradingAccount, sim.ACCOUNT)
+        samples = list(await session.scalars(select(PaperAttributionPoint)))
+        assert len(samples) == 1
+        if outcome == "fresh":
+            assert account.valuation_issue is None
+            assert account.last_marked_equity_usd == 1010
+        else:
+            assert account.valuation_issue == (
+                "Missing mark for BTC" if outcome == "missing" else "Stale mark for BTC"
+            )
+            assert samples[0].state["equity"] is None
+            assert await session.scalar(select(PaperAccountEquitySnapshot)) is None
+
+
+async def test_stale_benchmark_without_a_position_does_not_invalidate_cash(
+    integration_sessionmaker,
+):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session)
+        old = datetime.now(UTC) - timedelta(minutes=1)
+        quotes = parse_contexts(
+            await Market().meta_and_asset_ctxs(dex=None),
+            dex="",
+            dex_index=None,
+            received_at=old,
+            requested_at=old,
+        )
+        count = await risk.record_paper_equity_snapshots(
+            session,
+            mark_prices={"BTC": D(100)},
+            quotes=quotes,
+            now=datetime.now(UTC),
+            settings=sim.settings(),
+        )
+        await session.commit()
+        row = await session.scalar(select(PaperAccountEquitySnapshot))
+        assert count == 1 and row.equity_usd == 1000 and row.btc_price is None
+
+
+async def test_delayed_dex_expires_only_the_first_response(integration_sessionmaker, monkeypatch):
+    from app.services import risk_quotes
+
+    class Clock:
+        at = datetime.now(UTC)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.at
+
+    class Delayed(Market):
+        calls = []
+
+        async def perp_dexs(self):
+            return [None, {"name": "xyz"}]
+
+        async def meta_and_asset_ctxs(self, *, dex, timing):
+            self.calls.append(dex)
+            if dex == "xyz":
+                Clock.at += timedelta(seconds=3)
+                timing.dispatched_at = Clock.at
+                return [{"universe": [{"name": "xyz:ETH", "maxLeverage": 20}]}, [{"markPx": "105"}]]
+            self.mark = "104" if len(self.calls) > 1 else "99"
+            return await super().meta_and_asset_ctxs(dex=dex)
+
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position(), sim.position(coin="xyz:ETH"))
+    monkeypatch.setattr(risk_quotes, "datetime", Clock)
+    monkeypatch.setattr(risk, "datetime", Clock)
+    market = Delayed()
+    result = await run_paper_risk_once(
+        integration_sessionmaker,
+        client=market,
+        settings=sim.settings(
+            paper_copy_funding_enabled=False, paper_copy_liquidation_enabled=False
+        ),
+        state=PaperRiskLoopState(),
+    )
+    assert market.calls == [None, "xyz", None]
+    assert result.snapshots == 1
+    async with integration_sessionmaker() as session:
+        assert await session.scalar(select(PaperAccountEquitySnapshot.equity_usd)) == 1009
+
+
+async def test_periodic_mark_refresh_observes_new_inventory(integration_sessionmaker):
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position())
+
+    class Changed(Market):
+        calls = 0
+
+        async def meta_and_asset_ctxs(self, *, dex, timing=None):
+            self.calls += 1
+            data = await super().meta_and_asset_ctxs(dex=dex)
+            if self.calls == 1:
+                async with integration_sessionmaker() as writer:
+                    writer.add(sim.position(coin="ETH"))
+                    await writer.commit()
+            else:
+                data[0]["universe"].append({"name": "ETH", "maxLeverage": 20})
+                data[1].append({"markPx": "112"})
+            return data
+
+    market = Changed()
+    result = await run_paper_risk_once(
+        integration_sessionmaker,
+        client=market,
+        settings=sim.settings(paper_copy_funding_enabled=False),
+        state=PaperRiskLoopState(),
+    )
+    assert result.snapshots == 1 and market.calls == 2
+    async with integration_sessionmaker() as session:
+        assert await session.scalar(select(PaperAccountEquitySnapshot.equity_usd)) == 1012
 
 
 async def test_mark_drop_and_rebound_between_chart_points(integration_sessionmaker):

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.9"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.10"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -71,7 +71,9 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="paper_risk_sampling",
         title="Paper uses sampled marks and funding oracles",
         detail=(
-            "Paper retries missing marks once on entry-only pages. Funding uses the last "
+            "Paper times marks from HTTP dispatch and retries missing marks once on "
+            "entry-only pages. Periodic risk checks can refresh once outside locks for "
+            "expired marks or newly held markets. Funding uses the last "
             "bounded pre-hour oracle observation, with one extra retry per incomplete DEX. "
             "Exchange settlement, collateral netting "
             "and liquidation execution can differ. Live funding requires unique attribution."

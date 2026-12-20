@@ -513,7 +513,7 @@ async def test_funding_is_charged_once_per_position_and_hour(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
     class FundingClient:
-        async def meta_and_asset_ctxs(self, *, dex: str | None) -> list:
+        async def meta_and_asset_ctxs(self, *, dex: str | None, timing=None) -> list:
             return [{"universe": [{"name": "BTC", "maxLeverage": 20}]}, [{"markPx": "100"}]]
 
         async def funding_history(self, *, coin: str, start_time_ms: int) -> list[dict]:

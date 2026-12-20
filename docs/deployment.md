@@ -714,6 +714,26 @@ SELECT key, last_marked_at, valuation_issue, valuation_issue_since
 FROM paper_trading_accounts WHERE archived_at IS NULL;
 ```
 
+For recurring valuation gaps, compare the following trading worker events
+with the UTC sample time and the worker's shared API usage counters.
+
+- `Slow risk quotes` reports cumulative budget wait, attempt count, final
+  HTTP duration and elapsed request time per DEX when a request consumes
+  at least half the mark lifetime. The durations overlap.
+- `Paper risk marks` records inventory changes, missing and expired
+  markets, lock acquisition time, maximum age and elapsed time since
+  BTC receipt. Attempt two follows an unlocked refresh. A long receipt
+  age with a short HTTP request can indicate waits for other markets,
+  order books or database locks.
+- `Paper valuation gaps` counts affected accounts at the final check
+  by first blocking reason. A stale BTC mark can be the first of several
+  stale dependencies. Check retained and intermediate passes separately.
+
+After rollout, also check exit and entry latency, recovery, rate limits
+and funding settlement. Preserve the mark lifetime and reject incomplete
+valuations. Do not use the age of a persisted quote between risk passes as
+the age used by a particular decision.
+
 Investigate missing oracles before comparing returns. Never substitute a
 later price. Downgrade drops observations and refuses unsettled exposures.
 Use a consistent backup for rollback after processing begins.

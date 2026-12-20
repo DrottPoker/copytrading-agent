@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -214,6 +215,89 @@ def client_with_responses(
         transport=httpx.MockTransport(lambda _request: responses.pop(0)),
     )
     return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow", ["budget", "retry", "network", "source"])
+async def test_mark_age_starts_at_successful_dispatch_and_keeps_source_age(monkeypatch, slow):
+    from app.services import risk_quotes
+
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+
+    class Clock:
+        at = start
+
+        @classmethod
+        def now(cls, tz):
+            return cls.at
+
+        fromtimestamp = datetime.fromtimestamp
+
+    class Queued(RecordingBudget):
+        async def acquire(self, *args, **kwargs):
+            if slow == "budget":
+                Clock.at += timedelta(seconds=5)
+            return await super().acquire(*args, **kwargs)
+
+    budget = Queued()
+    monkeypatch.setattr(hyperliquid_client, "INFO_BUDGET", budget)
+    monkeypatch.setattr(hyperliquid_client, "datetime", Clock)
+    monkeypatch.setattr(risk_quotes, "datetime", Clock)
+    client = HyperliquidClient(
+        Settings(
+            _env_file=None,
+            hyperliquid_info_request_retries=1,
+            hyperliquid_info_retry_base_delay_seconds=0,
+        )
+    )
+
+    async def send(payload):
+        if slow == "retry" and len(budget.acquired) == 1:
+            Clock.at += timedelta(seconds=3)
+            return httpx.Response(429)
+        if slow == "network":
+            Clock.at += timedelta(seconds=3)
+        ctx = {"markPx": "100"}
+        if slow == "source":
+            ctx["time"] = int((start - timedelta(seconds=3)).timestamp() * 1000)
+        return httpx.Response(200, json=[{"universe": [{"name": "BTC", "maxLeverage": 20}]}, [ctx]])
+
+    monkeypatch.setattr(client, "_post_info_once", send)
+    quotes = await risk_quotes.QuoteCache().fetch(client, {"BTC"}, 2)
+    assert quotes["BTC"].fresh(Clock.at, 2) == (slow in {"budget", "retry"})
+    assert len(budget.settled) == len(budget.acquired) == (2 if slow == "retry" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("coins", "expected"), [({"BTC"}, "execution"), (set(), "background")])
+async def test_periodic_mark_priority_is_limited_to_held_inventory(monkeypatch, coins, expected):
+    from app.services.market_fees import MARKET_FEE_SCHEDULE
+    from app.services.paper_risk_service import risk_market_inputs
+    from app.services.risk_quotes import QuoteCache
+
+    calls = []
+    budget = HyperliquidInfoBudget()
+
+    async def take(weight, *, priority, weight_per_minute):
+        calls.append(priority)
+        return "local"
+
+    monkeypatch.setattr(budget, "_take", take)
+    monkeypatch.setattr(hyperliquid_client, "INFO_BUDGET", budget)
+    settings = Settings(_env_file=None, paper_copy_liquidation_enabled=False)
+    payload = [{"universe": [{"name": "BTC", "maxLeverage": 20}]}, [{"markPx": "100"}]]
+    client = client_with_responses(
+        settings, [httpx.Response(200, json=payload), httpx.Response(200, json=[])]
+    )
+    try:
+        _, quotes, _ = await risk_market_inputs(
+            client, settings, QuoteCache(), MARKET_FEE_SCHEDULE, coins, []
+        )
+        assert quotes["BTC"].mark == 100
+        await client.meta_and_asset_ctxs()
+    finally:
+        await client.aclose()
+    assert calls == [expected, "background"]
 
 
 @pytest.mark.asyncio

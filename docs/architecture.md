@@ -1824,6 +1824,26 @@ stale mark can trigger one refresh outside the locks, followed by a new
 locked read. Incomplete valuations still block increases. Mixed pages
 do not delay exits for an extra attempt to find missing marks.
 
+Each risk quote request carries its own timing object. For every HTTP
+attempt the client waits for its budget grant, records UTC dispatch
+immediately before the transport call and measures elapsed transport
+time. Only the successful attempt supplies the dispatch time. Cached
+quotes retain their original dispatch and receipt times. An older source
+timestamp still shortens the usable lifetime.
+
+When there is open inventory the periodic paper risk pass requests
+market contexts at execution priority. The worker still gives exits
+precedence. The benchmark alone stays at background priority. Fee terms,
+hourly rate reads and independent oracle sampling keep their priorities.
+After reacquiring accounts and positions in order the pass compares
+the current markets and clocks with its preflight. If a market appeared
+or a required quote expired, it commits eligible quote observations,
+releases locks and rebuilds the market inputs once. The second attempt
+has a time limit of one mark lifetime capped at five seconds. The cache
+can reuse recent DEX responses. The pass reads inventory again before
+settling funding and updating risk. It never waits on the network while
+holding these locks.
+
 After a realtime paper batch commits a partial or retryable exit, the
 worker wakes the existing recovery loop once per source. Repeated wakeups
 coalesce. The queue holds at most 256 paper sources and serves up to eight

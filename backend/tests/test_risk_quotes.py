@@ -22,7 +22,7 @@ async def test_missing_btc_refreshes_once_for_concurrent_requests(initial):
     class Client:
         calls = 0
 
-        async def meta_and_asset_ctxs(self, *, dex):
+        async def meta_and_asset_ctxs(self, *, dex, timing=None):
             assert dex is None
             self.calls += 1
             await asyncio.sleep(0)
@@ -44,7 +44,7 @@ async def test_concurrent_quote_failures_share_one_request_and_allow_an_immediat
     class Client:
         calls = 0
 
-        async def meta_and_asset_ctxs(self, *, dex):
+        async def meta_and_asset_ctxs(self, *, dex, timing=None):
             self.calls += 1
             await asyncio.sleep(0)
             if self.calls == 2:

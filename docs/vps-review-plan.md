@@ -328,6 +328,39 @@ cause of either missed sample. Investigate request budget wait, DEX
 response timing and lock waits under [step 5](#5-keep-risk-marks-fresh)
 before expanding collection. Keep the existing stale mark guard.
 
+### Risk mark follow-up
+
+The next retained sample at 03:47 UTC had nine complete valuations. In
+the six hours ending at 03:54:54 UTC, 45 of 507 retained account samples
+reported stale BTC as the first blocking market. Of those, 31 occurred
+before 03:00 UTC. No paper copy decisions were recorded in the window.
+These are account samples, potentially multiple accounts per pass, and
+cannot establish missed trades. The historical records cannot separate
+budget wait, network time, other market reads and lock contention.
+
+The approved research release `a2d5cf4` passed CI and VPS readiness
+with the previous engine. All 32 funding exposures on nine markets from
+04:00 UTC settled by 04:02:08. After the worker restart at 04:04:24,
+all nine initial samples had equity and selection coverage, all nine
+cash projections matched, all ten streams connected and no exits were
+pending. The 207 earlier funding exceptions remained open.
+
+Local regression tests for engine `2026-12-20.10` reproduced a fresh mark
+expiring during a five-second pre-dispatch wait and following a failed
+attempt. The new clock excludes both waits while rejecting a three-second
+transport or a three-second-old exchange timestamp against a two-second
+limit. With two DEXs, a delayed second response led to one new BTC request
+and reuse of the fresh second market. Tests also cover changes to actual
+inventory during pricing, unlocked refresh, missing or repeatedly expired
+marks, timeout, and cash accounts without a usable BTC benchmark.
+
+All 19 local burst cases passed. Seven accounts with 100 and 500 entry
+signals measured p95 of 1.37 and 5.69 seconds respectively. The overload
+case still misses the two-second target. These fixtures do not measure
+VPS API contention. After deploying the fix, compare per-pass and account
+gap rates with the same held markets and check [worker timings](deployment.md#copy-operations),
+exit latency and funding before expanding research.
+
 ## What the review established
 
 The VPS ran `d0c75d2` with engine `2026-12-14.2`. The common paper window
