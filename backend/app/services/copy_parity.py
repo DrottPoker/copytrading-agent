@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.7"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.8"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -36,6 +36,16 @@ class ParityGap:
 
 
 PARITY_GAPS: tuple[ParityGap, ...] = (
+    ParityGap(
+        key="paper_inbox_scheduling",
+        title="Paper can price two independent sources concurrently",
+        detail=(
+            "The realtime inbox allows two independent sources and at most one snapshot. "
+            "Live orders use a separate durable consumer. The order in which different "
+            "sources reach the same account can differ."
+        ),
+        since_engine_version="2026-12-20.8",
+    ),
     ParityGap(
         key="paper_entry_pages",
         title="Paper refreshes inputs between groups of entry signals",

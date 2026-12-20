@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import case, desc, func, select
 
@@ -109,8 +110,10 @@ from app.services.paper_trading_service import (
 from app.services.pool_fill_import_service import import_due_pool_wallet_fills
 from app.services.realtime_event_service import publish_event as publish_realtime_event
 from app.services.realtime_execution_inbox_service import (
+    ClaimedRealtimeExecution,
     claim_next_realtime_execution,
     complete_realtime_execution,
+    renew_realtime_execution,
     retry_realtime_execution,
 )
 from app.services.realtime_fill_service import StoredRealtimeFills, store_realtime_fills
@@ -134,6 +137,7 @@ RUNTIME_EVENT_TIMEOUT_SECONDS = 2
 RUNTIME_EVENT_BATCH_CONCURRENCY = 16
 RUNTIME_EVENT_BATCH_TIMEOUT_SECONDS = RUNTIME_EVENT_TIMEOUT_SECONDS + 0.5
 DURABLE_QUEUE_POLL_FALLBACK_SECONDS = 5
+REALTIME_EXECUTION_CONCURRENCY = 2
 
 
 @dataclass(frozen=True)
@@ -2199,27 +2203,21 @@ async def run_realtime_execution_loop(
     copy_resources: CopyExecutionResources | None = None,
     paper_recovery_requests: CopyRecoveryRequests | None = None,
 ) -> None:
-    owner = runtime.instance_id
-    claim_timeout_seconds = getattr(
-        settings,
-        "realtime_execution_claim_timeout_seconds",
-        300,
-    )
-    retry_base_seconds = getattr(
-        settings,
-        "realtime_execution_retry_base_seconds",
-        5,
-    )
-    while True:
-        claimed = await claim_next_realtime_execution(
-            sessionmaker,
-            owner=owner,
-            claim_timeout_seconds=claim_timeout_seconds,
-            retry_base_seconds=retry_base_seconds,
-        )
-        if claimed is not None:
-            discard_realtime_wakeup(execution_queue, runtime=runtime)
-            try:
+    claim_timeout_seconds = getattr(settings, "realtime_execution_claim_timeout_seconds", 300)
+    retry_base_seconds = getattr(settings, "realtime_execution_retry_base_seconds", 5)
+
+    async def renew(claimed: ClaimedRealtimeExecution, owner: str) -> None:
+        while True:
+            await asyncio.sleep(claim_timeout_seconds / 3)
+            if not await renew_realtime_execution(
+                sessionmaker, inbox_id=claimed.inbox_id, owner=owner
+            ):
+                raise RuntimeError("Lost realtime inbox claim")
+
+    async def execute(claimed: ClaimedRealtimeExecution, owner: str) -> None:
+        try:
+            async with asyncio.TaskGroup() as lease:
+                heartbeat = lease.create_task(renew(claimed, owner))
                 await process_stored_realtime_fills(
                     claimed.stored,
                     sessionmaker=sessionmaker,
@@ -2229,78 +2227,117 @@ async def run_realtime_execution_loop(
                     copy_resources=copy_resources,
                     paper_recovery_requests=paper_recovery_requests,
                 )
-            except asyncio.CancelledError:
-                try:
-                    await retry_realtime_execution(
-                        sessionmaker,
-                        inbox_id=claimed.inbox_id,
-                        owner=owner,
-                        attempt_count=claimed.attempt_count,
-                        error="Realtime execution was interrupted by worker shutdown.",
-                        retry_base_seconds=retry_base_seconds,
-                        immediate=True,
-                    )
-                except Exception:
-                    logger.exception(
-                        "failed to release realtime execution claim during shutdown id=%s",
-                        claimed.inbox_id,
-                    )
-                raise
-            except Exception as exc:
+                heartbeat.cancel()
+        except asyncio.CancelledError:
+            try:
                 await retry_realtime_execution(
                     sessionmaker,
                     inbox_id=claimed.inbox_id,
                     owner=owner,
                     attempt_count=claimed.attempt_count,
-                    error=exc,
+                    error="Realtime execution was interrupted by worker shutdown.",
                     retry_base_seconds=retry_base_seconds,
+                    immediate=True,
                 )
+            except Exception:
                 logger.exception(
-                    "realtime execution failed and was returned to the durable inbox id=%s",
+                    "failed to release realtime execution claim during shutdown id=%s",
                     claimed.inbox_id,
                 )
-                await publish_event(
-                    redis,
-                    event_type="realtime_execution_retry",
-                    channel="events:system",
-                    message="Realtime execution failed and was scheduled for durable retry.",
-                    payload={
-                        "inboxId": str(claimed.inbox_id),
-                        "walletAddress": claimed.stored.wallet_address,
-                        "attemptCount": claimed.attempt_count,
-                        "error": str(exc),
-                    },
-                    severity="error",
-                )
-            else:
-                completed = await complete_realtime_execution(
-                    sessionmaker,
-                    inbox_id=claimed.inbox_id,
-                    owner=owner,
-                )
-                if not completed:
-                    logger.warning(
-                        "realtime execution completed after its inbox claim was lost id=%s",
-                        claimed.inbox_id,
-                    )
-                runtime.mark_progress("realtime-execution")
-            continue
-
-        if stop_event.is_set() and intake_closed_event.is_set():
-            return
-
-        try:
-            await asyncio.wait_for(
-                execution_queue.get(),
-                timeout=DURABLE_QUEUE_POLL_FALLBACK_SECONDS,
+            raise
+        except ExceptionGroup as failure:
+            exc = failure.exceptions[0] if len(failure.exceptions) == 1 else failure
+            returned = await retry_realtime_execution(
+                sessionmaker,
+                inbox_id=claimed.inbox_id,
+                owner=owner,
+                attempt_count=claimed.attempt_count,
+                error=exc,
+                retry_base_seconds=retry_base_seconds,
             )
-        except TimeoutError:
-            continue
+            if not returned:
+                logger.warning("lost realtime execution claim id=%s", claimed.inbox_id)
+                return
+            logger.exception(
+                "realtime execution failed and was returned to the durable inbox id=%s",
+                claimed.inbox_id,
+            )
+            await publish_event(
+                redis,
+                event_type="realtime_execution_retry",
+                channel="events:system",
+                message="Realtime execution failed and was scheduled for durable retry.",
+                payload={
+                    "inboxId": str(claimed.inbox_id),
+                    "walletAddress": claimed.stored.wallet_address,
+                    "attemptCount": claimed.attempt_count,
+                    "error": str(exc),
+                },
+                severity="error",
+            )
+        else:
+            completed = await complete_realtime_execution(
+                sessionmaker,
+                inbox_id=claimed.inbox_id,
+                owner=owner,
+            )
+            if not completed:
+                logger.warning(
+                    "realtime execution completed after its inbox claim was lost id=%s",
+                    claimed.inbox_id,
+                )
+            runtime.mark_progress("realtime-execution")
+
+    async def wake() -> None:
+        await execution_queue.get()
         execution_queue.task_done()
         runtime.mark_queue_state(
             depth=execution_queue.qsize(),
             capacity=execution_queue.maxsize,
         )
+
+    active: dict[asyncio.Task[None], StoredRealtimeFills] = {}
+    async with asyncio.TaskGroup() as group:
+        while True:
+            active = {task: item for task, item in active.items() if not task.done()}
+            if len(active) >= REALTIME_EXECUTION_CONCURRENCY:
+                await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                continue
+
+            owner = f"{runtime.instance_id}:{uuid4()}"
+            claimed = await claim_next_realtime_execution(
+                sessionmaker,
+                owner=owner,
+                claim_timeout_seconds=claim_timeout_seconds,
+                retry_base_seconds=retry_base_seconds,
+                allow_snapshots=not any(item.is_snapshot for item in active.values()),
+                busy_wallets=tuple(item.wallet_address for item in active.values()),
+            )
+            if claimed is not None:
+                discard_realtime_wakeup(execution_queue, runtime=runtime)
+                active[group.create_task(execute(claimed, owner))] = claimed.stored
+                continue
+
+            if stop_event.is_set() and intake_closed_event.is_set():
+                if not active:
+                    return
+                # A finishing claim can unblock the next message for its wallet.
+                await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                continue
+
+            if active:
+                waiter = group.create_task(wake())
+                await asyncio.wait(
+                    [waiter, *active],
+                    timeout=DURABLE_QUEUE_POLL_FALLBACK_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                waiter.cancel()
+            else:
+                try:
+                    await asyncio.wait_for(wake(), timeout=DURABLE_QUEUE_POLL_FALLBACK_SECONDS)
+                except TimeoutError:
+                    continue
 
 
 def discard_realtime_wakeup(

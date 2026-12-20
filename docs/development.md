@@ -863,6 +863,18 @@ claim. It checks SQL volume, executed size, zero residual debt and flat
 inventory after commit. Exit delays start at the fixture receipt before
 ingestion. The reported duration includes local database work.
 
+The mixed cases ingest one paid ETH opening and either 44 or 440 BTC
+reductions in pages of 44 from an independent source. Both use seven
+identical accounts with 10,000 each and 55 BTC per account at a fixture
+price of 100. Every reduction exceeds the minimum and the initial inventory
+fits the exposure limit. The durable worker starts with no local wakeups.
+Check the three latency groups separately. The test verifies all decisions,
+flat BTC, one ETH position per account and reconciled fees and cash.
+The regular suite also interrupts a worker after commit before acknowledgment,
+replays the claim and checks that an HTTP 429 on marks cannot hold exits
+from an independent source. A failed fetch is shared among concurrent
+waiters on that DEX. A subsequent call can retry immediately.
+
 Use the isolated Compose test database and Redis described above. Run
 `python -m pytest -s tests/integration/test_copy_operations.py` from the backend
 with the same test-only environment. The Compose test server preloads

@@ -818,7 +818,7 @@ async def test_realtime_execution_loop_replays_durable_duplicate_fill_without_wa
     completed: list[object] = []
 
     async def fake_claim(*_args: object, **_kwargs: object):
-        return claims.pop(0)
+        return claims.pop(0) if claims else None
 
     async def fake_process(item: StoredRealtimeFills, **_kwargs: object) -> None:
         processed.extend(str(row["externalFillId"]) for row in item.rows_for_execution)
@@ -852,6 +852,68 @@ async def test_realtime_execution_loop_replays_durable_duplicate_fill_without_wa
 
     assert processed == ["duplicate-fill"]
     assert completed == [inbox_id]
+
+
+@pytest.mark.asyncio
+async def test_realtime_worker_renews_until_ownership_is_lost(monkeypatch) -> None:
+    stop = asyncio.Event()
+    waiting, interrupted = asyncio.Event(), asyncio.Event()
+    owners: list[str] = []
+    released: list[str] = []
+    queue: asyncio.Queue[monitor_worker.RealtimeExecutionWorkItem] = asyncio.Queue(maxsize=1)
+    item = ClaimedRealtimeExecution(
+        inbox_id=uuid4(),
+        stored=StoredRealtimeFills(
+            wallet_address="0xsource",
+            fetched=0,
+            inserted=0,
+            duplicate=0,
+            is_snapshot=True,
+            latest_fill_time_ms=None,
+            inserted_rows=[],
+        ),
+        attempt_count=1,
+    )
+
+    async def claim(*args, owner, **kwargs):
+        if not owners:
+            owners.append(owner)
+            return item
+        waiting.set()
+        return None
+
+    async def renew(*args, inbox_id, owner):
+        assert inbox_id == item.inbox_id and owner == owners[0]
+        return False
+
+    async def retry(*args, owner, **kwargs):
+        released.append(owner)
+        stop.set()
+        return False
+
+    async def process(*args, **kwargs):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            interrupted.set()
+
+    monkeypatch.setattr(monitor_worker, "claim_next_realtime_execution", claim)
+    monkeypatch.setattr(monitor_worker, "renew_realtime_execution", renew)
+    monkeypatch.setattr(monitor_worker, "process_stored_realtime_fills", process)
+    monkeypatch.setattr(monitor_worker, "retry_realtime_execution", retry)
+    async with asyncio.timeout(2):
+        await monitor_worker.run_realtime_execution_loop(
+            execution_queue=queue,
+            sessionmaker=object(),
+            redis=object(),
+            stop_event=stop,
+            intake_closed_event=stop,
+            settings=SimpleNamespace(realtime_execution_claim_timeout_seconds=0.03),
+            price_cache=None,
+            runtime=monitor_worker.WorkerRuntimeState(role="trading", capabilities=("trading",)),
+        )
+    assert waiting.is_set() and interrupted.is_set()
+    assert owners == released
 
 
 @pytest.mark.asyncio

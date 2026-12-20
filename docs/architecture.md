@@ -251,6 +251,14 @@ Trading worker responsibilities:
   or block the next durable item without bound.
 - Claim durable realtime execution payloads from Postgres. The local bounded
   queue only wakes the consumer and can be rebuilt after any restart.
+  At most two independent sources run concurrently per trading worker.
+  One slot always remains available to non-snapshot work when catch-up
+  occupies the other. The oldest due message for a wallet keeps its place
+  while locked or waiting for the snapshot slot. A failed message in
+  backoff still yields to newer ready work. Each claim has a unique owner
+  and renews every third of the timeout. Losing ownership interrupts the
+  attempt. A restart can reclaim stale work and replay committed parts
+  without booking them twice. Live orders retain their separate consumer.
 
 ### Execution evidence
 
