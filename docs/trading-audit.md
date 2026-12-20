@@ -4,6 +4,8 @@ Reviewed on 2026-12-11 against `16ed04e` and schema `d4e6f8a0b2c3`.
 Findings describe the audited revision. Progress notes track later fixes. Production
 account amounts and source identifiers are kept outside the repository.
 [Measurement queries](audit-measurements.md) describe the evidence and its limits.
+The [December 20 follow-up](vps-review-plan.md) sets the next implementation
+order and acceptance tests using observations from the newer engine.
 
 ## Decision
 

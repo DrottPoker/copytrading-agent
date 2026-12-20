@@ -21,7 +21,9 @@ before you turn it on.
 - [Risk model](docs/risk-model.md): how position size and losses are limited,
   and the lessons behind those limits.
 - [Trading audit and implementation plan](docs/trading-audit.md) and
-  [measurement queries](docs/audit-measurements.md) from the December 2026 review.
+  [measurement queries](docs/audit-measurements.md) from the December 11 review.
+- [December 20 implementation plan](docs/vps-review-plan.md) for late entries,
+  exit delays, valuation gaps, retained exposure and controlled trials.
 - [Features](docs/features.md): every feature, endpoint, and setting in detail.
 - [Architecture](docs/architecture.md): services, workers, data flows, and the
   database.
