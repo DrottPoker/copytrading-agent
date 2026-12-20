@@ -210,7 +210,12 @@ async def risk_report(
     points: list[tuple[datetime, Decimal]],
 ) -> Row:
     samples = await session.execute(
-        select(Point.observed_at, Point.state["equity"].astext, Point.state["selectionExposure"])
+        select(
+            Point.observed_at,
+            Point.state["equity"].astext,
+            Point.state["selectionExposure"],
+            Point.state["issue"].astext,
+        )
         .where(
             Point.account_key == account.key,
             Point.balance_epoch == account.balance_epoch,
@@ -224,11 +229,17 @@ async def risk_report(
     equities = dict(points)
     selection: dict[datetime, Row | None] = dict.fromkeys(equities)
     matched = []
-    for at, equity, observed in samples:
+    missing = stale = unmatched = 0
+    for at, equity, observed, issue in samples:
         selection[at] = None
-        if equity is not None and equities.get(at) == Decimal(equity):
+        if equity is None:
+            missing += 1
+            stale += (issue or "").startswith("Stale mark for ")
+        elif equities.get(at) == Decimal(equity):
             matched.append(at)
             selection[at] = observed
+        else:
+            unmatched += 1
     endpoints = await matched_endpoints(session, account, matched)
     if endpoints:
         latest = endpoints[-1]
@@ -243,7 +254,7 @@ async def risk_report(
             result.update(
                 firstMark=first,
                 lastMark=last,
-                partialWindow=first != points[0][0] or last != points[-1][0],
+                partialWindow=first != min(selection) or last != max(selection),
             )
     manual = select(func.count(PaperPosition.manual_close_requested_at)).where(
         PaperPosition.account_key == account.key
@@ -258,6 +269,12 @@ async def risk_report(
     pending = await session.scalar(select(manual.scalar_subquery() + retries.scalar_subquery()))
     return {
         "result": result,
+        "valuations": {
+            "samples": len(matched) + missing + unmatched,
+            "missing": missing,
+            "stale": stale,
+            "unmatched": unmatched,
+        },
         "exposure": exposure_summary(sorted(selection.items())),
         "pendingExits": pending,
         "exitOnly": account.exit_only_at is not None,

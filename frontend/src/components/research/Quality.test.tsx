@@ -36,7 +36,8 @@ const result = {
 it("separates carried losses, new positions and the two accounts' selection coverage", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({
     ...report, accounts: [
-      { ...account, startingBalanceUsd: "1250", result, exposure, pendingExits: 1, exitOnly: true, exitOnlyReason: "loss_limit" },
+      { ...account, startingBalanceUsd: "1250", result, exposure, pendingExits: 1, exitOnly: true, exitOnlyReason: "loss_limit",
+        valuations: { samples: 9, missing: 2, stale: 2, unmatched: 1 } },
       { ...account, key: "b", result: null, exposure: {
         ...exposure, latest: null, coveredHours: 0, outsideHours: null, notionalHours: null,
       } },
@@ -46,6 +47,8 @@ it("separates carried losses, new positions and the two accounts' selection cove
   expect(await screen.findByText("−$19.00")).toBeVisible();
   expect(screen.getByText("$1,250.00")).toBeVisible();
   expect(screen.getByText("−1.200%")).toBeVisible();
+  expect(screen.getByText(/2 of 9 samples without equity \(2 stale marks\)/)).toBeVisible();
+  expect(screen.getByText(/Provisional · Excludes cash transfers/)).toBeVisible();
   expect(screen.getByText("+$7.00")).toBeVisible();
   expect(screen.getByText(/2 of 3 positions · 60/)).toBeVisible();
   expect(screen.getByText("Pending exits 1")).toBeVisible();
