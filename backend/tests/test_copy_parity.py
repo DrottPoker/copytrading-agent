@@ -1,5 +1,7 @@
 """The registry of differences between paper and live copy trading."""
 
+from datetime import date
+
 import pytest
 
 from app.services import copy_parity
@@ -20,6 +22,17 @@ def test_live_parity_was_reviewed_against_the_running_copy_engine() -> None:
     assert PARITY_REVIEWED_ENGINE_VERSION == COPY_ENGINE_VERSION
 
 
+def version_key(version: str) -> tuple[date, int]:
+    day, separator, revision = version.partition(".")
+    assert not separator or int(revision) >= 2
+    return date.fromisoformat(day), int(revision) if separator else 1
+
+
+def test_engine_revisions_sort_numerically_within_a_day() -> None:
+    versions = ["2026-12-20", "2026-12-20.2", "2026-12-20.9", "2026-12-20.10", "2026-12-21"]
+    assert sorted(reversed(versions), key=version_key) == versions
+
+
 def test_every_gap_has_a_unique_key_and_an_explanation() -> None:
     keys = [gap.key for gap in PARITY_GAPS]
 
@@ -28,7 +41,7 @@ def test_every_gap_has_a_unique_key_and_an_explanation() -> None:
     for gap in PARITY_GAPS:
         assert gap.title.strip()
         assert gap.detail.strip()
-        assert gap.since_engine_version <= COPY_ENGINE_VERSION
+        assert version_key(gap.since_engine_version) <= version_key(COPY_ENGINE_VERSION)
 
 
 def test_an_unreviewed_engine_version_is_a_gap_of_its_own(
