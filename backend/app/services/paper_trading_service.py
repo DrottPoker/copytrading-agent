@@ -2059,6 +2059,7 @@ async def process_paper_page(
         settings=resolved_settings,
         risk_quotes=risk_quotes,
         quote_cache=quote_cache,
+        entry_only=needs_marks and all(is_single_entry(row) for row in fills),
     )
     batch.advance("prepareAccounts")
     first_observed_at = await load_paper_first_observations(
@@ -4950,6 +4951,7 @@ async def lock_source_with_books(
     settings: Settings,
     risk_quotes: dict[str, RiskQuote] | None = None,
     quote_cache: QuoteCache | None = None,
+    entry_only: bool = False,
 ) -> tuple[list[PaperTradingAccount], dict[str, OrderBook]]:
     """Refresh once outside the locks, then re-read all mutable inventory."""
     books = await load_paper_order_books(client, coins=coins, settings=settings) if coins else {}
@@ -4958,10 +4960,27 @@ async def lock_source_with_books(
         accounts = await lock_paper_accounts_for_source_copy(session, source_wallet=source_wallet)
         if attempt or not accounts:
             break
+        # Another source may have opened a market during pricing. Never add
+        # a wait for missing marks to a page that also carries exits.
+        required: set[str] = set()
+        if entry_only:
+            held = await session.scalars(
+                select(PaperPosition.coin)
+                .where(PaperPosition.account_key.in_([account.key for account in accounts]))
+                .distinct()
+            )
+            required = coins.union(held)
         now = datetime.now(UTC)
         ttl = settings.trading_copy_market_price_cache_stale_seconds
         expired = {coin for coin, book in books.items() if not current_book(book, settings, now)}
-        stale = {c for c, q in (risk_quotes or {}).items() if not q.fresh(now, ttl)}
+        quotes = risk_quotes or {}
+        stale = {
+            coin
+            for coin in (required if entry_only else quotes.keys())
+            if (q := quotes.get(coin)) is None
+            or (entry_only and q.mark is None)
+            or not q.fresh(now, ttl)
+        }
         if not expired and not stale:
             break
         await session.commit()

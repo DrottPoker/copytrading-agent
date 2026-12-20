@@ -451,9 +451,45 @@ async def test_entry_pages_survive_interruption_without_double_booking(
 
 
 @pytest.mark.usefixtures("copy_market")
+async def test_mark_refresh_includes_inventory_opened_during_pricing(
+    integration_sessionmaker: Sessions, monkeypatch
+):
+    async with integration_sessionmaker() as session:
+        await seed(session)
+        original = paper.QuoteCache.fetch
+        requests = []
+
+        async def changed(cache, client, coins, ttl):
+            assert not session.in_transaction()
+            requests.append(coins)
+            if len(requests) == 1:
+                new_position = position(opened_at=STARTED_AT)
+                new_position.coin = "ETH"
+                async with integration_sessionmaker.begin() as writer:
+                    writer.add(new_position)
+            data = await original(cache, client, coins, ttl)
+            return {coin: data[coin] for coin in coins}
+
+        monkeypatch.setattr(paper.QuoteCache, "fetch", changed)
+        now = datetime.now(UTC)
+        await paper.process_paper_copy_fills(
+            session,
+            source_wallet=SOURCE,
+            fills=[source_fill("1", at=now)],
+            first_observed_at_by_fill_id={"1": now},
+            settings=settings(),
+            client=object(),
+            fee_schedule=NoFees(),
+        )
+        assert requests == [{"BTC"}, {"ETH"}]
+        assert await session.scalar(select(PaperCopyFill.action)) == "open"
+
+
+@pytest.mark.usefixtures("copy_market")
 @pytest.mark.parametrize("available", [True, False])
+@pytest.mark.parametrize("issue", ["stale_mark", "missing_mark", "missing_quote"])
 async def test_expired_mark_refreshes_once_outside_locks(
-    integration_sessionmaker: Sessions, monkeypatch, available
+    integration_sessionmaker: Sessions, monkeypatch, available, issue
 ):
     async with integration_sessionmaker() as session:
         await seed(session)
@@ -466,6 +502,10 @@ async def test_expired_mark_refreshes_once_outside_locks(
             assert not session.in_transaction()
             quotes = await original(*args, **kwargs)
             if calls == 1:
+                if issue == "missing_quote":
+                    return {}
+                if issue == "missing_mark":
+                    return {"BTC": replace(quotes["BTC"], mark=None)}
                 return {
                     "BTC": replace(
                         quotes["BTC"], requested_at=datetime.now(UTC) - timedelta(minutes=1)
@@ -490,4 +530,4 @@ async def test_expired_mark_refreshes_once_outside_locks(
             assert row.action == "open"
         else:
             assert row.skipped_reason == "paper_valuation_unavailable"
-            assert row.raw_payload["diagnostics"]["valuation"]["reason"] == "stale_mark"
+            assert row.raw_payload["diagnostics"]["valuation"]["reason"] == issue

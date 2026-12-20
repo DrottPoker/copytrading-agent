@@ -52,6 +52,9 @@ def valuation(
         "stage": stage,
         "coin": coin,
         "checkedAt": now.isoformat(),
+        "requestedAt": quote.requested_at.isoformat() if quote else None,
+        "sourceAt": quote.source_at.isoformat() if quote and quote.source_at else None,
+        "receivedAt": quote.received_at.isoformat() if quote else None,
         "maxAgeMs": ttl * 1000,
         "ageMs": quote.age_seconds(now) * 1000 if quote else None,
     }
