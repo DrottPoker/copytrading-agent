@@ -1773,6 +1773,13 @@ position snapshots store Hyperliquid `positionValue` in
 
 ### Shared Copy Decisions
 
+After a realtime paper batch commits a partial or retryable exit, the
+worker wakes the existing recovery loop once per source. Repeated wakeups
+coalesce. Recovery still checks the original position, residual size and
+depth already used. A recovery attempt cannot request itself. Periodic
+replay remains the fallback after a restart or if no new depth appears.
+Live exits continue through exchange reconciliation.
+
 Engine `2026-12-20` checks new openings, adds and the opening side of
 flips against committed wallet fills for the exact source and market.
 The indexed read starts at the candidate millisecond, includes ties and

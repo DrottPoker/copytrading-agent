@@ -2097,6 +2097,7 @@ async def process_paper_page(
 
     processed = 0
     skipped = 0
+    pending_closes = 0
     realized_pnl = ZERO
     fee_usd = ZERO
 
@@ -2316,6 +2317,7 @@ async def process_paper_page(
                 )
                 processed += fill_result.processed_fills
                 skipped += fill_result.skipped_fills
+                pending_closes += fill_result.pending_closes
                 realized_pnl += fill_result.realized_pnl_usd
                 fee_usd += fill_result.fee_usd
                 if fill_result.accounts_updated > 0:
@@ -2341,6 +2343,7 @@ async def process_paper_page(
     return CopyBatchResult(
         processed_fills=processed,
         skipped_fills=skipped,
+        pending_closes=pending_closes,
         realized_pnl_usd=realized_pnl,
         fee_usd=fee_usd,
     )
@@ -4931,6 +4934,7 @@ async def apply_close_part(
         mark_paper_close_skips_aggregated(aggregated_skips, into=close_fill)
     return CopyBatchResult(
         processed_fills=1,
+        pending_closes=int(close_fill.retry_position_id is not None),
         accounts_updated=1,
         realized_pnl_usd=realized_pnl,
         fee_usd=fee,
@@ -5184,7 +5188,11 @@ async def record_skip(
     session.add(skipped_fill)
     if fill.get("_followups") is not None and part.action in {"open", "flip_open"}:
         fill["_followups"].append(skipped_fill)
-    return CopyBatchResult(skipped_fills=1, skip_reasons={reason: 1})
+    return CopyBatchResult(
+        skipped_fills=1,
+        skip_reasons={reason: 1},
+        pending_closes=int(skipped_fill.retry_position_id is not None),
+    )
 
 
 def paper_copy_fill(

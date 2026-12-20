@@ -12,6 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.models import PaperCopyAllocation, PaperCopyFill, PaperTradingAccount, TradingAccount
 from app.services import paper_trading_service as paper
 from app.services.copy_health import load_copy_health
+from app.services.realtime_execution_inbox_service import (
+    claim_next_realtime_execution,
+    complete_realtime_execution,
+)
+from app.services.realtime_fill_service import store_realtime_fills
 from app.services.realtime_subscription_state_service import (
     mark_exit_watch_state,
     mark_realtime_subscription_state,
@@ -46,6 +51,67 @@ async def lookup_calls(session: AsyncSession) -> int | None:
         AND query LIKE '%paper_copy_fills.source_fill_id %'
         AND query NOT LIKE '%pg_stat_statements%'
     """)
+    )
+
+
+@pytest.mark.usefixtures("copy_market")
+@pytest.mark.parametrize("closed", [False, True])
+async def test_seven_accounts_from_ingestion_through_claim_and_paper_commit(
+    integration_sessionmaker: Sessions, closed: bool
+) -> None:
+    now = datetime.now(UTC)
+    entry = {
+        "tid": "entry",
+        "coin": "BTC",
+        "side": "B",
+        "dir": "Open Long",
+        "px": "100",
+        "sz": "1",
+        "startPosition": "0",
+        "time": int(now.timestamp() * 1000) - 2000,
+    }
+    async with integration_sessionmaker() as session:
+        await seed(session, *(account(key=f"trial_{i}") for i in range(6)))
+        await store_realtime_fills(session, wallet_address=SOURCE, fills=[entry], is_snapshot=False)
+    claim = await claim_next_realtime_execution(
+        integration_sessionmaker, owner="worker", claim_timeout_seconds=60, retry_base_seconds=1
+    )
+    assert claim is not None
+    if closed:
+        exit_fill = dict(
+            entry,
+            tid="exit",
+            side="A",
+            dir="Close Long",
+            startPosition="1",
+            time=entry["time"] + 1200,
+        )
+        async with integration_sessionmaker() as writer:
+            await store_realtime_fills(
+                writer, wallet_address=SOURCE, fills=[exit_fill], is_snapshot=False
+            )
+    for _ in range(2):
+        async with integration_sessionmaker() as session:
+            await paper.process_paper_copy_fills(
+                session,
+                source_wallet=SOURCE,
+                fills=claim.stored.rows_for_execution,
+                settings=settings(),
+                client=object(),
+                fee_schedule=NoFees(),
+            )
+    async with integration_sessionmaker() as session:
+        rows = list(await session.scalars(select(PaperCopyFill)))
+        assert len(rows) == len({row.account_key for row in rows}) == 7
+        for row in rows:
+            assert row.raw_payload["trace"]["claimedAt"]
+            assert row.raw_payload["diagnostics"]["batch"]["attempt"] == 1
+            if closed:
+                assert row.skipped_reason == "source_position_already_closed"
+            else:
+                assert row.action == "open"
+    assert await complete_realtime_execution(
+        integration_sessionmaker, inbox_id=claim.inbox_id, owner="worker"
     )
 
 

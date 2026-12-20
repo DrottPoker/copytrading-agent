@@ -18,6 +18,7 @@ from app.db.models import (
     PaperTradingAccount,
 )
 from app.services import paper_trading_service as paper
+from app.services.copy_types import CopyBatchResult
 from app.services.paper_execution_simulator import OrderBook, parse_order_book
 from app.services.paper_recovery import pending_exits, recovery_health
 
@@ -75,8 +76,8 @@ def books(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Bo
     return market
 
 
-async def process(session: AsyncSession, *fills: dict[str, Any]) -> None:
-    await paper.process_paper_copy_fills(
+async def process(session: AsyncSession, *fills: dict[str, Any]) -> CopyBatchResult:
+    return await paper.process_paper_copy_fills(
         session,
         source_wallet=SOURCE,
         fills=list(fills),
@@ -153,11 +154,11 @@ async def test_only_the_unfilled_part_of_a_reduction_is_retried(
     order = reduction("half")
     async with integration_sessionmaker() as session:
         await seed(session, held)
-        await process(session, order)
+        assert (await process(session, order)).pending_closes == 1
         assert await session.scalar(select(PaperCopyFill.retry_size)) == Decimal("0.4")
     async with integration_sessionmaker() as session:
         books.time += 1
-        await process(session, order)
+        assert (await process(session, order)).pending_closes == 0
         assert await session.scalar(select(PaperPosition.size)) == Decimal("1.4")
         await replay(session)
         await replay(session)

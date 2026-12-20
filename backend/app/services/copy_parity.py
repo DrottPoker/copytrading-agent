@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.2"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -80,8 +80,8 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="paper_residual_exits",
         title="Paper retries confirmed residuals by position",
         detail=(
-            "Paper reserves unfilled reductions, retries dashboard closes and blocks a "
-            "hard-stop restart until flat. Live must reconcile submitted orders by client ID "
+            "Paper wakes recovery for unfilled realtime reductions, retries dashboard closes "
+            "and blocks a hard-stop restart until flat. Live must reconcile orders by client ID "
             "before any new submission."
         ),
         since_engine_version="2026-12-11.4",

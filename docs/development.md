@@ -835,7 +835,7 @@ powershell -ExecutionPolicy Bypass -File infra/run-integration-tests.ps1 -PaperB
 
 The runner uses disposable Postgres and Redis. One delivery contains 10,
 44, 100 or 500 ordered BTC fills sharing a receipt time and one source.
-Each case uses 1, 3 or 6 identical accounts and a 20-second decision
+Each case uses 1, 3, 6 or 7 identical accounts and a 20-second decision
 deadline. Market, source state, fees and
 depth are local fixtures. The measured path starts at the paper processor.
 Network and inbox delay, independent concurrent senders and production

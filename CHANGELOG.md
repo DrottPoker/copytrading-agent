@@ -6,6 +6,11 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Paper recovery
+
+Engine `2026-12-20.2` wakes paper recovery for pending realtime exits
+after commit. Extend ingestion, replay and burst checks to seven accounts.
+
 ### Source position checks
 
 Engine `2026-12-20` checks for an already closed source position before

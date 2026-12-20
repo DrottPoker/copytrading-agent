@@ -690,6 +690,7 @@ async def run_monitor_loops(
                 price_cache=price_cache,
                 runtime=runtime,
                 copy_resources=copy_resources,
+                paper_recovery_requests=paper_recovery_requests,
             ),
         )
         add_supervised(
@@ -2161,6 +2162,7 @@ async def run_realtime_execution_loop(
     price_cache: MarketPriceCache | None,
     runtime: WorkerRuntimeState,
     copy_resources: CopyExecutionResources | None = None,
+    paper_recovery_requests: CopyRecoveryRequests | None = None,
 ) -> None:
     owner = runtime.instance_id
     claim_timeout_seconds = getattr(
@@ -2190,6 +2192,7 @@ async def run_realtime_execution_loop(
                     settings=settings,
                     price_cache=price_cache,
                     copy_resources=copy_resources,
+                    paper_recovery_requests=paper_recovery_requests,
                 )
             except asyncio.CancelledError:
                 try:
@@ -2549,6 +2552,7 @@ async def process_stored_realtime_fills(
     settings: Any,
     price_cache: MarketPriceCache | None = None,
     copy_resources: CopyExecutionResources | None = None,
+    paper_recovery_requests: CopyRecoveryRequests | None = None,
 ) -> None:
     presentation_events: list[dict[str, Any]] = []
     if stored.is_snapshot:
@@ -2632,6 +2636,9 @@ async def process_stored_realtime_fills(
                         price_cache=price_cache,
                         **paper_copy_resource_kwargs(copy_resources),
                     )
+            # Only realtime work wakes recovery. A retry never wakes itself.
+            if paper_recovery_requests is not None and paper_result.pending_closes:
+                paper_recovery_requests.request([stored.wallet_address])
             if paper_result.processed_fills > 0 or paper_result.skipped_fills > 0:
                 presentation_events.append(
                     {

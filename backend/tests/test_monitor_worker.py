@@ -1281,6 +1281,7 @@ async def test_copy_execution_resources_use_a_pooled_execution_priority_client()
 @pytest.mark.asyncio
 async def test_realtime_paper_copy_receives_the_shared_resources(monkeypatch) -> None:
     resources = fake_copy_resources()
+    recovery = monitor_worker.CopyRecoveryRequests()
     received: list[dict[str, Any]] = []
     stored = StoredRealtimeFills(
         wallet_address="0xsource",
@@ -1295,7 +1296,7 @@ async def test_realtime_paper_copy_receives_the_shared_resources(monkeypatch) ->
 
     async def fake_paper(*_args: object, **kwargs: Any) -> CopyBatchResult:
         received.append(kwargs)
-        return CopyBatchResult()
+        return CopyBatchResult(pending_closes=2)
 
     async def fake_publish_batch(*_args: object, **_kwargs: object) -> None:
         return None
@@ -1313,8 +1314,11 @@ async def test_realtime_paper_copy_receives_the_shared_resources(monkeypatch) ->
             paper_copy_enabled=True,
         ),
         copy_resources=resources,
+        paper_recovery_requests=recovery,
     )
 
+    assert recovery.take() == [stored.wallet_address]
+    assert recovery.take() == []
     assert received[0]["client"] is resources.info_client
     assert received[0]["allocation_cache"] is resources.allocation_cache
     assert received[0]["source_state_cache"] is resources.source_state_cache
