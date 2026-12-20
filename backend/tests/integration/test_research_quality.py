@@ -18,6 +18,7 @@ from app.db.models import (
 from app.services import research_quality
 
 from . import test_paper_simulation as sim
+from .test_strategy_scoring import closed_trade
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -117,6 +118,11 @@ async def test_quality_matches_parts_without_exposing_sources(integration_sessio
         assert a["returnPct"] == -0.1 and a["drawdownPct"] == 0.25
         assert b["returnPct"] is None
         assert a["funding"] == {"pending": 1, "missingOracle": 1, "missingRate": 1}
+        assert a["fundingOrigins"] == [
+            {"engine": None, "path": "unknown", "enabled": 1, "unresolved": 1, "hours": 1}
+        ]
+        assert sum(group["parts"] for group in a["execution"]) == 4
+        assert {group["engine"] for group in a["execution"]} == {"v1", None}
         assert not b["funding"]
         assert b["reasons"] == [["stale_mark / ETH / before_risk", 1]]
         pair = data["comparison"]
@@ -128,6 +134,65 @@ async def test_quality_matches_parts_without_exposing_sources(integration_sessio
             await paper_quality(session, 7, keys[0], keys[0])
         with pytest.raises(HTTPException):
             await paper_quality(session, 7, "old", None)
+
+
+async def test_quality_links_funding_and_distinguishes_a_reconstructed_close(
+    integration_sessionmaker,
+):
+    at = datetime.now(UTC) - timedelta(hours=2)
+    position = uuid4()
+    async with integration_sessionmaker() as session:
+        await sim.seed(session)
+        session.add_all(
+            [
+                closed_trade(
+                    sim.SOURCE, 1, closed_at_ms=int(at.timestamp() * 1000) + 100, net_pnl="1"
+                ),
+                PaperCopyFill(
+                    account_key=sim.ACCOUNT,
+                    source_wallet=sim.SOURCE,
+                    source_fill_id="entry",
+                    balance_epoch=1,
+                    coin="BTC",
+                    action="open",
+                    filled_at=at,
+                    side="long",
+                    price=100,
+                    source_price=99,
+                    size=1,
+                    raw_payload={
+                        "positionId": str(position),
+                        "requestedSize": "2",
+                        "diagnostics": {"engineVersion": "v1", "sourceCheck": {"status": "open"}},
+                        "trace": {
+                            "paperPath": "realtime",
+                            "firstReceivedAt": at.isoformat(),
+                            "decidedAt": (at + timedelta(seconds=1)).isoformat(),
+                        },
+                    },
+                ),
+                PaperFundingExposure(
+                    position_id=position,
+                    account_key=sim.ACCOUNT,
+                    source_wallet=sim.SOURCE,
+                    epoch=1,
+                    coin="BTC",
+                    side="long",
+                    size=1,
+                    status="pending",
+                    boundary=at + timedelta(hours=1),
+                ),
+            ]
+        )
+        await session.commit()
+        data = (await paper_quality(session, 1, sim.ACCOUNT))["accounts"][0]
+        (group,) = data["execution"]
+        assert group["partial"] == group["verifiedOpen"] == group["late"] == 1
+        assert group["closedEvidence"] == 0 and group["p99Ms"] == 1000
+        assert data["fundingOrigins"] == [
+            {"engine": "v1", "path": "realtime", "enabled": 1, "unresolved": 1, "hours": 1}
+        ]
+        assert sim.SOURCE not in str(data) and str(position) not in str(data)
 
 
 async def test_empty_and_truncated_quality(integration_sessionmaker, monkeypatch):

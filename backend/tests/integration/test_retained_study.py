@@ -17,6 +17,7 @@ from app.services.paired_report import report
 from app.services.paired_study import RETAINED
 from app.services.paper_risk_service import record_paper_equity_snapshots
 from app.services.paper_trading_service import run_paper_retained_source_time_limits
+from app.services.research_trials import pair_summary
 
 from . import test_paper_simulation as sim
 from .test_rounding_study import config, exercise
@@ -98,6 +99,9 @@ async def test_retained_pair_runs_through_actual_deadline(
     assert result["protocolHash"] == summary["hash"]
     assert result["sourceParts"]["matched"] == 1
     assert result["timeout"]["forcedExecutions"] == result["timeout"]["forcedCompletions"] == 1
+    public = pair_summary(f"C{hours}", result)
+    assert public and public["observed"] and public["forcedCompletions"] == 1
+    assert public["matched"] == 1 and sim.SOURCE not in str(public)
     assert result["timeout"]["maxExitDelaySeconds"] == 0
     assert D(result["timeout"]["retainedPositionHours"]) == hours
     assert D(result["control"]["retainedPositionHours"]) == 118
@@ -107,7 +111,14 @@ async def test_retained_pair_runs_through_actual_deadline(
     study = json.loads(path.read_text())["study"]
     with pytest.raises(ValueError, match="protocol"):
         report(study)
+
+    def overdue_without_execution(account):
+        account["events"].pop()
+        held = account["points"][hours + 1]["state"]["inventory"][0]
+        held["retained"] = started.isoformat()
+
     for mutate, issue in (
+        (overdue_without_execution, "no_timeout_execution"),
         (
             lambda a: a["events"][-1]["trace"].update(simulatedAt=started.isoformat()),
             "invalid_timeout_clock",

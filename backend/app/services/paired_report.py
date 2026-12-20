@@ -282,10 +282,14 @@ def report(study: Row, *, version: str = ROUNDING) -> Row:
             y = second["state"].get("sourceActivity") or {}
             if any(x[s] != y[s] for s in x.keys() & y.keys()):
                 issues.add("different_selection")
-        if not treatment["forcedExecutions"] and not treatment["overdueSamples"]:
-            issues.add("no_timeout_observed")
+        if not treatment["forcedExecutions"]:
+            issues.add(
+                "no_timeout_execution" if treatment["overdueSamples"] else "no_timeout_observed"
+            )
         if any(result["curve"]["worst24h"] is None for result in (treatment, control)):
             issues.add("missing_24h_history")
+    elif not treatment["waitedForMinimum"]:
+        issues.add("no_minimum_wait_observed")
     difference = None
     if not issues:
         difference = {

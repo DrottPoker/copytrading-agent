@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.services.research_execution import metrics
 from app.services.research_quality import category, compare, summary
 
 
@@ -67,3 +68,80 @@ def test_disjoint_sources_and_inputs_never_count_as_matched():
     assert result["rightOnly"] == 1
     assert result["excluded"] == {"inputMismatch": 1}
     assert result["versions"] == []
+
+
+def test_source_reconstruction_is_distinct_from_what_was_seen_at_execution():
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    row = dict(
+        action="open",
+        side="long",
+        evidence="open",
+        matches=1,
+        closed_ms=int(at.timestamp() * 1000) + 100,
+        filled_at=at,
+        received=at.isoformat(),
+        decided=(at + timedelta(milliseconds=500)).isoformat(),
+        simulated=(at + timedelta(seconds=2)).isoformat(),
+        price=101,
+        source_price=100,
+        size=2,
+        request="3",
+        skipped_reason=None,
+    )
+    result = metrics(
+        [
+            row,
+            dict(row, action="add", matches=2, evidence=None, price=None, request="bad"),
+            dict(row, action="close", ratio="1", price=99, request="2"),
+            dict(row, action="skip", skipped_reason="source_lifecycle_unknown", received=None),
+            dict(row, action="skip", skipped_reason="source_position_already_closed"),
+        ]
+    )
+    assert result["late"] == result["classified"] == result["verifiedOpen"] == 1
+    assert result["entries"] == 2 and result["closedEvidence"] == 0
+    assert result["prevented"] == result["uncertain"] == result["partial"] == 1
+    assert result["requested"] == result["priced"] == 2 and result["executed"] == 3
+    assert result["shortfallUsd"] == 4 and result["flatP95Ms"] == 2000
+    assert result["timed"] == 4 and result["p99Ms"] == 500
+    assert metrics([dict(row, side="short")])["shortfallUsd"] == -2
+
+
+def test_shared_market_counts_matched_account_parts_and_known_exposure_only():
+    base = dict(
+        source_wallet="a",
+        sequence_index=0,
+        engine="v1",
+        filled_at=datetime(2026, 1, 1, tzinfo=UTC),
+        coin="BTC",
+        side="long",
+        source_price=100,
+        source_size=1,
+        category="policy",
+        batch=None,
+        turn=None,
+        action="skip",
+        skipped_reason="paper_market_reserved_by_other_source",
+        size=None,
+        standard=True,
+    )
+    control = [dict(base, source_fill_id=str(i)) for i in range(5)]
+    treatment = [dict(r, sharing=True, standard=False) for r in control]
+    for r in treatment[:2]:
+        r.update(action="open", category="executed", size=1, skipped_reason=None)
+    treatment[1].update(shared_gross="240", shared_margin="60")
+    treatment[2].update(skipped_reason="paper_shared_market_requires_cross")
+    treatment[3].update(skipped_reason="paper_market_held_on_opposite_side")
+    treatment[4].update(engine="v2")
+    (result,) = compare(control, treatment)["sharedMarket"]
+    assert result == dict(
+        account="B",
+        engine="v1",
+        reserved=4,
+        increases=2,
+        isolated=1,
+        opposite=1,
+        measured=1,
+        peakGrossUsd=240,
+        peakMarginUsd=60,
+    )
+    assert compare(treatment, control)["sharedMarket"][0]["account"] == "A"

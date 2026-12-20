@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -17,6 +17,7 @@ from app.services.decision_history import canonical, digest
 from app.services.decision_study import millis, number
 from app.services.paper_trading_service import change_locked_account_enabled, lock_paper_account
 from app.services.ranking_study import Row
+from app.services.research_evidence import evidence
 from app.services.research_review import ENGINEERING, PRIMARY, RULES, TOTAL, stage
 from app.services.study_observer import clock
 
@@ -25,7 +26,9 @@ PAIRS = {"B": paired_study.ROUNDING, "C24": paired_study.RETAINED, "C72": paired
 
 def unavailable(settings: Settings) -> str | None:
     if not settings.research_trials_enabled:
-        return "Research trials are disabled. Use a dedicated research installation."
+        return (
+            "Trial registration is disabled. Paper accounts and quality reports remain available."
+        )
     if (
         settings.live_trading_enabled
         or not settings.paper_trading_enabled
@@ -154,6 +157,45 @@ async def finish(
     audit(session, trial)
 
 
+def pair_summary(kind: str, report: Row) -> Row | None:
+    if kind not in PAIRS or not report:
+        return None
+    role = "waiting" if kind == "B" else "timeout"
+    candidate = report.get(role) or {}
+    control = report.get("control") or {}
+    tested = bool(candidate.get("waitedForMinimum" if kind == "B" else "forcedExecutions"))
+    metrics = {}
+    for name, account in (("control", control), ("candidate", candidate)):
+        execution = account.get("execution") or {}
+        metrics[name] = {
+            "turnover": execution.get("turnover"),
+            "fees": (account.get("reconciliation") or {}).get("fees"),
+            "maxDrawdown": (account.get("curve") or {}).get("maxDrawdown"),
+            "excess": account.get("executedExcessUsd"),
+            "unfilled": account.get("unfilledAtCutoff"),
+            "retained": account.get("retainedNotionalHoursUsd"),
+        }
+    return {
+        "observed": tested,
+        "matched": (report.get("sourceParts") or {}).get("matched"),
+        **metrics,
+        **{
+            k: candidate.get(k)
+            for k in (
+                "forcedExecutions",
+                "forcedCompletions",
+                "overdueSamples",
+                "maxExitDelaySeconds",
+                "waitedForMinimum",
+                "enteredAfterWaiting",
+                "unfilledAfterWaiting",
+            )
+        },
+        "forcedFeesUsd": candidate.get("forcedFeesUsd") if tested else None,
+        "forcedShortfallUsd": candidate.get("forcedShortfallUsd") if tested else None,
+    }
+
+
 def public(trial: ResearchTrial) -> Row:
     p, state = trial.protocol, trial.progress
     pair = p["kind"] in PAIRS
@@ -178,7 +220,10 @@ def public(trial: ResearchTrial) -> Row:
         "due": state["due"],
         "end": state.get("end"),
         "closed": sum(row["closed"] for i, row in enumerate(history) if stage(i) == "validation"),
-        "result": {k: v for k, v in trial.result.items() if k != "report"}
+        "result": {
+            **{k: v for k, v in trial.result.items() if k != "report"},
+            "pair": pair_summary(p["kind"], trial.result.get("report", {})),
+        }
         if trial.result
         else None,
     }
@@ -192,27 +237,31 @@ async def dashboard(session: AsyncSession, settings: Settings) -> Row:
     for trial in trials:
         item = public(trial)
         if trial.status == "running" and trial.protocol["kind"] in PAIRS:
-            samples = []
-            for spec in trial.protocol["accounts"].values():
-                point = PaperAttributionPoint
-                at = await session.scalar(
-                    select(point.observed_at)
-                    .where(
-                        point.account_key == spec["key"],
-                        point.balance_epoch == spec["epoch"],
-                        point.observed_at >= datetime.fromisoformat(trial.protocol["pairStart"]),
-                        point.observed_at
-                        <= datetime.fromtimestamp(trial.progress["end"] / 1000, UTC),
-                    )
-                    .order_by(point.observed_at.desc())
-                    .limit(1)
+            point = PaperAttributionPoint
+            accounts = [
+                (spec["key"], spec["epoch"]) for spec in trial.protocol["accounts"].values()
+            ]
+            first = datetime.fromisoformat(trial.protocol["pairStart"])
+            at = await session.scalar(
+                select(point.observed_at)
+                .where(
+                    tuple_(point.account_key, point.balance_epoch).in_(accounts),
+                    point.observed_at.between(
+                        first, datetime.fromtimestamp(trial.progress["end"] / 1000, UTC)
+                    ),
+                    (point.observed_at == first) | point.boundary.is_(False),
+                    point.state["equity"].astext.is_not(None),
                 )
-                if at:
-                    samples.append(millis(at))
-            item["observed"] = min(samples) if len(samples) == 2 else None
+                .group_by(point.observed_at)
+                .having(func.count(func.distinct(point.account_key)) == 2)
+                .order_by(point.observed_at.desc())
+                .limit(1)
+            )
+            item["observed"] = millis(at) if at else None
         results.append(item)
     return {
         "blocked": unavailable(settings),
+        "evidence": await evidence(session, settings),
         "trials": results,
         "engineering": ENGINEERING,
         "parityGaps": [gap.key for gap in current_parity_gaps()],

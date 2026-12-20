@@ -1,6 +1,7 @@
 """Only simulated data and the isolated integration database are used here."""
 
 import asyncio
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -14,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.dependencies import db_session
 from app.api.routes_research import router
 from app.core.config import get_settings
-from app.db.models import AuditLog, PaperTradingAccount, ResearchRecord, ResearchTrial
+from app.db.models import (
+    AuditLog,
+    PaperAttributionPoint,
+    PaperTradingAccount,
+    ResearchRecord,
+    ResearchTrial,
+)
 from app.services.copy_policy import COPY_ENGINE_VERSION, copy_policy_fingerprint
 from app.services.ranking_study import WEEK
 from app.services.research_review import TOTAL
@@ -74,6 +81,8 @@ async def test_guardrails_and_idempotent_pair_cancellation(integration_sessionma
         assert (await api.post(path, json=request("A"))).status_code == 409
         assert (await api.post(path, json=data | {"kind": "C72"})).status_code == 409
         listing = (await api.get(path)).json()
+        assert listing["evidence"]["members"] == 0 and listing["evidence"]["issues"]
+        assert listing["evidence"]["apiHistory"] and not listing["evidence"]["live"]
         assert not listing["liveEligible"] and listing["trials"] == [row]
         end = path + "/" + row["id"] + "/cancel"
         assert (await api.post(end)).json()["status"] == "cancelled"
@@ -87,6 +96,29 @@ async def test_guardrails_and_idempotent_pair_cancellation(integration_sessionma
             select(AuditLog.action).where(AuditLog.action.like("research.%"))
         )
         assert sorted(events) == ["research.cancelled", "research.running"]
+
+
+async def test_dashboard_only_claims_an_aligned_mark_for_both_accounts(integration_sessionmaker):
+    settings = enabled()
+    async with integration_sessionmaker.begin() as session:
+        trial = await start(session, settings, uuid4(), "C72", Decimal(30))
+        at = datetime.fromisoformat(trial.protocol["pairStart"])
+        for i, spec in enumerate(trial.protocol["accounts"].values()):
+            for minute in [5, 10 + i, 20]:
+                session.add(
+                    PaperAttributionPoint(
+                        account_key=spec["key"],
+                        balance_epoch=spec["epoch"],
+                        observed_at=at + timedelta(minutes=minute),
+                        boundary=False,
+                        state={"equity": None if i and minute == 20 else "1000"},
+                    )
+                )
+    async with client(integration_sessionmaker, settings) as api:
+        report = (await api.get("/research/trials")).json()
+        assert report["trials"][0]["observed"] == int(
+            (at + timedelta(minutes=5)).timestamp() * 1000
+        )
 
 
 async def test_missing_evidence_stops_the_enrolled_pair_only(integration_sessionmaker, monkeypatch):

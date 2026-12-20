@@ -9,6 +9,25 @@ Check the network, available public API capacity, storage and clock
 synchronization. Confirm a fresh score generation and selection frame before
 enrollment. The default installation keeps the register read-only.
 
+**Research data in this database** shows the API flags and the evidence
+written by the workers. The check compares the latest score run with its
+declared membership count, verifies its age against two scoring intervals,
+and checks the next selection's timing, policy, environment, fingerprint,
+activation and member links. Older runs without a count are unverified.
+Recent coverage uses at most the newest 500 events from the past day.
+Storage includes indexes on score generations, members, selection frames,
+execution events, attribution and trial records. Check available disk
+space and backup capacity separately. The panel neither enables collection
+nor starts a trial. Use **Data quality** for existing account comparisons.
+
+The page reads the application's current database. Comparing accounts and
+inspecting data collection require neither a separate server nor a new
+registration. For a registered pair the same workers process two more
+accounts, and history collection affects all accounts. Daily snapshots
+cannot establish what a worker knew when it acted. See the
+[deployment precautions](deployment.md#controlled-trials-upgrade) before
+changing either switch during an existing experiment.
+
 Choose one comparison and an absolute review budget in USD for $1,000 of
 simulated starting equity. The budget is an evaluation threshold. Existing
 risk controls still apply. Confirm the comparison and its account effects.
@@ -36,6 +55,16 @@ B and C create and enable two fresh paper accounts in one transaction.
 Follow both account links and check the last common sampling time. These
 are seven-day diagnostics using the existing paired report and its coverage,
 execution, cash and funding checks. One pair can never qualify for review.
+The form opens on C24. Use fresh pairs for C72 and B afterwards. The
+common sample time requires a marked value for both enrolled accounts at
+the same timestamp and balance epochs. A failed valuation cannot advance it.
+Expand each completed pair to compare matched parts, fees, turnover,
+drawdown and unfilled openings. B also reports waiting outcomes and excess
+size. C reports notional-hours, forced exits, their costs and the largest
+delay beyond the deadline. Without a real wait or a timeout execution
+the corresponding rule is untested. An overdue sample alone documents
+delay but cannot establish execution cost. New reports with no qualifying
+event are incomplete. Stored historical verdicts are preserved.
 The review compares the largest marked dollar decline from a prior peak
 with the declared budget. The dashboard stops entries for the original
 account activations on completion, cancellation or recorded failure.
@@ -43,6 +72,61 @@ Existing positions continue to follow exit rules. Check them manually.
 Check any changed account separately. A stopped API cannot enforce the end
 of a study, and disabling the feature pauses the scheduler. Cancel a run
 before disabling it. The standalone CLI still leaves its accounts running.
+
+## Local collection rehearsal
+
+From the repository root with the integration dependencies and Docker
+running, use the disposable Compose database.
+
+```powershell
+.\infra\run-integration-tests.ps1 -ResearchRehearsal
+```
+
+The rehearsal runs with history off and on. It uses 133 synthetic wallets,
+deterministic ranks, one selected source, a simulated market and nine paper
+accounts. It checks score and selection links, a copied opening, recorded
+depth, funding settlement from a prepared hourly input and marked equity.
+It never registers a trial. Measurements cover five scoring and allocation
+passes after a warmup, index-inclusive growth of the three generation and
+selection tables, and the last of nine decisions on one fill. The timed
+custom-format dump of the small test database includes Docker invocation
+and compression. Output is discarded. This does not measure archive writes,
+public API requests, worker contention or recovery time on the VPS.
+
+## Offline capacity replay
+
+Run from `backend`. No database, worker, trading credentials or network
+access are required. The fixture contains synthetic depth.
+
+```powershell
+python -m app.cli.capacity tests/fixtures/capacity-synthetic.json
+python -m app.cli.capacity tests/fixtures/capacity-synthetic.json --cap-usd 1000
+```
+
+Use the [fixture](../backend/tests/fixtures/capacity-synthetic.json) as
+the input schema. For recorded data preserve the decision arrival time
+(`at`), contemporaneous mark, mid, lot precision, fee rate, minimum,
+leverage and limit slippage. Each `book` uses the captured paper depth
+format with exchange milliseconds, receipt time and ordered price/size
+pairs. Keep the file private. The evidence label is a statement by the
+supplier. Do not label reconstructed or generated depth as recorded.
+
+The comparison takes one isolated position on one market, starting flat,
+with target entry notional equal to the capital tier before an optional
+cap. It reuses the order precision, IOC and isolated liquidation functions.
+Each tier has its own depth. Equal exchange times reuse only the remainder.
+A newer book restores available depth. Supply one opening followed by
+mark observations and explicit full-exit attempts, including retries.
+A mark can trigger liquidation. Time to flat starts at the first attempted
+exit, including a forced one. Unfilled openings and outstanding residuals
+have no time to flat. Net marked PnL includes both sides' fees and any
+open residual at the final mark.
+
+The replay rejects stale, future, conflicting and crossed books and tapes
+crossing an hourly funding boundary. It assumes constant leverage limits
+and no tier changes. The input hash stays fixed across size caps. This
+measures sensitivity to capacity on the supplied arrivals. It cannot
+determine future market impact or simulate a whole trading account.
 
 ## Forward comparisons
 

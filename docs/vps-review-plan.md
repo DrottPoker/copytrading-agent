@@ -162,8 +162,87 @@ in that check had source activity recorded. Do not extrapolate current
 membership into earlier intervals. Check coverage again after new samples
 accumulate.
 
-Full-window execution metrics and tested operator notifications remain
-in step 7. Research isolation and paired studies follow in steps 8 and 9.
+After deploying `1d3fd77` on December 20, all seven cash balances
+reconciled. At 03:01:48 UTC the first four routine samples per account
+all included selection exposure, with no missing valuations or unknown
+memberships. These 28 samples cannot establish weekly coverage. There
+were no new copy decisions since the 02:42 UTC worker restart.
+
+All 32 exposures across nine markets at 03:00 UTC had timely oracles,
+payments and matching cash events. The 207 older gaps remained. The
+one-minute warning precedes normal settlement here. The first rate
+request is eligible at 60 seconds. The settling pass began at 67.04 s
+and committed at 74.47 s. The rate batch took 6.29 s, market inputs
+0.75 s and the write transaction 0.37 s. Do not attribute this transient
+overdue count to missing observations.
+
+The [quality view](development.md#research-data-quality) now groups
+execution and funding by engine and path for the selected period. It
+flags truncated decision samples. System health reports recent execution
+separately. External notification delivery is deferred.
+
+### Existing research page and database
+
+The [controlled trials page](controlled-trials.md) checks data collection
+in the connected database, including when registration is disabled.
+At the check the VPS had seven paper accounts, no score generations,
+selection frames or registered trials and no order books among the last
+1,000 execution events. Both research flags and live trading were off.
+Continue existing comparisons under Data quality. A registered paper
+pair requires new observations and two fresh accounts.
+
+The VPS had 133 enabled sources, two vCPUs, about 3.8 GiB of RAM,
+swap in use and about 27 GB available on disk. At 02:53 UTC the worker
+heartbeats reported combined API weight of 1,120 in the last minute
+and a rolling average of about 709 per minute against a configured
+shared budget of 1,100. At 03:01:48 UTC the last minute was 430 and
+the 15-minute average was 1,043.5. No throttling was reported. Two
+samples cannot establish sustained headroom or a quota violation.
+
+In the [local rehearsal](controlled-trials.md#local-collection-rehearsal)
+all nine accounts copied the opening, settled funding and produced a
+valuation. All nine decisions had clocks, with books on all nine when
+history was enabled and none when disabled.
+
+| Synthetic measurement | History off | History on |
+|---|---:|---:|
+| Median score and selection pass (ms) | 200.0 | 233.1 |
+| History tables per pass, including indexes (bytes) | 0 | 330,957 |
+| Last decision on one opening (ms) | 133.4 | 131.7 |
+| Disposable test database dump (ms) | 370.1 | 383.1 |
+
+At one pass per ten minutes for 21 days, 3,024 such passes would add
+about 0.93 GiB for these three tables alone. Allow another copy for
+restore, the existing database of about 6.2 GiB and its growth, order
+books, event and trial tables, backups, temporary files and WAL. The
+fixture has sparse source history and fixed ranks. One local run cannot
+estimate VPS backup duration, additional public API use or production
+latency. Keep registration disabled during the current measurements.
+
+The separate seven-account burst test with history off gave p95 of
+1.29 seconds for 100 signals and 6.04 seconds for 500. The overload
+case still exceeds the two-second target.
+
+### Paired diagnostics and capacity
+
+In the seven-day check, four standard accounts provided 120 matches
+where the standard account skipped a reserved market. Counting each
+matched experimental part once left 44 parts. The shared-market account
+increased exposure on 24, encountered 13 opposite-side and three isolated
+margin conflicts and had four other outcomes. This cannot establish a
+return difference. Combined margin and gross exposure require new fills.
+
+The [offline replay](controlled-trials.md#offline-capacity-replay) used
+synthetic depth. The USD 250 and 1,000 tiers closed on the first attempt.
+The USD 2,000 tier needed a new book and closed after one second. At
+USD 10,000 only 40 of 100 units entered and 18 remained open. With a
+USD 1,000 size cap all four closed on the first attempt. These results
+only describe the fixture. They cannot justify a production size cap.
+
+C24 is the first proposed comparison, followed by C72 and B. Registration,
+representative load checks, a complete P0 observation week and all three
+seven-day windows remain outstanding. No research or trading switches
+were changed on the VPS.
 
 ## What the review established
 

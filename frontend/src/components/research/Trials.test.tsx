@@ -44,6 +44,22 @@ it("requires a loss budget and explicit confirmation before starting a paper pai
   expect(fetcher.mock.calls.every(([url]) => url.endsWith("/research/trials"))).toBe(true);
 });
 
+it("shows missing collection on the existing research page without starting a trial", async () => {
+  const evidence = {
+    apiHistory: false, apiTrials: false, live: false, accountsEnabled: true,
+    members: 0, selected: 0, linked: 0, activated: 0, decisions: 20, clocks: 12, books: 0,
+    historyBytes: 12345, databaseBytes: 45678, issues: ["No selection recorded"],
+  };
+  const fetcher = vi.fn(async () => Response.json({ ...dashboard, evidence, blocked: "Disabled" }));
+  show(fetcher);
+  expect(await screen.findByText(/No selection recorded/)).toBeVisible();
+  expect(screen.getByText(/12 of 20 decisions with clocks/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "Data quality" })).toHaveAttribute("href", "/research/quality");
+  expect(screen.getByRole("combobox")).toHaveValue("C24");
+  expect(screen.getByRole("button", { name: "Start trial" })).toBeDisabled();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("requires confirmation to cancel and keeps the outcome in the register", async () => {
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") return Response.json({});
@@ -54,6 +70,19 @@ it("requires confirmation to cancel and keeps the outcome in the register", asyn
   expect(fetcher).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "End trial" }));
   await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url.endsWith("/research/trials/fake-id/cancel"))).toBe(true));
+});
+
+it("keeps an overdue sample distinct from a measured timeout cost", async () => {
+  const pair = { observed: false, matched: 4, forcedExecutions: 0, forcedCompletions: 0,
+    overdueSamples: 2, control: { retained: "500" }, candidate: { retained: "450" } };
+  const result = { verdict: "incomplete", reasons: [], pair };
+  show(vi.fn(async () => Response.json({ ...dashboard,
+    trials: [{ ...trial, kind: "C72", status: "complete", result }] })));
+  fireEvent.click(await screen.findByText(/#1 · Retained positions/));
+  expect(screen.getByText(/Rule untested/)).toBeVisible();
+  fireEvent.click(screen.getByText(/Pair details · 4 matched parts/));
+  expect(screen.getByText(/Overdue samples 2/)).toBeVisible();
+  expect(screen.queryByText(/Shortfall/)).toBeNull();
 });
 
 it("keeps historical decisions visible when enrollment is disabled", async () => {

@@ -4,9 +4,10 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Badge, buttonClass, Callout, Panel, Spinner, Stat, StatStrip } from "@/components/ui/primitives";
-import { formatDateTime, formatPercent } from "@/lib/format";
+import { formatDateTime, formatPercent, formatUsd } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
 
+import { Execution, type ExecutionReport } from "./Execution";
 import { ExposureDetails, type AccountExposure } from "./Exposure";
 
 type Counts = Record<string, number>;
@@ -14,7 +15,7 @@ type Metrics = {
   parts: number; signals: number; days: number; sources: number; counts: Counts;
   unknownPath: number; p95Ms: number | null; timed: number; realtime: number;
 };
-type Account = Metrics & AccountExposure & {
+type Account = Metrics & AccountExposure & ExecutionReport & {
   key: string; since: string; blocked: boolean; valuationIssue: string | null;
   closes: number; closeDays: number; excluded: number; truncated: boolean; funding: Counts;
   firstMark: string | null; lastMark: string | null; returnPct: number | null; drawdownPct: number | null;
@@ -23,6 +24,8 @@ type Account = Metrics & AccountExposure & {
 };
 type Pair = {
   shared: number; leftOnly: number; rightOnly: number; excluded: Counts;
+  sharedMarket?: { account: string; engine: string; reserved: number; increases: number;
+    opposite: number; isolated: number; measured: number; peakGrossUsd: string | null; peakMarginUsd: string | null }[];
   versions: { engine: string; matched: number; different?: number; leftExecuted?: number;
     leftEarlier?: number; rightEarlier?: number; rightExecuted?: number; leftTechnical?: number; rightTechnical?: number }[];
 };
@@ -69,6 +72,9 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
     a.exposure !== undefined && (!a.exposure?.latest || a.exposure.gaps || a.exposure.latest.unknownCount > 0) && "Incomplete exposure data",
     (a.pendingExits ?? 0) > 0 && "Pending exits",
     a.exitOnly && "Exit only",
+    a.execution?.some(g => g.closedEvidence > 0) && "Increased after confirmed close",
+    a.execution?.some(g => g.late > 0) && "Late increases",
+    a.execution?.some(g => g.classified < g.entries) && "Incomplete source reconstruction",
   ].filter(Boolean);
   return (
     <Panel title={label} description={`From ${formatDateTime(a.since)} · Current balance period`}
@@ -89,6 +95,7 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
         <Stat label="Full closes" value={a.closes} sub={`${a.closeDays} UTC days with closes`} />
       </StatStrip>
       <ExposureDetails account={a} />
+      <Execution execution={a.execution} fundingOrigins={a.fundingOrigins} />
       <div className="space-y-2 p-3.5 text-xs text-fg-3">
         {a.firstMark && a.lastMark && <p>Equity samples from {formatDateTime(a.firstMark)} to {formatDateTime(a.lastMark)}</p>}
         {due > 0 && <p>Missing oracle {f.missingOracle ?? 0} · Missing rate {f.missingRate ?? 0}. Counts can overlap.</p>}
@@ -127,6 +134,17 @@ function Comparison({ pair }: { pair: Pair }) {
           </tr>)}</tbody>
         </table>
       </div> : <p className="p-3.5 text-sm">No comparable decisions in this window.</p>}
+      {pair.sharedMarket?.map(g => (
+        <section key={g.account + g.engine} className="space-y-1.5 border-t border-line p-3.5 text-xs text-fg-3">
+          <h3 className="font-semibold text-fg">Shared market · {g.account} · {g.engine}</h3>
+          <p>Of {g.reserved} parts blocked by market reservation on the standard account, {g.increases} increased exposure on {g.account}.</p>
+          <p>Opposite side {g.opposite} · Isolated margin {g.isolated} · Other outcomes {g.reserved - g.increases - g.opposite - g.isolated}</p>
+          <p>Combined exposure measured on {g.measured} of {g.increases} increases.
+            {g.measured > 0 && ` Peak gross ${formatUsd(g.peakGrossUsd)} · Peak margin ${formatUsd(g.peakMarginUsd)}.`}
+          </p>
+          <p>Account state and other rules can differ. These counts do not measure profitability.</p>
+        </section>
+      ))}
       <p className="p-3.5 text-xs text-fg-3">Excluded from matching · Unknown version {excluded.unknownVersion ?? 0} · Different versions {excluded.differentVersion ?? 0} · Conflicting inputs {excluded.inputMismatch ?? 0}</p>
     </Panel>
   );

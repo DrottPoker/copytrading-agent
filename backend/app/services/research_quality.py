@@ -16,14 +16,20 @@ from app.db.models import PaperFundingHour as Hour
 from app.db.models import PaperTradingAccount as Account
 from app.services.copy_outcomes import (
     BLOCKED_SKIP_REASONS,
+    ENTRY_FILL_ACTIONS,
     MANUAL_CLOSE_FILL_ID_PREFIX,
     MISSED_SKIP_REASONS,
     NOTHING_TO_COPY_SKIP_REASONS,
     RECOVERY_CLOSE_FILL_ID_PREFIX,
     TIME_LIMIT_CLOSE_FILL_ID_PREFIX,
 )
-from app.services.paper_experiments import account_experiment_rules
+from app.services.paper_experiments import (
+    EXPERIMENT_POLICY_PREFIX,
+    SHARE_CROSS_MARKET,
+    account_experiment_rules,
+)
 from app.services.paper_performance_service import equity_max_drawdown
+from app.services.research_execution import elapsed, execution_report, positive, timestamp
 from app.services.research_exposure import risk_report
 
 type Row = dict[str, Any]
@@ -59,14 +65,7 @@ def category(action: str, reason: str | None) -> str:
 def latency(row: Row) -> float | None:
     if row["path"] != "realtime":
         return None
-    try:
-        start = datetime.fromisoformat(row["received"])
-        end = datetime.fromisoformat(row["decided"])
-        if start.tzinfo and end.tzinfo and end >= start:
-            return (end - start).total_seconds() * 1000
-    except ValueError, TypeError, OverflowError:
-        pass
-    return None
+    return elapsed(timestamp(row["received"]), timestamp(row["decided"]))
 
 
 def summary(rows: list[Row]) -> Row:
@@ -85,6 +84,25 @@ def summary(rows: list[Row]) -> Row:
     }
 
 
+def market_comparison(rows: list[Row]) -> Row:
+    entries = [r for r in rows if r["action"] in ENTRY_FILL_ACTIONS]
+    exposure = [
+        (gross, margin)
+        for r in entries
+        if (gross := positive(r.get("shared_gross")))
+        and (margin := positive(r.get("shared_margin")))
+    ]
+    return {
+        "reserved": len(rows),
+        "increases": len(entries),
+        "opposite": sum(r["skipped_reason"] == "paper_market_held_on_opposite_side" for r in rows),
+        "isolated": sum(r["skipped_reason"] == "paper_shared_market_requires_cross" for r in rows),
+        "measured": len(exposure),
+        "peakGrossUsd": max((gross for gross, _ in exposure), default=None),
+        "peakMarginUsd": max((margin for _, margin in exposure), default=None),
+    }
+
+
 def compare(left: list[Row], right: list[Row]) -> Row:
     def index(rows: list[Row]) -> dict[tuple[str, str, int], Row]:
         return {(r["source_wallet"], r["source_fill_id"], r["sequence_index"]): r for r in rows}
@@ -93,6 +111,7 @@ def compare(left: list[Row], right: list[Row]) -> Row:
     common = a.keys() & b.keys()
     excluded: Counter[str] = Counter()
     groups: dict[str, Counter[str]] = {}
+    sharing: dict[tuple[str, str], list[Row]] = {}
     for key in common:
         x, y = a[key], b[key]
         if not x["engine"] or not y["engine"]:
@@ -106,6 +125,16 @@ def compare(left: list[Row], right: list[Row]) -> Row:
         else:
             group = groups.setdefault(x["engine"], Counter())
             group["matched"] += 1
+            for name, candidate, control in (("A", x, y), ("B", y, x)):
+                if (
+                    candidate.get("sharing") is True
+                    and control.get("standard")
+                    and control["skipped_reason"] == "paper_market_reserved_by_other_source"
+                    and all(
+                        candidate[k] is not None for k in ("side", "source_price", "source_size")
+                    )
+                ):
+                    sharing.setdefault((name, x["engine"]), []).append(candidate)
             first, second = x["turn"], y["turn"]
             if (
                 x["batch"]
@@ -131,6 +160,10 @@ def compare(left: list[Row], right: list[Row]) -> Row:
         "rightOnly": len(b) - len(common),
         "excluded": dict(excluded),
         "versions": [{"engine": v, **groups[v]} for v in sorted(groups)],
+        "sharedMarket": [
+            {"account": name, "engine": engine, **market_comparison(items)}
+            for (name, engine), items in sorted(sharing.items())
+        ],
     }
 
 
@@ -140,6 +173,15 @@ async def decisions(
     payload = Fill.raw_payload
     query = (
         select(
+            Fill.id,
+            Fill.price,
+            CopyPolicy.settings[EXPERIMENT_POLICY_PREFIX + SHARE_CROSS_MARKET].label("sharing"),
+            payload[("sharedMarket", "grossUsd")].astext.label("shared_gross"),
+            payload[("sharedMarket", "marginUsd")].astext.label("shared_margin"),
+            payload["requestedSize"].astext.label("request"),
+            payload["sourceCloseRatio"].astext.label("ratio"),
+            payload[("trace", "simulatedAt")].astext.label("simulated"),
+            payload[("diagnostics", "sourceCheck", "status")].astext.label("evidence"),
             Fill.source_wallet,
             Fill.source_fill_id,
             Fill.sequence_index,
@@ -209,15 +251,22 @@ async def account_report(
         since = max(since, account.balance_reset_at)
     raw = await decisions(session, account, since, now)
     rows = []
+    attempts = []
+    standard = account_experiment_rules(account) is None
     versions: dict[str | None, list[Row]] = {}
     reasons: Counter[str] = Counter()
     for r in raw[:LIMIT]:
-        if r["source_fill_id"].startswith(SYNTHETIC) or r["action"] == "liquidation":
-            continue
         engine = r["version"] or r["policy_engine"]
         if r["version"] and r["policy_engine"] and r["version"] != r["policy_engine"]:
             engine = None
         r["engine"] = engine
+        r["standard"] = standard
+        if r["source_fill_id"].startswith("ioc-retry:"):
+            attempts.append(r)
+            continue
+        if r["source_fill_id"].startswith(SYNTHETIC) or r["action"] == "liquidation":
+            continue
+        attempts.append(r)
         r["category"] = category(r["action"], r["skipped_reason"])
         if r["category"] in {"technical", "unknown"}:
             reason = r["skipped_reason"] or "unclassified"
@@ -246,6 +295,7 @@ async def account_report(
         "closeDays": len({r["filled_at"].astimezone(UTC).date() for r in closes}),
         "excluded": min(len(raw), LIMIT) - len(rows),
         "funding": await funding(session, account, since, now),
+        **await execution_report(session, account, attempts, since, now),
         "returnPct": float(points[-1][1] / points[0][1] - 1) if measured else None,
         "drawdownPct": float(equity_max_drawdown(points).max_drawdown_pct or 0)
         if measured
