@@ -1,4 +1,6 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -9,9 +11,11 @@ from app.db.models import LiveCopyWork, RealtimeExecutionInbox, WalletFill
 from app.services.realtime_execution_inbox_service import (
     claim_next_realtime_execution,
     complete_realtime_execution,
+    renew_realtime_execution,
     retry_realtime_execution,
 )
 from app.services.realtime_fill_service import StoredRealtimeFills, store_realtime_fills
+from app.workers import monitor_worker as worker
 
 pytestmark = pytest.mark.integration
 
@@ -257,3 +261,164 @@ async def test_realtime_inbox_retry_does_not_starve_newer_work_and_stale_claim_r
         before["_claimed_at"]
     )
     assert "_claimed_at" not in reclaimed.stored.inserted_rows[0]
+    for owner in ("dead-worker", "worker-1"):
+        assert not await renew_realtime_execution(
+            integration_sessionmaker, inbox_id=first.inbox_id, owner=owner
+        )
+        assert not await complete_realtime_execution(
+            integration_sessionmaker, inbox_id=first.inbox_id, owner=owner
+        )
+        assert not await retry_realtime_execution(
+            integration_sessionmaker,
+            inbox_id=first.inbox_id,
+            owner=owner,
+            attempt_count=1,
+            error="stale",
+            retry_base_seconds=1,
+        )
+    assert await renew_realtime_execution(
+        integration_sessionmaker, inbox_id=first.inbox_id, owner="worker-2"
+    )
+    assert await complete_realtime_execution(
+        integration_sessionmaker, inbox_id=first.inbox_id, owner="worker-2"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ready_exits_get_bounded_priority_across_wallets_only(integration_sessionmaker):
+    now = datetime.now(UTC)
+    opening = {
+        "tid": "open",
+        "coin": "BTC",
+        "side": "B",
+        "dir": "Open Long",
+        "px": "100",
+        "sz": "1",
+        "startPosition": "0",
+        "time": int(now.timestamp() * 1000),
+    }
+    closing = dict(opening, tid="close", side="A", dir="Close Long", startPosition="1")
+    oldest, same, other = ("0x" + n * 40 for n in "123")
+    async with integration_sessionmaker() as session:
+        for i, (wallet, fill) in enumerate(
+            [(oldest, opening), (same, opening), (same, closing), (other, closing)]
+        ):
+            stored = await store_realtime_fills(
+                session, wallet_address=wallet, fills=[fill], is_snapshot=False
+            )
+            item = await session.get(RealtimeExecutionInbox, UUID(stored.inbox_id))
+            item.available_at = now - timedelta(seconds=3 if not i else 1 - i / 10)
+            await session.commit()
+
+    order = []
+    for _ in range(4):
+        claim = await claim_next_realtime_execution(
+            integration_sessionmaker, owner="worker", claim_timeout_seconds=60, retry_base_seconds=1
+        )
+        assert claim is not None
+        order.append(
+            (claim.stored.wallet_address, claim.stored.rows_for_execution[0]["externalFillId"])
+        )
+        assert await complete_realtime_execution(
+            integration_sessionmaker, inbox_id=claim.inbox_id, owner="worker"
+        )
+    assert order == [(oldest, "open"), (other, "close"), (same, "open"), (same, "close")]
+
+
+@pytest.mark.asyncio
+async def test_locked_or_deferred_snapshot_keeps_its_place(integration_sessionmaker):
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        head = RealtimeExecutionInbox(
+            wallet_address="0xsource",
+            payload=dict(inbox_payload("snapshot"), isSnapshot=True),
+            created_at=now,
+        )
+        session.add_all(
+            [
+                head,
+                RealtimeExecutionInbox(
+                    wallet_address="0xsource",
+                    payload=inbox_payload("later"),
+                    created_at=now + timedelta(seconds=1),
+                ),
+            ]
+        )
+        await session.commit()
+
+        async def claim(allow_snapshots=True):
+            return await claim_next_realtime_execution(
+                integration_sessionmaker,
+                owner="another-worker",
+                claim_timeout_seconds=60,
+                retry_base_seconds=1,
+                allow_snapshots=allow_snapshots,
+            )
+
+        assert await claim(False) is None
+        await session.refresh(head, with_for_update=True)
+        assert await claim() is None
+        await session.commit()
+        first = await claim()
+        assert first.inbox_id == head.id
+        assert await claim() is None
+
+
+@pytest.mark.asyncio
+async def test_slow_snapshot_does_not_hold_an_independent_exit(
+    integration_sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, third = ("0x" + n * 40 for n in "123")
+    started, release, exited = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    processed = []
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        for i, (wallet, snapshot) in enumerate(
+            [(first, True), (first, False), (third, True), (second, False)]
+        ):
+            session.add(
+                RealtimeExecutionInbox(
+                    wallet_address=wallet,
+                    payload=dict(
+                        inbox_payload(f"fill-{i}"), walletAddress=wallet, isSnapshot=snapshot
+                    ),
+                    created_at=now + timedelta(microseconds=i),
+                )
+            )
+        await session.commit()
+
+    async def process(item: StoredRealtimeFills, **kwargs: object) -> None:
+        if item.wallet_address == first and item.is_snapshot:
+            started.set()
+            await release.wait()
+        processed.append((item.wallet_address, item.is_snapshot))
+        if item.wallet_address == second:
+            exited.set()
+
+    monkeypatch.setattr(worker, "process_stored_realtime_fills", process)
+    stop = asyncio.Event()
+    stop.set()
+    task = asyncio.create_task(
+        worker.run_realtime_execution_loop(
+            execution_queue=asyncio.Queue(maxsize=1),
+            sessionmaker=integration_sessionmaker,
+            redis=object(),
+            stop_event=stop,
+            intake_closed_event=stop,
+            settings=SimpleNamespace(),
+            price_cache=None,
+            runtime=worker.WorkerRuntimeState(role="trading", capabilities=("trading",)),
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        await asyncio.wait_for(exited.wait(), 2)
+        assert processed == [(second, False)]
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 5)
+    assert processed[:2] == [(second, False), (first, True)]
+    assert set(processed[2:]) == {(first, False), (third, True)}
+    assert len(processed) == 4
+    async with integration_sessionmaker() as session:
+        assert await session.scalar(select(func.count()).select_from(RealtimeExecutionInbox)) == 0

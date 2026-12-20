@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from time import monotonic_ns
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -13,6 +14,7 @@ from app.db.models import PaperFundingExposure as Exposure
 from app.db.models import PaperFundingHour as Hour
 from app.db.models import PaperPosition, PaperRiskQuote, PaperTradingAccount
 from app.integrations.hyperliquid_client import HyperliquidClient
+from app.services.market_price_cache import dex_from_coin
 from app.services.risk_quotes import RiskQuote, number
 
 logger = logging.getLogger(__name__)
@@ -142,18 +144,30 @@ async def stage_hours(
 
 
 async def fetch_rates(
-    client: HyperliquidClient, due: dict[str, datetime]
+    client: HyperliquidClient, due: dict[str, datetime], *, log_requests: bool = False
 ) -> dict[str, dict[datetime, Decimal]]:
     limit = asyncio.Semaphore(6)
 
     async def history(coin: str) -> dict[datetime, Decimal]:
+        queued = monotonic_ns()
         try:
             async with limit:
+                started = monotonic_ns()
+                requested_at = datetime.now(UTC)
                 rows = await client.funding_history(
                     coin=coin, start_time_ms=int(due[coin].timestamp() * 1000)
                 )
-        except Exception:
-            logger.warning("Funding unavailable for %s", coin)
+                received_at = datetime.now(UTC)
+                elapsed = (monotonic_ns() - started) / 1e6
+        except Exception as exc:
+            logger.warning(
+                "Funding unavailable for %s boundary=%s dex=%s error=%s elapsed_ms=%.1f",
+                coin,
+                due[coin],
+                dex_from_coin(coin) or "default",
+                type(exc).__name__,
+                (monotonic_ns() - queued) / 1e6,
+            )
             return {}
         rates = {}
         for row in rows:
@@ -166,6 +180,18 @@ async def fetch_rates(
             rate = number(row.get("fundingRate"), positive=False)
             if at.minute == 0 and rate is not None:
                 rates[at.replace(second=0, microsecond=0)] = rate
+        if log_requests:
+            logger.info(
+                "Funding history boundary=%s dex=%s requested=%s received=%s "
+                "queue_ms=%.1f request_ms=%.1f published=%s",
+                due[coin],
+                dex_from_coin(coin) or "default",
+                requested_at,
+                received_at,
+                (started - queued) / 1e6,
+                elapsed,
+                due[coin] in rates,
+            )
         return rates
 
     batches = await asyncio.gather(*(history(c) for c in due))

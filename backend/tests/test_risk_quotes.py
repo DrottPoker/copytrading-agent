@@ -40,6 +40,30 @@ async def test_missing_btc_refreshes_once_for_concurrent_requests(initial):
     assert all(result["BTC"].mark == 100 for result in results)
 
 
+async def test_concurrent_quote_failures_share_one_request_and_allow_an_immediate_retry():
+    class Client:
+        calls = 0
+
+        async def meta_and_asset_ctxs(self, *, dex):
+            self.calls += 1
+            await asyncio.sleep(0)
+            if self.calls == 2:
+                raise TimeoutError
+            return [
+                {"universe": [{"name": "ETH"}, {"name": "BTC"}]},
+                [{"markPx": "10"}, {"markPx": "100" if self.calls > 2 else None}],
+            ]
+
+    cache, client = QuoteCache(), Client()
+    await cache.fetch(client, {"ETH"}, 10)
+    failures = await asyncio.gather(*(cache.fetch(client, {"BTC"}, 10) for _ in range(7)))
+    assert failures == [{}] * 7 and client.calls == 2
+    assert (await cache.fetch(client, {"ETH"}, 10))["ETH"].mark == 10
+    assert client.calls == 2
+    assert (await cache.fetch(client, {"BTC"}, 10))["BTC"].mark == 100
+    assert client.calls == 3
+
+
 def test_dex_identity_and_independent_prices():
     meta = {"collateralToken": 0, "universe": [{"name": "xyz:A", "maxLeverage": 20}]}
     ctx = {"midPx": "105", "markPx": "NaN", "oraclePx": "104", "funding": "-0.01"}

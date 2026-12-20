@@ -19,6 +19,7 @@ from app.services.realtime_execution_inbox_service import (
 )
 from app.services.realtime_fill_service import store_realtime_fills
 
+from . import test_concurrent_copy as concurrent
 from .test_paper_copy_activation import (
     SOURCE,
     STARTED_AT,
@@ -218,3 +219,42 @@ async def test_stored_exit_burst(integration_sessionmaker):
     assert calls <= 6 * count + 50
     assert sum(r.action == "close" for r in rows) == 7
     assert sum(r.size for r in rows) == count * 7
+
+
+@pytest.mark.parametrize("count", [44, 440])
+async def test_mixed_inbox_burst(integration_sessionmaker, monkeypatch, count):
+    sessions = integration_sessionmaker
+    await concurrent.prepare(sessions, monkeypatch, count)
+    async with sessions() as session:
+        engine = session.get_bind()
+    calls = 0
+
+    def capture(*args):
+        nonlocal calls
+        calls += 1
+
+    event.listen(engine, "before_cursor_execute", capture)
+    start = perf_counter()
+    try:
+        await concurrent.ingest(sessions, count)
+        await concurrent.drain(sessions)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    elapsed = perf_counter() - start
+    rows = await concurrent.verify(sessions, count)
+    print(f" mixed={count} elapsed={elapsed:.3f}s sql={calls}")
+    for kind, group in (
+        ("all", rows),
+        ("increase", [r for r in rows if r.action == "open"]),
+        ("exit", [r for r in rows if r.action in {"close", "reduce"}]),
+    ):
+        delays = []
+        for row in group:
+            trace = row.raw_payload["trace"]
+            at = datetime.fromisoformat(trace["decidedAt"])
+            received = datetime.fromisoformat(trace["firstReceivedAt"])
+            delays.append((at - received).total_seconds() * 1000)
+        print(
+            f" mixed={count} kind={kind} n={len(delays)} p50={percentile(delays, 0.5)}ms"
+            f" p95={percentile(delays, 0.95)}ms p99={percentile(delays, 0.99)}ms"
+        )

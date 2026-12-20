@@ -4,12 +4,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, case, delete, or_, select, tuple_, update
+from sqlalchemy.orm import aliased
 
 from app.db.models import RealtimeExecutionInbox
 from app.services.realtime_fill_service import StoredRealtimeFills
 
 logger = logging.getLogger(__name__)
+EXIT_ADVANCE = timedelta(seconds=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,13 +27,44 @@ async def claim_next_realtime_execution(
     owner: str,
     claim_timeout_seconds: int,
     retry_base_seconds: int,
+    allow_snapshots: bool = True,
+    busy_wallets: tuple[str, ...] = (),
 ) -> ClaimedRealtimeExecution | None:
     now = datetime.now(UTC)
     stale_before = now - timedelta(seconds=claim_timeout_seconds)
+    item = RealtimeExecutionInbox
+    other = aliased(RealtimeExecutionInbox)
+    # A locked head or a snapshot waiting for capacity still precedes later
+    # work for its source. A retry in backoff yields to ready work as before.
+    blocked = (
+        select(other.id)
+        .where(
+            other.wallet_address == item.wallet_address,
+            other.id != item.id,
+            or_(
+                and_(other.status == "processing", other.claimed_at > stale_before),
+                and_(
+                    or_(other.status == "processing", other.available_at <= now),
+                    tuple_(other.available_at, other.created_at, other.id)
+                    < tuple_(item.available_at, item.created_at, item.id),
+                ),
+            ),
+        )
+        .exists()
+    )
+    query = select(item).where(~blocked)
+    if not allow_snapshots:
+        query = query.where(item.payload["isSnapshot"].as_string().is_distinct_from("true"))
+    if busy_wallets:
+        query = query.where(item.wallet_address.not_in(busy_wallets))
+    # Rank only eligible source heads. A retry never runs before available_at.
+    priority = case(
+        (item.payload["hasExit"].as_string() == "true", item.available_at - EXIT_ADVANCE),
+        else_=item.available_at,
+    )
     async with sessionmaker() as session:
         inbox = await session.scalar(
-            select(RealtimeExecutionInbox)
-            .where(
+            query.where(
                 or_(
                     and_(
                         RealtimeExecutionInbox.status == "pending",
@@ -47,6 +80,7 @@ async def claim_next_realtime_execution(
                 )
             )
             .order_by(
+                priority,
                 RealtimeExecutionInbox.available_at.asc(),
                 RealtimeExecutionInbox.created_at.asc(),
                 RealtimeExecutionInbox.id.asc(),
@@ -64,6 +98,8 @@ async def claim_next_realtime_execution(
                 inbox_id=str(inbox.id),
                 fallback_observed_at=inbox.created_at,
             )
+            if stored.wallet_address != inbox.wallet_address:
+                raise ValueError("Realtime execution wallet does not match the inbox source.")
         except ValueError as exc:
             inbox.status = "pending"
             inbox.available_at = now + timedelta(
@@ -95,6 +131,21 @@ async def claim_next_realtime_execution(
             stored=stored,
             attempt_count=inbox.attempt_count,
         )
+
+
+async def renew_realtime_execution(sessionmaker: Any, *, inbox_id: UUID, owner: str) -> bool:
+    async with sessionmaker() as session:
+        result = await session.execute(
+            update(RealtimeExecutionInbox)
+            .where(
+                RealtimeExecutionInbox.id == inbox_id,
+                RealtimeExecutionInbox.status == "processing",
+                RealtimeExecutionInbox.claimed_by == owner,
+            )
+            .values(claimed_at=datetime.now(UTC))
+        )
+        await session.commit()
+        return bool(result.rowcount)
 
 
 async def complete_realtime_execution(

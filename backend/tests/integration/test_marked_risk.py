@@ -1,5 +1,6 @@
 """Marked risk and delayed settlement across transactions and restarts."""
 
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
@@ -144,8 +145,10 @@ async def test_missing_dex_mark_blocks_increase_until_repriced(integration_sessi
 
 @pytest.mark.parametrize("captured", [True, False])
 async def test_late_rate_after_resize_and_close_requires_boundary_oracle(
-    integration_sessionmaker, captured
+    integration_sessionmaker, captured, caplog
 ):
+    caplog.set_level(logging.INFO, logger="app.services.paper_funding")
+    caplog.set_level(logging.INFO, logger="app.services.paper_risk_service")
     market = Market()
     async with integration_sessionmaker() as session:
         boundary = (
@@ -179,6 +182,15 @@ async def test_late_rate_after_resize_and_close_requires_boundary_oracle(
             now=boundary + timedelta(minutes=minute),
         )
         assert result.funding_payments == int(minute == 4 and captured)
+    history = [r.message for r in caplog.records if r.message.startswith("Funding history ")]
+    assert len(history) == 2
+    assert "published=False" in history[0] and "published=True" in history[1]
+    assert all("request_ms=" in line and "queue_ms=" in line for line in history)
+    settled = [r.message for r in caplog.records if r.message.startswith("Funding settlement ")]
+    assert len(settled) == 2 and "payments=0 " in settled[0]
+    assert f"payments={int(captured)} " in settled[1]
+    assert all("committed=" in line and "risk_transaction_ms=" in line for line in settled)
+    assert all("dex=default " in line and sim.SOURCE not in line for line in history + settled)
     async with integration_sessionmaker() as session:
         exposure = await session.scalar(
             select(PaperFundingExposure).where(PaperFundingExposure.boundary == boundary)

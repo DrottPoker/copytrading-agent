@@ -9,10 +9,12 @@ key order before positions and refreshes both, as the copy engine does.
 """
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from time import monotonic_ns
 from typing import Any
 
 from sqlalchemy import delete, func, select, true
@@ -56,7 +58,7 @@ from app.services.market_fees import (
     MarketFeeTerms,
     paper_fee_usd,
 )
-from app.services.market_price_cache import MarketPriceCache
+from app.services.market_price_cache import MarketPriceCache, dex_from_coin
 from app.services.paper_attribution import sample
 from app.services.paper_execution_simulator import (
     OrderBook,
@@ -952,7 +954,7 @@ async def apply_paper_funding(
     rates: dict[str, dict[datetime, Decimal]],
     due: dict[str, datetime],
     now: datetime,
-) -> int:
+) -> Counter[tuple[datetime, str]]:
     """Settle only captured boundary inventory. Rates can arrive after a close."""
     accounts = {a.key: a for a in await lock_paper_accounts(session)}
     positions = {p.id: p for p in await lock_paper_positions(session)}
@@ -972,7 +974,7 @@ async def apply_paper_funding(
         .with_for_update(of=exposure)
         .limit(1000)
     )
-    applied = 0
+    applied: Counter[tuple[datetime, str]] = Counter()
     for item, price in rows:
         account = accounts.get(item.account_key)
         if account is None or account.balance_epoch != item.epoch:
@@ -1008,7 +1010,7 @@ async def apply_paper_funding(
             current.funding_usd += amount
             current.released_funding_usd += amount * (1 - item.retained_fraction)
         apply_account_funding(account, amount)
-        applied += 1
+        applied[item.boundary, dex_from_coin(item.coin) or "default"] += 1
     return applied
 
 
@@ -1053,7 +1055,9 @@ async def run_paper_risk_once(
         ]
         await session.commit()
 
-    rates = await fetch_rates(client, due)
+    rate_start = monotonic_ns()
+    rates = await fetch_rates(client, due, log_requests=True)
+    markets_start = monotonic_ns()
     if settings.paper_copy_liquidation_enabled and coins:
         fees = await (fee_schedule or MARKET_FEE_SCHEDULE).terms_for(client, coins)
     else:
@@ -1072,13 +1076,14 @@ async def run_paper_risk_once(
     retain = state.last_snapshot_at is None or resolved_now - state.last_snapshot_at >= timedelta(
         seconds=settings.paper_copy_equity_snapshot_seconds
     )
+    write_start = monotonic_ns()
     async with sessionmaker() as session:
         await lock_paper_accounts(session)
         await store_quotes(session, quotes, ttl, datetime.now(UTC))
-        payments = (
+        settled = (
             await apply_paper_funding(session, rates=rates, due=due, now=resolved_now)
             if settings.paper_copy_funding_enabled
-            else 0
+            else Counter()
         )
         marks = fresh_marks(quotes, ttl)
         snapshots = await record_paper_equity_snapshots(
@@ -1103,6 +1108,25 @@ async def run_paper_risk_once(
                 books=books,
             )
         await session.commit()
+        committed_at = datetime.now(UTC)
+        write_ms = (monotonic_ns() - write_start) / 1e6
+    for boundary, dex in sorted(
+        set(settled) | {(hour, dex_from_coin(coin) or "default") for coin, hour in due.items()}
+    ):
+        logger.info(
+            "Funding settlement boundary=%s dex=%s pass_started=%s committed=%s "
+            "payments=%d rate_batch_ms=%.1f market_inputs_ms=%.1f risk_transaction_ms=%.1f",
+            boundary,
+            dex,
+            resolved_now,
+            committed_at,
+            settled[boundary, dex],
+            (markets_start - rate_start) / 1e6,
+            (write_start - markets_start) / 1e6,
+            write_ms,
+        )
     if retain:
         state.last_snapshot_at = resolved_now
-    return PaperRiskRunResult(liquidated=liquidated, funding_payments=payments, snapshots=snapshots)
+    return PaperRiskRunResult(
+        liquidated=liquidated, funding_payments=settled.total(), snapshots=snapshots
+    )

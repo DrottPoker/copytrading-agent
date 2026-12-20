@@ -619,6 +619,17 @@ Check the trading worker's `paper-funding-observer` status and per-DEX logs
 for sample counts, request failures and latency. Multiple samples can
 cover the same market. A failed sample alone does not imply a missed hour.
 
+The one-minute warning coincides with eligibility for the first history
+lookup. Inspect the next completed risk pass. The stored `checked_at`
+uses the start of that pass. The worker logs one `Funding history`
+result per successful market request with queue time, request duration,
+receipt and whether the requested hour was published. `Funding settlement`
+reports actual commit completion and new payments per boundary and DEX,
+including zero for requested groups without a new payment. Rate batch,
+other market input and risk transaction durations are shared across
+groups on the same pass. Count each pass once for latency. A rate with
+no eligible oracle leaves the payment pending.
+
 Run the following from the backend directory with a configured database.
 The first invocation lists overdue payments grouped by market and boundary.
 The second runs against a separate, restored archive from the same
@@ -862,6 +873,18 @@ existing positions, starting before ingestion and including the durable
 claim. It checks SQL volume, executed size, zero residual debt and flat
 inventory after commit. Exit delays start at the fixture receipt before
 ingestion. The reported duration includes local database work.
+
+The mixed cases ingest one paid ETH opening and either 44 or 440 BTC
+reductions in pages of 44 from an independent source. Both use seven
+identical accounts with 10,000 each and 55 BTC per account at a fixture
+price of 100. Every reduction exceeds the minimum and the initial inventory
+fits the exposure limit. The durable worker starts with no local wakeups.
+Check the three latency groups separately. The test verifies all decisions,
+flat BTC, one ETH position per account and reconciled fees and cash.
+The regular suite also interrupts a worker after commit before acknowledgment,
+replays the claim and checks that an HTTP 429 on marks cannot hold exits
+from an independent source. A failed fetch is shared among concurrent
+waiters on that DEX. A subsequent call can retry immediately.
 
 Use the isolated Compose test database and Redis described above. Run
 `python -m pytest -s tests/integration/test_copy_operations.py` from the backend

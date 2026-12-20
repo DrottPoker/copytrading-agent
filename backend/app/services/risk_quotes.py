@@ -136,6 +136,7 @@ class QuoteCache:
 
     def __init__(self) -> None:
         self.quotes: dict[str, dict[str, RiskQuote]] = {}
+        self.failures: dict[str, int] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.indices: dict[str, int] = {}
         self.index_lock = asyncio.Lock()
@@ -167,6 +168,7 @@ class QuoteCache:
 
         async def batch(dex: str) -> dict[str, RiskQuote]:
             previous = self.quotes.get(dex)
+            failures = self.failures.get(dex, 0)
             async with self.locks.setdefault(dex, asyncio.Lock()):
                 start = datetime.now(UTC)
                 cached = self.quotes.get(dex)
@@ -180,6 +182,10 @@ class QuoteCache:
                     for coin in dexes[dex]
                 ):
                     return cached
+                # Another waiter already attempted this refresh. A new call
+                # can retry immediately without evicting other fresh marks.
+                if self.failures.get(dex, 0) != failures:
+                    return {}
                 try:
                     data = await client.meta_and_asset_ctxs(dex=dex or None)
                     result = parse_contexts(
@@ -190,6 +196,7 @@ class QuoteCache:
                         requested_at=start,
                     )
                 except Exception:
+                    self.failures[dex] = failures + 1
                     logger.warning("Risk quotes unavailable for dex=%s", dex or "default")
                     return {}
                 self.quotes[dex] = result
