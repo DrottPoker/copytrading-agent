@@ -49,6 +49,21 @@ progress before collecting another observation.
 | D | Capped groups and equal weights | Worst weekly return |
 | E | Shrunk return and low cost, $1,000 tier | Mean weekly net return |
 
+## Evidence before selection
+
+With decision history enabled, each generation stores counts and positive
+net source gains from reconstructed positions closed strictly before the
+scoring cutoff. Trials compares the active set and the other eligible sources
+on the latest verified selection. Only matching scores, run IDs and synced
+fill revisions contribute. The table shows timed sources, timed closures and
+the share of timed gains from positions held at most ten seconds. Missing
+histories remain in the source denominator. No positive gains means an
+undefined share. These descriptive measures never enter scoring.
+
+Empty slots use the configured target at scoring. Changes in membership
+compare consecutive recorded selections under the same network, policy and
+engine. Older generations have no duration summary. No backfill is attempted.
+
 ## Paper pairs
 
 B and C create and enable two fresh paper accounts in one transaction.

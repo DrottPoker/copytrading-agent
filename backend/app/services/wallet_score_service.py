@@ -22,7 +22,7 @@ from app.schemas.score import (
     WalletScoreRunResponse,
 )
 from app.schemas.wallet import normalize_wallet_address
-from app.services.decision_history import append_score_run
+from app.services.decision_history import append_score_run, holding_evidence
 from app.services.hyperliquid_account_mode import normalize_user_abstraction
 from app.services.job_lock_service import job_lock
 from app.services.live_order_submission import live_copy_allocation_equity
@@ -327,9 +327,11 @@ async def _recalculate_wallet_scores(
     captured_fees: dict[str, MarketFeeTerms] | None = (
         {} if resolved_settings.decision_history_enabled else None
     )
+    holdings: dict[str, dict[str, Any]] = {}
     metrics = await load_wallet_score_metrics(
         session,
         captured_fees=captured_fees,
+        captured_holdings=holdings if captured_fees is not None else None,
         settings=resolved_settings,
         now=now,
         include_disabled=include_disabled,
@@ -412,6 +414,7 @@ async def _recalculate_wallet_scores(
             metrics=metrics,
             scores=records,
             fee_terms=captured_fees,
+            holdings=holdings,
             include_disabled=include_disabled,
         )
     if records:
@@ -641,6 +644,7 @@ async def load_wallet_score_metrics(
     session: AsyncSession,
     *,
     captured_fees: dict[str, MarketFeeTerms] | None = None,
+    captured_holdings: dict[str, dict[str, Any]] | None = None,
     settings: Settings,
     now: datetime,
     include_disabled: bool,
@@ -848,6 +852,10 @@ async def load_wallet_score_metrics(
         include_disabled=include_disabled,
         wallet_address=wallet_address,
     )
+    if captured_holdings is not None:
+        cutoff_ms = timestamp_ms(now)
+        for address, trades in reconstructed_trades.items():
+            captured_holdings[address] = holding_evidence(trades, cutoff_ms)
     reconstructed_metrics = await metrics_with_copy_cost(
         [
             metrics_with_reconstructed_trades(

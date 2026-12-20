@@ -801,6 +801,13 @@ async def test_history_records_exact_generations_and_preserves_selection(
         assert summary["members"] == 3
         assert summary["linked"] == summary["selected"] == summary["activated"] == 1
         assert summary["historyBytes"] > 0 and WALLET not in str(summary)
+        snapshot = summary["selection"]
+        assert snapshot["eligible"] == 2 and snapshot["slots"] == 1
+        assert snapshot["churn"] is None
+        for side in ("active", "unselected"):
+            group = snapshot[side]
+            assert group["covered"] == group["timed"] == group["wallets"] == 1
+            assert group["within10s"] == 0 and group["positiveShare"] == 0
         kwargs = dict(horizon=timedelta(days=1), interval=300, controls=1, seed=13)
         with pytest.raises(ValueError, match="earlier selection"):
             await freeze_study(session, start=frame.observed_at, **kwargs)
@@ -833,6 +840,9 @@ async def test_history_records_exact_generations_and_preserves_selection(
         await session.commit()
         latest = await session.scalar(select(SelectionFrame).order_by(SelectionFrame.id.desc()))
         assert latest.state["endedSources"] == {WALLET: "disabled"}
+        changed = (await evidence(session, settings))["selection"]
+        assert changed["churn"]["entered"] == changed["churn"]["left"] == 1
+        assert changed["unselected"]["positiveShare"] is None
         assert await freeze_study(session, start=start, **kwargs) == frozen
 
         async def sample(client, header, since, coins):

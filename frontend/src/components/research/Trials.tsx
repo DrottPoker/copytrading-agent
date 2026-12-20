@@ -78,7 +78,43 @@ type Dashboard = {
   now: number;
 };
 
+type SelectionGroup = {
+  wallets: number; covered: number; closed: number; timed: number; within10s: number; positiveShare: number | null;
+};
+type Selection = {
+  windowDays: number; slots: number; eligible: number;
+  active: SelectionGroup; unselected: SelectionGroup;
+  churn: { entered: number; left: number; previous: string } | null;
+};
+
+function SelectionEvidence({ data }: { data: Selection }) {
+  const { active, slots, churn } = data;
+  return (
+    <div className="space-y-2 border-t border-line pt-3">
+      <h3 className="text-sm font-medium text-fg">Before selection · {data.windowDays} days</h3>
+      <p>{data.eligible} eligible sources · {Math.max(0, slots - active.wallets)} of {slots} slots empty · {churn
+        ? `${churn.entered} joined and ${churn.left} left since ${formatDateTime(churn.previous)}`
+        : "No comparable prior selection"}</p>
+      <div className="overflow-auto">
+        <table className="data-table">
+          <thead><tr><th>Group</th><th>Sources with timing</th><th>Timed closures</th><th>Within 10 s</th><th>Share of gains within 10 s</th></tr></thead>
+          <tbody>{(["active", "unselected"] as const).map(key => {
+            const row = data[key];
+            return <tr key={key}><td>{key === "active" ? "Selected" : "Eligible, unselected"}</td>
+              <td>{row.covered} / {row.wallets}</td><td>{row.timed} / {row.closed}</td>
+              <td>{row.timed ? row.within10s : "Unavailable"}</td>
+              <td>{row.positiveShare == null ? "Unavailable" : formatPercent(row.positiveShare)}</td></tr>;
+          })}</tbody>
+        </table>
+      </div>
+      <p>Only synchronized histories from the same score run count. Gains include profitable timed source trades only.
+        Small samples and gaps limit comparisons. These figures do not affect selection.</p>
+    </div>
+  );
+}
+
 type Evidence = {
+  selection?: Selection | null;
   apiHistory: boolean; apiTrials: boolean; live: boolean; accountsEnabled: boolean;
   scoredAt: string | null; selectedAt: string | null; members: number;
   selected: number; activated: number; linked: number; issues: string[];
@@ -99,6 +135,8 @@ function TrialEvidence({ data }: { data: Evidence }) {
           <div><dt>History storage</dt><dd className="text-sm text-fg">{formatBytes(data.historyBytes)}</dd>{formatBytes(data.databaseBytes)} database total</div>
         </dl>
         {data.issues.length > 0 && <p className="text-warning">{data.issues.join(" · ")}</p>}
+        {data.selection ? <SelectionEvidence data={data.selection} /> :
+          <p>Comparing selected and unselected sources requires a matching selection with recorded trade durations.</p>}
         <p>Check worker settings, API capacity and backup space before enrollment. Daily scores cannot reconstruct missing selection history.</p>
       </div>
     </Panel>

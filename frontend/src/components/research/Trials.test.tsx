@@ -60,6 +60,20 @@ it("shows missing collection on the existing research page without starting a tr
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it("separates unavailable controls from measured short trades before selection", async () => {
+  const selection = {
+    eligible: 5, slots: 2, windowDays: 30,
+    churn: { entered: 1, left: 1, previous: "2026-01-01T00:00:00Z" },
+    active: { wallets: 1, covered: 1, timed: 4, closed: 4, within10s: 2, positiveShare: 0.25 },
+    unselected: { wallets: 4, covered: 0, timed: 0, closed: 0, within10s: 0, positiveShare: null },
+  };
+  const evidence = { selection, issues: [], historyBytes: 123, databaseBytes: 456 };
+  show(vi.fn(async () => Response.json({ ...dashboard, evidence })));
+  expect(await screen.findByText(/1 of 2 slots empty · 1 joined and 1 left/)).toBeVisible();
+  expect(screen.getByText("25.0%")).toBeVisible();
+  expect(screen.getByText("Eligible, unselected").closest("tr")).toHaveTextContent(/0 \/ 4.*Unavailable/);
+});
+
 it("requires confirmation to cancel and keeps the outcome in the register", async () => {
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") return Response.json({});
