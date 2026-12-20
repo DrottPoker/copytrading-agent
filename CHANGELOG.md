@@ -6,6 +6,13 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Risk marks
+
+Engine `2026-12-20.3` refreshes incomplete market data for paper
+entries and checks held markets again after waiting for account locks.
+Record quote times on valuation gaps, the source check on skipped live
+decisions and the outcome of hourly oracle writes.
+
 ### Paper recovery
 
 Engine `2026-12-20.2` wakes paper recovery for pending realtime exits

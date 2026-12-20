@@ -1773,6 +1773,13 @@ position snapshots store Hyperliquid `positionValue` in
 
 ### Shared Copy Decisions
 
+Risk quote cache hits require fresh marks for the requested markets on
+each DEX. Concurrent readers share a refresh. On entry-only paper pages
+the first locked read checks the actual held markets again. A missing or
+stale mark can trigger one refresh outside the locks, followed by a new
+locked read. Incomplete valuations still block increases. Mixed pages
+do not delay exits for an extra attempt to find missing marks.
+
 After a realtime paper batch commits a partial or retryable exit, the
 worker wakes the existing recovery loop once per source. Repeated wakeups
 coalesce. Recovery still checks the original position, residual size and
@@ -1799,8 +1806,10 @@ still require reconciliation. No exchange request runs under these locks.
 Paper records `diagnostics.sourceCheck` with the observed status, UTC time,
 row count, truncation flag and hashed references. A proven close records
 `source_position_already_closed` as a policy skip. Inconclusive evidence
-records `source_lifecycle_unknown` as a technical miss. Dispatch evidence
-uses `dispatchSourceCheck`. Older records cannot establish visibility.
+records `source_lifecycle_unknown` as a technical miss. Live stores the
+same evidence in `executionTrace.sourceCheck` on skipped decisions and
+intents. Dispatch evidence uses `dispatchSourceCheck`. Older records
+cannot establish visibility.
 The [copy audit](audit-measurements.md#reproduce-the-december-20-entry-check)
 compares these checks to reconstructed positions separately.
 
@@ -1901,6 +1910,10 @@ and `paper_risk_service.py` applies them to stored paper state.
   deadline. The observer tests freshness at receipt and writes only hourly
   oracle observations. Risk and entry samples remain eligible. The latest
   eligible observation wins until the rate is checked or recorded.
+  Logs include scheduled and actual starts, held-market discovery time,
+  per-DEX requests, receipts, rejection reasons and storage duration.
+  A valid sample can leave the row unchanged if a newer observation or
+  a rate check won the race. Only committed changes count as written.
   The observer takes no account locks and never creates payments. The
   existing risk pass owns settlement. API outages, timeouts, worker downtime
   and positions opened after the last sample can still leave gaps.

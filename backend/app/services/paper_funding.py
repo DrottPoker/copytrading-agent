@@ -64,15 +64,15 @@ def observation_boundary(q: RiskQuote) -> datetime | None:
     return boundary
 
 
-async def store_oracle(session: AsyncSession, q: RiskQuote) -> None:
+async def store_oracle(session: AsyncSession, q: RiskQuote) -> bool:
     boundary = observation_boundary(q)
     if boundary is None:
-        return
+        return False
     observed = q.source_at or q.received_at
     quote = insert(Hour).values(
         coin=q.coin, boundary=boundary, oracle=q.oracle, observed_at=observed
     )
-    await session.execute(
+    written = await session.scalar(
         quote.on_conflict_do_update(
             index_elements=["coin", "boundary"],
             set_={"oracle": q.oracle, "observed_at": observed},
@@ -81,8 +81,9 @@ async def store_oracle(session: AsyncSession, q: RiskQuote) -> None:
                 Hour.rate.is_(None),
                 or_(Hour.observed_at.is_(None), Hour.observed_at < observed),
             ),
-        )
+        ).returning(Hour.coin)
     )
+    return written is not None
 
 
 async def stage_hours(

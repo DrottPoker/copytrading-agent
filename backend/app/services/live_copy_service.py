@@ -3043,7 +3043,12 @@ async def apply_live_open_part(
     fill = dict(fill)
     check = await check_committed_source(session, allocation.source_wallet, fill, part)
     if check.reason:
-        raise LiveCopyPartTerminal(live_decision_reason(check.reason))
+        return await skip(
+            live_decision_reason(check.reason),
+            limit_price=limit_price,
+            decision_context=sizing_context,
+            sized=True,
+        )
     if decision_expired(fill, settings):
         return await skip(
             "live_decision_deadline_exceeded",

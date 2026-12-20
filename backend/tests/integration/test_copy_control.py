@@ -203,6 +203,11 @@ async def test_entry_checks_the_last_visible_source_close(
             assert row.skipped_reason == expected
             assert reason == f"live_{expected}"
             assert check["status"] == ("closed" if visibility == "committed" else "unknown")
+            skipped = (await session.scalars(select(TradingOrder))).one()
+            assert skipped.order_type == "skip" and skipped.requested_size == 0
+            live_check = skipped.raw_payload["executionTrace"]["sourceCheck"]
+            for key in ("status", "candidate", "through", "rows", "truncated"):
+                assert live_check[key] == check[key]
             assert not intents and row.fee_usd == 0
             assert await session.scalar(select(PaperPosition)) is None
             assert await session.scalar(select(PaperBookDepth)) is None

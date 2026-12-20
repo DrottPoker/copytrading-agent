@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -40,8 +41,9 @@ class Client:
 
 
 async def test_independent_observer_only_updates_newer_unchecked_held_hours(
-    integration_sessionmaker, monkeypatch
+    integration_sessionmaker, monkeypatch, caplog
 ):
+    caplog.set_level(logging.INFO, logger=observer.__name__)
     sessions = integration_sessionmaker
     async with sessions() as session:
         await sim.seed(session, sim.position(), sim.position(coin="xyz:ABC"))
@@ -51,6 +53,9 @@ async def test_independent_observer_only_updates_newer_unchecked_held_hours(
         Clock.current = HOUR - timedelta(seconds=seconds)
         client.price = price
         await observer.observe_markets(sessions, client, HOUR, 2)
+    assert caplog.text.count("written=1 unchanged=0") == 2
+    assert caplog.text.count("written=0 unchanged=1") == 1
+    assert caplog.text.count("dex=xyz error=TimeoutError stage=request") == 3
     async with sessions.begin() as session:
         hour = (await session.scalars(select(PaperFundingHour))).one()
         assert hour.coin == "BTC" and hour.oracle == 12
@@ -62,6 +67,30 @@ async def test_independent_observer_only_updates_newer_unchecked_held_hours(
     await observer.observe_markets(sessions, client, HOUR, 2)
     async with sessions() as session:
         assert await session.scalar(select(PaperFundingHour.oracle)) == 12
+    assert caplog.text.count("written=0 unchanged=1") == 2
+
+
+async def test_observer_reports_missing_oracles_and_missed_windows(
+    integration_sessionmaker, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger=observer.__name__)
+    async with integration_sessionmaker() as session:
+        await sim.seed(session, sim.position())
+    monkeypatch.setattr(observer, "datetime", Clock)
+    client = Client()
+    client.price = "NaN"
+    Clock.current = HOUR - timedelta(seconds=5)
+    await observer.observe_markets(
+        integration_sessionmaker, client, HOUR, 2, scheduled=HOUR - timedelta(seconds=6)
+    )
+    assert "lag_ms=1000.0 held=1" in caplog.text
+    assert "missing_oracle" in caplog.text
+    Clock.current = HOUR
+    client.price = "12"
+    await observer.observe_markets(integration_sessionmaker, client, HOUR, 2)
+    assert "Funding outside window" in caplog.text
+    async with integration_sessionmaker() as session:
+        assert await session.scalar(select(PaperFundingHour)) is None
 
 
 async def test_overdue_report_and_archive_require_matching_market_hour(integration_sessionmaker):
