@@ -24,6 +24,7 @@ from app.services.copy_outcomes import (
 )
 from app.services.paper_experiments import account_experiment_rules
 from app.services.paper_performance_service import equity_max_drawdown
+from app.services.research_execution import elapsed, execution_report, timestamp
 from app.services.research_exposure import risk_report
 
 type Row = dict[str, Any]
@@ -59,14 +60,7 @@ def category(action: str, reason: str | None) -> str:
 def latency(row: Row) -> float | None:
     if row["path"] != "realtime":
         return None
-    try:
-        start = datetime.fromisoformat(row["received"])
-        end = datetime.fromisoformat(row["decided"])
-        if start.tzinfo and end.tzinfo and end >= start:
-            return (end - start).total_seconds() * 1000
-    except ValueError, TypeError, OverflowError:
-        pass
-    return None
+    return elapsed(timestamp(row["received"]), timestamp(row["decided"]))
 
 
 def summary(rows: list[Row]) -> Row:
@@ -140,6 +134,12 @@ async def decisions(
     payload = Fill.raw_payload
     query = (
         select(
+            Fill.id,
+            Fill.price,
+            payload["requestedSize"].astext.label("request"),
+            payload["sourceCloseRatio"].astext.label("ratio"),
+            payload[("trace", "simulatedAt")].astext.label("simulated"),
+            payload[("diagnostics", "sourceCheck", "status")].astext.label("evidence"),
             Fill.source_wallet,
             Fill.source_fill_id,
             Fill.sequence_index,
@@ -209,15 +209,20 @@ async def account_report(
         since = max(since, account.balance_reset_at)
     raw = await decisions(session, account, since, now)
     rows = []
+    attempts = []
     versions: dict[str | None, list[Row]] = {}
     reasons: Counter[str] = Counter()
     for r in raw[:LIMIT]:
-        if r["source_fill_id"].startswith(SYNTHETIC) or r["action"] == "liquidation":
-            continue
         engine = r["version"] or r["policy_engine"]
         if r["version"] and r["policy_engine"] and r["version"] != r["policy_engine"]:
             engine = None
         r["engine"] = engine
+        if r["source_fill_id"].startswith("ioc-retry:"):
+            attempts.append(r)
+            continue
+        if r["source_fill_id"].startswith(SYNTHETIC) or r["action"] == "liquidation":
+            continue
+        attempts.append(r)
         r["category"] = category(r["action"], r["skipped_reason"])
         if r["category"] in {"technical", "unknown"}:
             reason = r["skipped_reason"] or "unclassified"
@@ -246,6 +251,7 @@ async def account_report(
         "closeDays": len({r["filled_at"].astimezone(UTC).date() for r in closes}),
         "excluded": min(len(raw), LIMIT) - len(rows),
         "funding": await funding(session, account, since, now),
+        **await execution_report(session, account, attempts, since, now),
         "returnPct": float(points[-1][1] / points[0][1] - 1) if measured else None,
         "drawdownPct": float(equity_max_drawdown(points).max_drawdown_pct or 0)
         if measured

@@ -164,6 +164,7 @@ async def test_burst_and_reconnect(integration_sessionmaker: Sessions, count: in
         assert {row.action for row in rows} == {"skip"}
         health = await load_copy_health(session, settings(), datetime.now(UTC))
         assert health.realtime.samples == min(3 * count, 1000)
+        assert health.event_limit_reached == (3 * count > 1000)
         assert health.realtime.invalid == health.unclassified == 0
     traces = [row.raw_payload["trace"] for row in rows]
     delays = sorted(

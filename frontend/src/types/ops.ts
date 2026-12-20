@@ -193,9 +193,17 @@ export type OpsDecisionLatency = {
   samples: number;
   invalid: number;
   p95Ms: number | null;
+  p50Ms?: number | null;
+  p99Ms?: number | null;
 };
 
 export type OpsCopyHealth = {
+  closedSkips?: number;
+  uncertainSkips?: number;
+  valuationSkips?: number;
+  fundingOverdue?: number;
+  ledgerBlocks?: number;
+  eventLimitReached?: boolean;
   realtime: OpsDecisionLatency;
   recovery: OpsDecisionLatency;
   retries: OpsDecisionLatency;

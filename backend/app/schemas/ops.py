@@ -200,9 +200,17 @@ class OpsDecisionLatency(CamelModel):
     samples: int
     invalid: int
     p95_ms: float | None
+    p50_ms: float | None = None
+    p99_ms: float | None = None
 
 
 class OpsCopyHealth(CamelModel):
+    closed_skips: int = 0
+    uncertain_skips: int = 0
+    valuation_skips: int = 0
+    funding_overdue: int = 0
+    ledger_blocks: int = 0
+    event_limit_reached: bool = False
     realtime: OpsDecisionLatency
     recovery: OpsDecisionLatency
     retries: OpsDecisionLatency

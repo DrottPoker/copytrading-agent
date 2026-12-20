@@ -2,20 +2,26 @@
 
 from collections.abc import Iterable
 from datetime import datetime, timedelta
-from math import ceil
 from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import PaperExecutionEvent, PaperPosition, PaperRecoveryCursor
+from app.db.models import (
+    PaperExecutionEvent,
+    PaperFundingExposure,
+    PaperPosition,
+    PaperRecoveryCursor,
+    PaperTradingAccount,
+)
 from app.schemas.ops import OpsCopyHealth, OpsDecisionLatency
 from app.services.paper_recovery import pending_exit_summary
 from app.services.realtime_subscription_state_service import (
     load_realtime_subscription_state,
     realtime_subscription_stale_after_seconds,
 )
+from app.services.research_execution import percentile
 
 EVENT_LIMIT = 1000
 WINDOW = timedelta(minutes=15)
@@ -42,7 +48,9 @@ def decision_latencies(traces: Iterable[Any]) -> tuple[dict[str, OpsDecisionLate
         path: OpsDecisionLatency(
             samples=len(values),
             invalid=invalid[path],
-            p95_ms=round(sorted(values)[ceil(len(values) * 0.95) - 1], 3) if values else None,
+            p50_ms=percentile(values, 0.5),
+            p95_ms=percentile(values, 0.95),
+            p99_ms=percentile(values, 0.99),
         )
         for path, values in groups.items()
     }, unknown
@@ -57,17 +65,52 @@ async def load_copy_health(
     # Limit by indexed id before filtering time. Idle periods must not scan the archive.
     event = PaperExecutionEvent
     latest = (
-        select(event.observed_at, event.data)
+        select(
+            func.row_number().over(order_by=event.id.desc()).label("rank"),
+            event.observed_at,
+            event.data,
+        )
         .order_by(event.id.desc())
-        .limit(EVENT_LIMIT)
+        .limit(EVENT_LIMIT + 1)
         .subquery()
     )
-    traces = await session.scalars(
-        select(latest.c.data["trace"]).where(
-            latest.c.observed_at.between(now - WINDOW, now), latest.c.data.has_key("action")
+    observations = list(
+        await session.execute(
+            select(
+                latest.c.data["trace"],
+                latest.c.data["reason"].astext,
+                latest.c.data.has_key("action"),
+                latest.c.rank,
+            ).where(latest.c.observed_at.between(now - WINDOW, now))
         )
     )
-    latency, unknown = decision_latencies(traces)
+    decisions = [
+        (trace, reason)
+        for trace, reason, action, rank in observations
+        if action and rank <= EVENT_LIMIT
+    ]
+    latency, unknown = decision_latencies(t for t, _ in decisions)
+    reasons = [reason for _, reason in decisions]
+    funding, blocks = (
+        await session.execute(
+            select(
+                select(func.count())
+                .select_from(PaperFundingExposure)
+                .where(
+                    PaperFundingExposure.status.in_(("pending", "captured")),
+                    PaperFundingExposure.boundary <= now - timedelta(minutes=1),
+                )
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(PaperTradingAccount)
+                .where(
+                    PaperTradingAccount.archived_at.is_(None),
+                    PaperTradingAccount.ledger_blocked_at.is_not(None),
+                )
+                .scalar_subquery(),
+            )
+        )
+    ).one()
     subscription = await load_realtime_subscription_state(
         session,
         stale_after_seconds=realtime_subscription_stale_after_seconds(
@@ -102,6 +145,12 @@ async def load_copy_health(
             f"{len(uncovered)} open paper sources have no fresh realtime or polling coverage."
         )
     return OpsCopyHealth(
+        closed_skips=reasons.count("source_position_already_closed"),
+        uncertain_skips=reasons.count("source_lifecycle_unknown"),
+        valuation_skips=reasons.count("paper_valuation_unavailable"),
+        funding_overdue=funding,
+        ledger_blocks=blocks,
+        event_limit_reached=any(row.rank > EVENT_LIMIT for row in observations),
         realtime=latency["realtime"],
         recovery=latency["recovery"],
         retries=latency["retry"],

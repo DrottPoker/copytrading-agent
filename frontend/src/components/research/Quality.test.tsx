@@ -138,6 +138,28 @@ it("links a specific experiment and requests a new window without writing", asyn
   expect(fetcher.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });
 
+it("keeps reconstructed closes distinct from explicit evidence and reports missing denominators", async () => {
+  const execution = [{
+    engine: "v1", path: "recovery", parts: 8, timed: 4, p50Ms: 120, p95Ms: 450, p99Ms: 515,
+    entries: 3, verifiedOpen: 2, classified: 2, late: 1, closedEvidence: 0, prevented: 2, uncertain: 1,
+    fullCloses: 1, flatTimed: 0, flatP95Ms: null, executed: 4, priced: 3, shortfallUsd: "-1.53",
+    partial: 1, requested: 2,
+  }];
+  const fundingOrigins = [{ engine: null, path: "unknown", unresolved: 2, enabled: 6, hours: 1 }];
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...report, accounts: [{ ...account, execution, fundingOrigins }], comparison: null,
+  })));
+  render(<Quality />);
+  expect(await screen.findByText(/1 of 2 classified increases · 1 unknown/)).toBeVisible();
+  expect(screen.getByText(/2 confirmed closed · 1 uncertain/)).toBeVisible();
+  expect(screen.getByText(/2 of 6 unresolved/)).toBeVisible();
+  fireEvent.click(screen.getByText(/v1 · recovery · 8 parts/));
+  expect(screen.getByText(/P50 120 ms · P95 450 ms · P99 515 ms/)).toBeVisible();
+  expect(screen.getByText(/flat P95 · N\/A/)).toBeVisible();
+  expect(screen.getByText(/−\$1.53 · 3 of 4 priced/)).toBeVisible();
+  expect(screen.queryByText(/increases with confirmed closed/)).toBeNull();
+});
+
 it("warns about a capped sample and never compares it", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({
     ...report, accounts: [{ ...account, truncated: true }], comparison: null,

@@ -7,6 +7,7 @@ import { Badge, buttonClass, Callout, Panel, Spinner, Stat, StatStrip } from "@/
 import { formatDateTime, formatPercent } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
 
+import { Execution, type ExecutionReport } from "./Execution";
 import { ExposureDetails, type AccountExposure } from "./Exposure";
 
 type Counts = Record<string, number>;
@@ -14,7 +15,7 @@ type Metrics = {
   parts: number; signals: number; days: number; sources: number; counts: Counts;
   unknownPath: number; p95Ms: number | null; timed: number; realtime: number;
 };
-type Account = Metrics & AccountExposure & {
+type Account = Metrics & AccountExposure & ExecutionReport & {
   key: string; since: string; blocked: boolean; valuationIssue: string | null;
   closes: number; closeDays: number; excluded: number; truncated: boolean; funding: Counts;
   firstMark: string | null; lastMark: string | null; returnPct: number | null; drawdownPct: number | null;
@@ -69,6 +70,9 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
     a.exposure !== undefined && (!a.exposure?.latest || a.exposure.gaps || a.exposure.latest.unknownCount > 0) && "Incomplete exposure data",
     (a.pendingExits ?? 0) > 0 && "Pending exits",
     a.exitOnly && "Exit only",
+    a.execution?.some(g => g.closedEvidence > 0) && "Increased after confirmed close",
+    a.execution?.some(g => g.late > 0) && "Late increases",
+    a.execution?.some(g => g.classified < g.entries) && "Incomplete source reconstruction",
   ].filter(Boolean);
   return (
     <Panel title={label} description={`From ${formatDateTime(a.since)} · Current balance period`}
@@ -89,6 +93,7 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
         <Stat label="Full closes" value={a.closes} sub={`${a.closeDays} UTC days with closes`} />
       </StatStrip>
       <ExposureDetails account={a} />
+      <Execution execution={a.execution} fundingOrigins={a.fundingOrigins} />
       <div className="space-y-2 p-3.5 text-xs text-fg-3">
         {a.firstMark && a.lastMark && <p>Equity samples from {formatDateTime(a.firstMark)} to {formatDateTime(a.lastMark)}</p>}
         {due > 0 && <p>Missing oracle {f.missingOracle ?? 0} · Missing rate {f.missingRate ?? 0}. Counts can overlap.</p>}

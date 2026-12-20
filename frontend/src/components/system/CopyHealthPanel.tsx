@@ -9,7 +9,8 @@ function Delay({ label, data, realtime }: { label: string; data: OpsDecisionLate
       label={label}
       tone={realtime && ms !== null && ms >= 2000 ? "warning" : "neutral"}
       value={ms === null ? "No samples" : `${formatNumber(ms, 1)} ms`}
-      sub={`${formatInteger(data.samples)} measured · ${formatInteger(data.invalid)} invalid`}
+      sub={`${formatInteger(data.samples)} measured · ${formatInteger(data.invalid)} invalid` +
+        (data.p50Ms != null && data.p99Ms != null ? ` · P50 ${formatNumber(data.p50Ms)} ms · P99 ${formatNumber(data.p99Ms)} ms` : "")}
     />
   );
 }
@@ -32,6 +33,14 @@ export function CopyHealthPanel({ health, swap }: { health: OpsCopyHealth; swap?
         Last 15 minutes, up to 1,000 events. Includes skipped decisions per account.
         {" "}{formatInteger(health.unclassified)} without a known path. Realtime target below 2 seconds.
       </p>
+      {health.eventLimitReached && <p className="text-xs text-warning">Event limit reached. Earlier decisions in this window are excluded.</p>}
+      {health.closedSkips !== undefined && <KeyValues items={[
+        { label: "Skipped after confirmed close", value: formatInteger(health.closedSkips) },
+        { label: "Uncertain source history", value: formatInteger(health.uncertainSkips) },
+        { label: "Valuation unavailable", value: formatInteger(health.valuationSkips) },
+        { label: "Overdue funding · all hours", value: formatInteger(health.fundingOverdue) },
+        { label: "Blocked ledgers", value: formatInteger(health.ledgerBlocks) },
+      ]} />}
       <div className="grid gap-4 lg:grid-cols-2">
         <div>
           <SectionLabel>Source coverage</SectionLabel>

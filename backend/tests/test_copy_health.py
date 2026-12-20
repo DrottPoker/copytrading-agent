@@ -26,6 +26,8 @@ def test_latency_splits_recovery_and_flags_missing_or_reversed_clocks() -> None:
         ]
     )
     assert samples["realtime"].p95_ms == 19000
+    assert samples["realtime"].p50_ms == 10000
+    assert samples["realtime"].p99_ms == 20000
     assert samples["realtime"].invalid == 2
     assert samples["recovery"].p95_ms == 85000
     assert samples["retry"].p95_ms is None and samples["retry"].invalid == 1

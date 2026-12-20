@@ -630,6 +630,27 @@ detect signals that never reached the database.
   membership, no more than twice the configured interval apart. No time
   is inferred after the last sample. Check coverage before comparing
   accounts. An uncovered window has no duration or notional-hours estimate.
+- **Execution by engine and path** groups the same bounded sample by
+  engine and recorded path, adding IOC retry rows only to this view.
+  Percentiles use nearest rank over nonnegative intervals with two
+  timezone-aware clocks. Time to flat runs from a full source exit or
+  flip to its simulated full close. Pending, partial, manual and forced
+  exits cannot establish that duration. Retry rows keep the source time.
+  Price shortfall sums signed filled size times execution minus source
+  price. Positive values are costs. The displayed counts show pricing
+  and requested-size coverage separately.
+- The source check records what execution knew. A reconstructed late
+  increase means a unique same-side source trade covering the source
+  timestamp closed before the decision. Missing or ambiguous matches
+  remain unknown. A late observation alone cannot establish that a
+  close was visible in the decision transaction.
+- **Funding by opening engine and path** uses the position's unique
+  opening within the epoch, including openings before the window.
+  Unknown origins stay separate. Each enabled position-hour counts once.
+  The number of affected hourly boundaries can overlap across groups.
+  The System view separately covers the last 15 minutes within the
+  newest 1,000 execution events and shows outstanding funding at least
+  one minute old across all hours. Neither view sends notifications.
 - Matching requires the same source, fill and sequence, agreeing market,
   side, source price, size and time, and the same known engine. Versions
   come from diagnostics or the recorded policy. Conflicting versions are
