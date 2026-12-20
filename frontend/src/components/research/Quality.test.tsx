@@ -29,14 +29,15 @@ const latest = {
 const exposure = { at, latest, gaps: true, coveredHours: 4, sampleHours: 10, outsideHours: 1.5, notionalHours: 900 };
 const result = {
   firstMark: "2026-12-13T15:00:00Z", lastMark: at, partialWindow: false,
-  equityChange: -12, carried: -19, new: 7, unassigned: 0, partial: false,
+  equityChange: -12, netTradingReturn: "-0.012", carried: -19, new: 7, unassigned: 0, partial: false,
   realized: 1, unrealizedChange: -11, fees: 3, funding: 1, external: 0, residual: 0,
 };
 
 it("separates carried losses, new positions and the two accounts' selection coverage", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({
     ...report, accounts: [
-      { ...account, result, exposure, pendingExits: 1, exitOnly: true, exitOnlyReason: "loss_limit" },
+      { ...account, startingBalanceUsd: "1250", result, exposure, pendingExits: 1, exitOnly: true, exitOnlyReason: "loss_limit",
+        valuations: { samples: 9, missing: 2, stale: 2, unmatched: 1 } },
       { ...account, key: "b", result: null, exposure: {
         ...exposure, latest: null, coveredHours: 0, outsideHours: null, notionalHours: null,
       } },
@@ -44,6 +45,10 @@ it("separates carried losses, new positions and the two accounts' selection cove
   })));
   render(<Quality />);
   expect(await screen.findByText("−$19.00")).toBeVisible();
+  expect(screen.getByText("$1,250.00")).toBeVisible();
+  expect(screen.getByText("−1.200%")).toBeVisible();
+  expect(screen.getByText(/2 of 9 samples without equity \(2 stale marks\)/)).toBeVisible();
+  expect(screen.getByText(/Provisional · Excludes cash transfers/)).toBeVisible();
   expect(screen.getByText("+$7.00")).toBeVisible();
   expect(screen.getByText(/2 of 3 positions · 60/)).toBeVisible();
   expect(screen.getByText("Pending exits 1")).toBeVisible();
@@ -142,6 +147,7 @@ it("keeps reconstructed closes distinct from explicit evidence and reports missi
   const execution = [{
     engine: "v1", path: "recovery", parts: 8, timed: 4, p50Ms: 120, p95Ms: 450, p99Ms: 515,
     entries: 3, verifiedOpen: 2, classified: 2, late: 1, closedEvidence: 0, prevented: 2, uncertain: 1,
+    bookEntries: 2, medianDepthUsd: "534.25",
     fullCloses: 1, flatTimed: 0, flatP95Ms: null, executed: 4, priced: 3, shortfallUsd: "-1.53",
     partial: 1, requested: 2,
   }];
@@ -154,6 +160,7 @@ it("keeps reconstructed closes distinct from explicit evidence and reports missi
   expect(screen.getByText(/2 confirmed closed · 1 uncertain/)).toBeVisible();
   expect(screen.getByText(/2 of 6 unresolved/)).toBeVisible();
   fireEvent.click(screen.getByText(/v1 · recovery · 8 parts/));
+  expect(screen.getByText(/Median visible depth · \$534.25 · 2 of 3/)).toBeVisible();
   expect(screen.getByText(/P50 120 ms · P95 450 ms · P99 515 ms/)).toBeVisible();
   expect(screen.getByText(/flat P95 · N\/A/)).toBeVisible();
   expect(screen.getByText(/−\$1.53 · 3 of 4 priced/)).toBeVisible();

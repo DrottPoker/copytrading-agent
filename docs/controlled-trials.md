@@ -49,6 +49,21 @@ progress before collecting another observation.
 | D | Capped groups and equal weights | Worst weekly return |
 | E | Shrunk return and low cost, $1,000 tier | Mean weekly net return |
 
+## Evidence before selection
+
+With decision history enabled, each generation stores counts and positive
+net source gains from reconstructed positions closed strictly before the
+scoring cutoff. Trials compares the active set and the other eligible sources
+on the latest verified selection. Only matching scores, run IDs and synced
+fill revisions contribute. The table shows timed sources, timed closures and
+the share of timed gains from positions held at most ten seconds. Missing
+histories remain in the source denominator. No positive gains means an
+undefined share. These descriptive measures never enter scoring.
+
+Empty slots use the configured target at scoring. Changes in membership
+compare consecutive recorded selections under the same network, policy and
+engine. Older generations have no duration summary. No backfill is attempted.
+
 ## Paper pairs
 
 B and C create and enable two fresh paper accounts in one transaction.
@@ -86,6 +101,8 @@ The rehearsal runs with history off and on. It uses 133 synthetic wallets,
 deterministic ranks, one selected source, a simulated market and nine paper
 accounts. It checks score and selection links, a copied opening, recorded
 depth, funding settlement from a prepared hourly input and marked equity.
+It also checks preselection timing for the selected source and 132 controls,
+then verifies visible depth on both sides of the quality comparison.
 It never registers a trial. Measurements cover five scoring and allocation
 passes after a warmup, index-inclusive growth of the three generation and
 selection tables, and the last of nine decisions on one fill. The timed
@@ -140,6 +157,17 @@ their frozen one-week lookbacks, including during sequential evaluation.
 The passive risk calibration expands over all prior completed blocks.
 No hyperparameters are fitted on forward returns.
 
+To rehearse the full schedule offline, run the following command from
+`backend`. It reuses the synthetic ranking, diversification and selection
+fixtures at five-minute cadence. Each new selection reads only the preceding
+completed tape. The rehearsal checks the final period boundaries, reference
+coverage and review outcomes without starting a worker or using the database.
+Repeated fixtures deliberately lack market variety.
+
+```powershell
+python -m pytest -q tests/research_schedule.py
+```
+
 The observer uses the ranking study's five-minute common stream, next
 mark, costs, hourly funding and weekly flat reset. One BTC mark per batch
 also supports a passive price benchmark. Scale it by the square root of
@@ -180,3 +208,36 @@ current parity gaps, fresh reconciliation, alerts and documented recovery
 drills for rejection, stale marks, disconnects, pending orders and close-all.
 None of these human checks can be cleared by a statistical result.
 No dashboard study can authorize live trading.
+
+### Reading the final comparisons
+
+Open a completed study in **Forskning / Controlled trials** and expand
+**Capital, coverage and turnover**. Validation and holdout are separate.
+Each closed week replays the full ranked set from the same five-minute
+observations and checks their digest against the primary replay. This
+adds local computation at week close without new market requests. The
+dashboard reports aggregates only. Private weekly memberships, the best
+contributor's identity and the underlying observations stay out of the
+response. Older studies without these records retain their original results.
+
+| Study | Comparisons in the report |
+|---|---|
+| A | Top ten, ranks 11-20 and the mean of 1,000 seeded ten-source portfolios per week at USD 1,000. Any missing sampled path suppresses the random mean. No redraws. |
+| D | Correlated group caps, equal weights and an equal-weight reference with the same cash reserve at USD 1,000. The primary metric remains the difference in worst weekly returns. |
+| E | Returns shrunk toward the group mean, low cost and current score at USD 250, 1,000 and 10,000. Each size uses its own prior-week eligibility and entry floor. Only the USD 1,000 comparison of adjusted returns against cost is primary. |
+
+Coverage counts a source once per eligible week. The unselected denominator
+is everyone outside that week's score top ten, including sources used by
+other strategies. The E screen count is retrospective eligibility for the
+two alternatives at selection time. It is separate from forward coverage.
+An idle slot has a complete path and no turnover. Missing paths never
+become idle slots or zero returns. An incomplete week suppresses the
+strategy's averages for that period. Replacements count new members across
+consecutive weeks with known selections within the same period.
+
+Net, signed funding, trading costs, cash weights and idle slots are weekly
+means. Modeled fees, slippage, closing costs and funding are already in
+net. Only the frozen primary comparison drives the review. The references
+are descriptive and do not test execution against real order books. Use
+the separate capacity replay for depth. A new speed or liquidity rule
+requires its own prospective registration.

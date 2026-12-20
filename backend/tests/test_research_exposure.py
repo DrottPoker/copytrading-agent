@@ -39,8 +39,15 @@ def test_liquidation_and_closed_round_trip_are_counted_once_with_signed_funding(
     assert result["carried"] == -39
     assert result["new"] == 4
     assert result["equityChange"] == -23
+    assert result["netTradingReturn"] == D(-35) / 1010
     assert result["residual"] == result["unassigned"] == 0
     assert not result["partial"]
+
+
+def test_unexplained_equity_changes_and_zero_bases_have_no_return():
+    for base in (1000, 0):
+        result = breakdown(point(base, 0), point(0, 0), [], D(0))
+        assert result["netTradingReturn"] is None
 
 
 def test_legacy_or_delayed_cash_stays_unassigned_and_conflicting_totals_hide_the_split():

@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from math import ceil
+from statistics import median
 from typing import Any
 
 from sqlalchemy import text
@@ -81,8 +82,46 @@ def positive(value: Any) -> Decimal | None:
         return None
 
 
+def visible_depth(row: Row, decision: datetime | None) -> Decimal | None:
+    """Total visible opposite-side notional at receipt, before consumption."""
+    book = row.get("depth")
+    if not isinstance(book, dict) or not decision or row["side"] not in {"long", "short"}:
+        return None
+    received = timestamp(book.get("received"))
+    exchange = book.get("exchange")
+    if (
+        not received
+        or received > decision
+        or type(exchange) is not int
+        or not 0 < exchange <= received.timestamp() * 1000
+    ):
+        return None
+    buying = row["side"] == "long"
+    levels = book.get("asks" if buying else "bids")
+    if not isinstance(levels, list):
+        return None
+    notional = Decimal(0)
+    last = None
+    for level in levels:
+        if (
+            not isinstance(level, list)
+            or len(level) != 2
+            or not all(isinstance(v, str) for v in level)
+        ):
+            return None
+        price, size = map(positive, level)
+        if not price or not size:
+            return None
+        if last is not None and (price <= last if buying else price >= last):
+            return None
+        notional += price * size
+        last = price
+    return notional
+
+
 def metrics(rows: list[Row]) -> Row:
     delays: list[float] = []
+    depths: list[Decimal] = []
     flat: list[float] = []
     increases = classified = late = verified = violations = 0
     executed = priced = requested = partial = closes = 0
@@ -96,6 +135,9 @@ def metrics(rows: list[Row]) -> Row:
         entry = action in ENTRY_FILL_ACTIONS
         if entry:
             increases += 1
+            depth = visible_depth(row, decision)
+            if depth is not None:
+                depths.append(depth)
             verified += row["evidence"] == "open"
             violations += row["evidence"] == "closed"
             if decision and row.get("matches") == 1:
@@ -128,6 +170,8 @@ def metrics(rows: list[Row]) -> Row:
         "prevented": sum(r["skipped_reason"] == "source_position_already_closed" for r in rows),
         "uncertain": sum(r["skipped_reason"] == "source_lifecycle_unknown" for r in rows),
         "entries": increases,
+        "bookEntries": len(depths),
+        "medianDepthUsd": median(depths) if depths else None,
         "verifiedOpen": verified,
         "closedEvidence": violations,
         "classified": classified,

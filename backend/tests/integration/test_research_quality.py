@@ -163,6 +163,11 @@ async def test_quality_links_funding_and_distinguishes_a_reconstructed_close(
                     raw_payload={
                         "positionId": str(position),
                         "requestedSize": "2",
+                        "depth": {
+                            "received": at.isoformat(),
+                            "exchange": int(at.timestamp() * 1000),
+                            "asks": [["100", "3"], ["101", "1"]],
+                        },
                         "diagnostics": {"engineVersion": "v1", "sourceCheck": {"status": "open"}},
                         "trace": {
                             "paperPath": "realtime",
@@ -187,6 +192,8 @@ async def test_quality_links_funding_and_distinguishes_a_reconstructed_close(
         await session.commit()
         data = (await paper_quality(session, 1, sim.ACCOUNT))["accounts"][0]
         (group,) = data["execution"]
+        assert float(data["startingBalanceUsd"]) > 0
+        assert group["bookEntries"] == 1 and float(group["medianDepthUsd"]) == 401
         assert group["partial"] == group["verifiedOpen"] == group["late"] == 1
         assert group["closedEvidence"] == 0 and group["p99Ms"] == 1000
         assert data["fundingOrigins"] == [

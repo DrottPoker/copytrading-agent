@@ -23,6 +23,7 @@ from app.services import paper_trading_service as paper
 from app.services import wallet_score_service
 from app.services.paper_risk_service import apply_paper_funding, record_paper_equity_snapshots
 from app.services.research_evidence import evidence
+from app.services.research_quality import quality_report
 
 from .test_paper_copy_activation import (
     SOURCE,
@@ -131,8 +132,10 @@ async def test_history_cost_and_evidence_chain(integration_sessionmaker, history
         summary = await evidence(session, cfg)
         if history:
             assert summary["issues"] == [] and summary["linked"] == 1 and summary["members"] == 133
+            assert summary["selection"]["active"]["covered"] == 1
+            assert summary["selection"]["unselected"]["covered"] == 132
         else:
-            assert not summary["members"]
+            assert not summary["members"] and summary["selection"] is None
 
         async def loaded(*args, **kwargs):
             return allocations
@@ -161,6 +164,11 @@ async def test_history_cost_and_evidence_chain(integration_sessionmaker, history
         coverage = await evidence(session, cfg)
         assert coverage["decisions"] == coverage["clocks"] == 9
         assert coverage["books"] == (9 if history else 0)
+        quality = await quality_report(session, 1, "probe0", "probe1")
+        for report in quality["accounts"]:
+            (group,) = report["execution"]
+            assert group["entries"] == 1 and group["bookEntries"] == int(history)
+            assert group["medianDepthUsd"] == (D(100000) if history else None)
         elapsed = [
             (datetime.fromisoformat(o.raw_payload["trace"]["decidedAt"]) - now).total_seconds()
             * 1000

@@ -1,13 +1,14 @@
 """Private, read-only checks for the research dashboard on the connected database."""
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import ScoreRun, SelectionFrame
+from app.db.models import ScoreRun, ScoreRunMember, SelectionFrame
 from app.services.copy_policy import COPY_ENGINE_VERSION, copy_policy_fingerprint
 from app.services.decision_history import digest
 
@@ -45,6 +46,80 @@ SELECT count(*) FILTER(WHERE data ? 'action') decisions,
        ]) t) history_bytes
 FROM recent WHERE observed_at>=:since
 """)
+
+
+def band(addresses: set[str], samples: dict[str, Any]) -> dict[str, Any]:
+    covered = [samples[w] for w in sorted(addresses) if w in samples]
+    profit = sum((Decimal(r["positive"]) for r in covered), Decimal(0))
+    rapid = sum((Decimal(r["positiveWithin10s"]) for r in covered), Decimal(0))
+    return {
+        "wallets": len(addresses),
+        "covered": sum(r["timed"] > 0 for r in covered),
+        "closed": sum(r["closed"] for r in covered),
+        "timed": sum(r["timed"] for r in covered),
+        "within10s": sum(r["within10s"] for r in covered),
+        "positiveShare": float(rapid / profit) if profit else None,
+    }
+
+
+async def selection_summary(
+    session: AsyncSession, run: ScoreRun, frame: SelectionFrame
+) -> dict[str, Any] | None:
+    if not run.inputs.get("windowDays") or not run.completed_at < frame.effective_at:
+        return None
+    pool = frame.state["eligible"]
+    active = {w for w, row in frame.state["sources"].items() if row["active"]}
+    if not active.issubset(pool):
+        return None
+    member = ScoreRunMember
+    rows = await session.execute(
+        select(
+            member.wallet_address,
+            member.score,
+            member.inputs["wallet"],
+            member.inputs["holding"],
+        ).where(member.run_id == run.id)
+    )
+    samples = {}
+    for address, score, wallet, holding in rows:
+        if (
+            address in pool
+            and pool[address]["run"] == str(run.id)
+            and score == Decimal(pool[address]["score"])
+            and wallet
+            and wallet.get("synced_revision") is not None
+            and wallet["synced_revision"] == wallet.get("fill_revision")
+            and holding
+        ):
+            samples[address] = holding
+
+    previous = await session.scalar(
+        select(SelectionFrame)
+        .where(SelectionFrame.observed_at < frame.observed_at)
+        .order_by(SelectionFrame.observed_at.desc(), SelectionFrame.id.desc())
+        .limit(1)
+    )
+    churn = None
+    if (
+        previous
+        and previous.fingerprint == digest(previous.state)
+        and previous.effective_at <= previous.observed_at < frame.effective_at
+        and all(previous.state.get(k) == frame.state[k] for k in ("engine", "policy", "network"))
+    ):
+        prior = {w for w, row in previous.state["sources"].items() if row["active"]}
+        churn = {
+            "entered": len(active - prior),
+            "left": len(prior - active),
+            "previous": previous.observed_at.isoformat(),
+        }
+    return {
+        "windowDays": run.inputs["windowDays"],
+        "slots": run.inputs["slots"],
+        "eligible": len(pool),
+        "churn": churn,
+        "active": band(active, samples),
+        "unselected": band(set(pool) - active, samples),
+    }
 
 
 async def evidence(session: AsyncSession, settings: Settings) -> dict[str, Any]:
@@ -89,10 +164,7 @@ async def evidence(session: AsyncSession, settings: Settings) -> dict[str, Any]:
     if not frame:
         issues.append("No selection recorded")
     elif latest:
-        if (
-            not latest.completed_at <= frame.observed_at <= now
-            or frame.effective_at > frame.observed_at
-        ):
+        if not latest.completed_at < frame.effective_at <= frame.observed_at <= now:
             issues.append("Selection clock does not match the latest generation")
         if (
             frame.fingerprint != digest(frame.state)
@@ -104,6 +176,9 @@ async def evidence(session: AsyncSession, settings: Settings) -> dict[str, Any]:
         if not selected or linked != selected or activated != selected:
             issues.append("Incomplete active selection links")
     return {
+        "selection": await selection_summary(session, latest, frame)
+        if not issues and latest and frame
+        else None,
         "apiHistory": settings.decision_history_enabled,
         "apiTrials": settings.research_trials_enabled,
         "live": settings.live_trading_enabled,

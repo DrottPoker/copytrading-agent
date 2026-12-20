@@ -10,6 +10,7 @@ type Result = {
   lastMark: string;
   partialWindow: boolean;
   equityChange: Amount;
+  netTradingReturn?: Amount | null;
   realized: Amount;
   unrealizedChange: Amount;
   fees: Amount;

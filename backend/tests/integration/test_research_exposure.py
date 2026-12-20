@@ -146,6 +146,15 @@ async def test_older_equity_and_mismatched_marks_do_not_extend_the_split(integra
             )
         )
         await sample(session, first, 98)
+        session.add(
+            PaperAttributionPoint(
+                account_key=ACCOUNT,
+                balance_epoch=1,
+                boundary=False,
+                observed_at=first + timedelta(minutes=2),
+                state={"equity": None, "issue": "Stale mark for BTC"},
+            )
+        )
         await sample(session, last, 102)
         await sample(session, now - timedelta(minutes=1), 104)
         current = await session.scalar(
@@ -158,6 +167,7 @@ async def test_older_equity_and_mismatched_marks_do_not_extend_the_split(integra
         report = (await paper_quality(session, 1, ACCOUNT))["accounts"][0]
         result = report["result"]
         assert result["partialWindow"] and result["equityChange"] == 4
+        assert report["valuations"] == {"samples": 4, "missing": 1, "stale": 1, "unmatched": 1}
         assert result["firstMark"] == first and result["lastMark"] == last
         assert report["firstMark"] < first and report["lastMark"] > last
         assert report["exposure"]["gaps"]

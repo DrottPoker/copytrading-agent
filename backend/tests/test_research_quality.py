@@ -104,6 +104,26 @@ def test_source_reconstruction_is_distinct_from_what_was_seen_at_execution():
     assert result["shortfallUsd"] == 4 and result["flatP95Ms"] == 2000
     assert result["timed"] == 4 and result["p99Ms"] == 500
     assert metrics([dict(row, side="short")])["shortfallUsd"] == -2
+    book = dict(
+        received=at.isoformat(),
+        exchange=int(at.timestamp() * 1000),
+        bids=[["99", "1"], ["98", "2"]],
+        asks=[["101", "1"]],
+    )
+    summary = metrics(
+        [
+            row,
+            dict(row, depth=book),
+            dict(row, side="short", depth=book),
+            dict(row, depth=dict(book, received=row["simulated"])),
+            dict(row, depth=dict(book, asks=book["bids"])),
+            dict(row, depth=dict(book, asks=[["99", "NaN"]])),
+            dict(row, depth=dict(book, exchange=book["exchange"] + 1)),
+        ]
+    )
+    assert summary["bookEntries"] == 2 and summary["medianDepthUsd"] == 198
+    assert metrics([dict(row, depth=dict(book, asks=[]))])["medianDepthUsd"] == 0
+    assert metrics([row])["medianDepthUsd"] is None
 
 
 def test_shared_market_counts_matched_account_parts_and_known_exposure_only():

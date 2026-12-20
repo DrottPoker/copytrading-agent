@@ -60,6 +60,20 @@ it("shows missing collection on the existing research page without starting a tr
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it("separates unavailable controls from measured short trades before selection", async () => {
+  const selection = {
+    eligible: 5, slots: 2, windowDays: 30,
+    churn: { entered: 1, left: 1, previous: "2026-01-01T00:00:00Z" },
+    active: { wallets: 1, covered: 1, timed: 4, closed: 4, within10s: 2, positiveShare: 0.25 },
+    unselected: { wallets: 4, covered: 0, timed: 0, closed: 0, within10s: 0, positiveShare: null },
+  };
+  const evidence = { selection, issues: [], historyBytes: 123, databaseBytes: 456 };
+  show(vi.fn(async () => Response.json({ ...dashboard, evidence })));
+  expect(await screen.findByText(/1 of 2 slots empty · 1 joined and 1 left/)).toBeVisible();
+  expect(screen.getByText("25.0%")).toBeVisible();
+  expect(screen.getByText("Eligible, unselected").closest("tr")).toHaveTextContent(/0 \/ 4.*Unavailable/);
+});
+
 it("requires confirmation to cancel and keeps the outcome in the register", async () => {
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") return Response.json({});
@@ -83,6 +97,23 @@ it("keeps an overdue sample distinct from a measured timeout cost", async () => 
   fireEvent.click(screen.getByText(/Pair details · 4 matched parts/));
   expect(screen.getByText(/Overdue samples 2/)).toBeVisible();
   expect(screen.queryByText(/Shortfall/)).toBeNull();
+});
+
+it("separates scored weeks and incomplete references in the final register", async () => {
+  const top = { complete: 12, net: "0.011", fundingUsd: "-1", costUsd: "2", cash: "0", inactive: "2",
+    replacements: 5, transitions: 11 };
+  const tier = { weeks: 12, eligible: 300, covered: 299, unselected: 180, unselectedCovered: 179,
+    arms: { top }, random: { planned: 12000, valid: 11995, net: null } };
+  const diagnostics = { validation: { "1000": tier }, holdout: null };
+  const result = { verdict: "continue_paper", reasons: [], diagnostics };
+  show(vi.fn(async () => Response.json({ ...dashboard,
+    trials: [{ ...trial, kind: "A", status: "complete", result }] })));
+  fireEvent.click(await screen.findByText(/#1 · Ranking/));
+  fireEvent.click(screen.getByText("Capital, coverage and turnover"));
+  expect(screen.getByText(/179 of 180 outside/)).toBeVisible();
+  expect(screen.getByText("Top ten").closest("tr")).toHaveTextContent(/1.100%.*5 across 11/);
+  expect(screen.getByText(/11995 of 12000 complete · Mean net Unavailable/)).toBeVisible();
+  expect(screen.getByText("Coverage unavailable")).toBeVisible();
 });
 
 it("keeps historical decisions visible when enrollment is disabled", async () => {

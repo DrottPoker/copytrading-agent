@@ -17,6 +17,8 @@ type Metrics = {
 };
 type Account = Metrics & AccountExposure & ExecutionReport & {
   key: string; since: string; blocked: boolean; valuationIssue: string | null;
+  startingBalanceUsd?: number | string;
+  valuations?: { samples: number; missing: number; stale: number; unmatched: number };
   closes: number; closeDays: number; excluded: number; truncated: boolean; funding: Counts;
   firstMark: string | null; lastMark: string | null; returnPct: number | null; drawdownPct: number | null;
   reasons: [string, number][];
@@ -53,11 +55,15 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
   const f = a.funding;
   const settled = f.settled ?? 0;
   const due = (f.pending ?? 0) + (f.captured ?? 0);
+  const marks = a.valuations;
+  const provisional = due || f.disabled || a.blocked || a.valuationIssue || marks?.missing || marks?.unmatched;
   const technical = a.counts.technical ?? 0;
   const unknown = a.counts.unknown ?? 0;
   const issues = [
     a.blocked && "Ledger blocked",
     a.valuationIssue,
+    marks?.missing && `${marks.missing} of ${marks.samples} samples without equity (${marks.stale} stale marks)`,
+    marks?.unmatched && `${marks.unmatched} samples without matching equity snapshots`,
     due > 0 && `${due} funding payments unresolved`,
     f.disabled > 0 && `${f.disabled} payments disabled`,
     technical > 0 && `${technical} technical failures`,
@@ -75,6 +81,7 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
     a.execution?.some(g => g.closedEvidence > 0) && "Increased after confirmed close",
     a.execution?.some(g => g.late > 0) && "Late increases",
     a.execution?.some(g => g.classified < g.entries) && "Incomplete source reconstruction",
+    a.execution?.some(g => (g.bookEntries ?? 0) < g.entries) && "Incomplete entry books",
   ].filter(Boolean);
   return (
     <Panel title={label} description={`From ${formatDateTime(a.since)} · Current balance period`}
@@ -83,6 +90,11 @@ function AccountQuality({ account: a, label }: { account: Account; label: string
       </Badge>}>
       {issues.length > 0 && <p className="border-b border-line px-3.5 py-2 text-xs text-warning">{issues.join(" · ")}</p>}
       <StatStrip className="lg:grid-cols-2">
+        <Stat label="Starting paper capital" value={formatUsd(a.startingBalanceUsd)} sub="Current balance period" />
+        <Stat label="Net trading return" value={a.result?.netTradingReturn == null ? "N/A" :
+          formatPercent(a.result.netTradingReturn, { signed: true, decimals: 3 })}
+          sub={a.result?.netTradingReturn == null ? "Needs reconciled marks" :
+            `${provisional ? "Provisional · " : ""}${a.result.partialWindow ? "Partial window · " : ""}Excludes cash transfers`} />
         <Stat label="Sampled return" value={formatPercent(a.returnPct, { signed: true })} />
         <Stat label="Max drawdown" value={formatPercent(a.drawdownPct)} />
         <Stat label="Realtime decision P95" value={delay(a.p95Ms)} sub={`${a.timed} of ${a.realtime} realtime parts timed`} />

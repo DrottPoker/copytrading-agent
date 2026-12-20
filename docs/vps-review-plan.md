@@ -273,8 +273,60 @@ one account and 77 only had skips. Median opening-to-decision time was
 The two checks use different cutoffs and span engine versions. They
 cannot measure the new release in isolation or estimate missed returns.
 Current membership can differ from historical membership. Keep these
-diagnostics out of ranking. Selection-time comparisons, capital-tier net
-outcomes and forward tests A, D and E still need prospective evidence.
+diagnostics out of ranking.
+
+### Selection, capital and prospective evidence
+
+[Controlled trials](controlled-trials.md#evidence-before-selection)
+now compares the selected and unselected groups using durations frozen
+with the score generation. The [quality view](development.md#research-data-quality)
+shows starting paper capital, reconciled trading returns, visible depth
+and missing valuation counts. Funding and price differences retain their
+separate denominators. A missing book cannot establish zero liquidity.
+
+After all 18 weeks, the [comparison tables](controlled-trials.md#reading-the-final-comparisons)
+show coverage outside the top ten, idle slots, membership changes and
+weekly net returns, modeled costs and signed funding. A includes the
+seeded random reference, D adds a cash-matched reference and E retains
+the current score at every capital tier. The primary rules are unchanged.
+
+On December 20, the disposable rehearsal with 133 synthetic sources and
+nine paper accounts verified both collection modes. With history on,
+one selected and 132 other sources had timing evidence and both comparison
+accounts reported the fixture's USD 100,000 visible ask depth. The last
+run measured 327,680 bytes per scoring and selection pass for the three
+history tables. One sparse fixture cannot predict production storage or
+latency. The separate offline rehearsal ran all three 18-week schedules
+with 21 synthetic sources and 2,016 intervals per week. All three reviews
+returned `simplify` on deliberately repetitive inputs. These are regression
+checks only. No observation week, registration or loss budget was consumed.
+
+Decision history, registration and live execution remain off. Complete the
+P0 observation week, capacity checks and the three short comparisons
+before enrolling A, D or E. No new filter, score, copy or simulation rule
+was introduced. The forward evidence and review remain outstanding.
+
+### Copy timing rollout observations
+
+GitHub CI and the VPS readiness check passed for `1f64ff5`. The paper
+worker restarted on December 20 at 03:32:33 UTC. All nine cash balances
+reconciled, all ten requested streams connected and there were no pending
+exits. The 207 existing funding exceptions remained open.
+
+At 03:43 UTC the preceding hour contained 63 recorded account samples
+before the restart, all valued, and 27 after it. The first nine were
+complete. At both 03:37 and 03:42 UTC all seven accounts with BTC
+positions recorded a stale BTC mark. The two other accounts had complete
+valuations. Coverage and account counts changed, so these checks do not
+isolate a release effect. At 03:45:16 UTC all nine current valuations had
+recovered. No copy decisions had arrived since restart.
+
+The risk loop had no restart. Worker counters showed a combined 1,110
+weight in the last complete minute against a shared 1,100 per minute
+budget and no rate-limit responses. Aggregate waits cannot establish the
+cause of either missed sample. Investigate request budget wait, DEX
+response timing and lock waits under [step 5](#5-keep-risk-marks-fresh)
+before expanding collection. Keep the existing stale mark guard.
 
 ## What the review established
 

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from math import ceil
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import CopyPolicy
@@ -175,6 +175,7 @@ async def decisions(
         select(
             Fill.id,
             Fill.price,
+            case((Fill.action.in_(ENTRY_FILL_ACTIONS), payload["depth"])).label("depth"),
             CopyPolicy.settings[EXPERIMENT_POLICY_PREFIX + SHARE_CROSS_MARKET].label("sharing"),
             payload[("sharedMarket", "grossUsd")].astext.label("shared_gross"),
             payload[("sharedMarket", "marginUsd")].astext.label("shared_margin"),
@@ -287,6 +288,7 @@ async def account_report(
     closes = [r for r in raw[:LIMIT] if r["action"] in {"close", "flip_close", "liquidation"}]
     return {
         "key": account.key,
+        "startingBalanceUsd": account.starting_balance_usd,
         "since": since,
         "truncated": len(raw) > LIMIT,
         "blocked": account.ledger_blocked_at is not None,

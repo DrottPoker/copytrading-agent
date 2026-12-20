@@ -221,10 +221,15 @@ def public(trial: ResearchTrial) -> Row:
         "end": state.get("end"),
         "closed": sum(row["closed"] for i, row in enumerate(history) if stage(i) == "validation"),
         "result": {
-            **{k: v for k, v in trial.result.items() if k != "report"},
+            **{
+                k: v
+                for k, v in trial.result.items()
+                if k not in {"report", "bestWallet"}
+                and (trial.status == "complete" or k in {"verdict", "reasons"})
+            },
             "pair": pair_summary(p["kind"], trial.result.get("report", {})),
         }
-        if trial.result
+        if trial.result and trial.status != "running"
         else None,
     }
 

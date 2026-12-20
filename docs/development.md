@@ -572,6 +572,26 @@ validate a wider limit, a different experiment rule or live profitability.
 
 ## Research data quality
 
+Starting capital identifies the account's current balance period. Net trading
+return divides the reconciled equity change less external cash movements by
+the first matched positive equity. A residual over the ledger tolerance
+suppresses the return. Costs and posted funding already affect equity.
+Price shortfall is informational. Review the matched dates, partial windows,
+unresolved or disabled funding, and account settings before comparing amounts.
+The quality panel flags missing valuations (including stale marks) and
+valuations without a matching equity snapshot even after the account
+recovers. Counts cover recorded non-boundary samples in this balance period
+and window. They cannot detect samples that were never written. Gaps make
+the return provisional and can hide intraperiod drawdowns.
+
+Execution groups show median visible opposite-side USD depth for actual
+increases with a timestamped book received by decision time. Sum all
+recorded ask levels for buys or bids for sells before price limits and paper
+consumption. This does not guarantee executable size. Empty sides contribute
+zero. Missing books, invalid levels and inconsistent clocks contribute only
+to the increase denominator. These selected executions cannot establish
+liquidity for unselected sources.
+
 Open **Forskning > Data quality** or follow **Quality** on a paper account.
 Select two accounts and a rolling 24-hour, 7-day or 30-day window. Refresh
 to take a new snapshot. The report defaults to seven days and lists

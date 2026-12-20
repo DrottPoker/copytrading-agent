@@ -34,6 +34,7 @@ from app.services.market_fees import MarketFeeTerms
 from app.services.paper_experiments import account_experiment_rules
 
 if TYPE_CHECKING:
+    from app.services.source_trade_reconstruction_service import ReconstructedWalletTrades
     from app.services.wallet_score_service import WalletScoreMetrics
 
 
@@ -73,6 +74,32 @@ def admission_reason(
     return "eligible"
 
 
+def holding_evidence(trades: ReconstructedWalletTrades, cutoff_ms: int) -> dict[str, Any]:
+    """Freeze only reconstructed closes already loaded for this scoring pass."""
+    closed = timed = rapid = 0
+    profit = rapid_profit = Decimal(0)
+    for item in trades.items:
+        if item.status != "closed" or item.closed_at_ms is None or item.closed_at_ms >= cutoff_ms:
+            continue
+        closed += 1
+        duration = item.duration_ms
+        if duration is None or duration < 0 or duration != item.closed_at_ms - item.opened_at_ms:
+            continue
+        timed += 1
+        gain = max(Decimal(0), item.net_pnl_usd)
+        profit += gain
+        if duration <= 10000:
+            rapid += 1
+            rapid_profit += gain
+    return {
+        "closed": closed,
+        "timed": timed,
+        "within10s": rapid,
+        "positive": profit,
+        "positiveWithin10s": rapid_profit,
+    }
+
+
 async def append_score_run(
     session: AsyncSession,
     *,
@@ -82,6 +109,7 @@ async def append_score_run(
     metrics: Sequence[WalletScoreMetrics],
     scores: list[dict[str, Any]],
     fee_terms: dict[str, MarketFeeTerms],
+    holdings: dict[str, dict[str, Any]],
     include_disabled: bool,
 ) -> UUID:
     run_id = uuid4()
@@ -145,6 +173,7 @@ async def append_score_run(
                             "wallet": wallet,
                             "features": asdict(features[address]) if address in features else None,
                             "breakdown": score,
+                            "holding": holdings.get(address),
                         }
                     )
                 ),
@@ -156,6 +185,8 @@ async def append_score_run(
         "version": settings.app_version,
         "scoreIntervalSeconds": settings.scoring_interval_seconds,
         "memberCount": len(records),
+        "windowDays": settings.scoring_window_days,
+        "slots": settings.trading_copy_top_wallet_count,
         "settings": copy_policy_settings(settings),
         "includeDisabled": include_disabled,
         "fees": {coin: asdict(term) for coin, term in fee_terms.items()},
