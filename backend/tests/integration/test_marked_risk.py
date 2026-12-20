@@ -214,7 +214,9 @@ async def test_late_rate_after_resize_and_close_requires_boundary_oracle(
 async def test_liquidation_spends_only_remaining_depth_at_book_price(integration_sessionmaker):
     stamp = int(datetime.now(UTC).timestamp() * 1000)
     async with integration_sessionmaker() as session:
-        await sim.seed(session, sim.position())
+        held = sim.position()
+        await sim.seed(session, held)
+        identity = str(held.id)
         for event, expected in [(stamp, 0), (stamp, 0), (stamp + 1, 1)]:
             book = sim.parse_order_book(
                 {
@@ -240,6 +242,7 @@ async def test_liquidation_spends_only_remaining_depth_at_book_price(integration
             ("reduce", 91, D("0.6")),
             ("liquidation", 91, D("0.4")),
         ]
+        assert [f.raw_payload["positionId"] for f in fills] == [identity, identity]
         assert [row["action"] for row in await events(session, sim.ACCOUNT, 1)] == [
             "reduce",
             "liquidation",

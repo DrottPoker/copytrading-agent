@@ -291,6 +291,17 @@ origins and missing marks remain unknown. Both new tables reject updates
 and deletes. Storage grows with decision and sampling frequency.
 [Offline analysis](development.md#paper-attribution) consumes these records.
 
+Executed paper fills record the position UUID in `raw_payload.positionId`.
+An opening assigns its UUID before the first flush. Adds, reductions,
+manual closes and liquidation fills retain it, even when the position is
+deleted. A reopening gets a new identity. No rule uses this diagnostic.
+On retained risk passes, the worker reads allocation activity for held
+account and source pairs under the account locks. A valid sample stores
+aggregate `selectionExposure`, the configured sample interval and a database
+clock reading (`cashThrough`) for comparing posted movements. Missing marks
+stay gaps. This observation is independent of the experiment exit timer
+and the optional research decision recorder.
+
 Copy execution latency follows the existing processing order.
 
 The realtime execution, live-copy work, and source-state warm-up loops of a

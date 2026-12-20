@@ -115,6 +115,44 @@ def valuation(
     }
 
 
+def selection_exposure(
+    state: dict[str, Any], allocations: dict[str, bool], interval: int | None
+) -> dict[str, Any] | None:
+    """Keep the observed selection distinct from experiment exit timers."""
+    if state.get("gross") is None or not isinstance(state.get("inventory"), list):
+        return None
+    gross = Decimal(state["gross"])
+    outside = unknown = ZERO
+    inactive = missing = 0
+    for item in state["inventory"]:
+        if item.get("size") is None or item.get("mark") is None:
+            return None
+        active = allocations.get(item.get("source", ""))
+        value = Decimal(item["size"]) * Decimal(item["mark"])
+        if active is False:
+            outside += value
+            inactive += 1
+        elif active is None:
+            unknown += value
+            missing += 1
+    weights = state.get("concentration") or {}
+    markets = weights.get("coin", {})
+    largest = max(markets, key=lambda key: Decimal(markets[key]), default=None)
+    return {
+        "positions": len(state["inventory"]),
+        "gross": gross,
+        "outside": outside,
+        "outsideCount": inactive,
+        "unknown": unknown,
+        "unknownCount": missing,
+        "outsideShare": outside / gross if gross and not missing else None,
+        "largestSourceShare": max(weights.get("source", {}).values(), key=Decimal, default=None),
+        "largestMarket": largest,
+        "largestMarketShare": markets.get(largest),
+        "intervalSeconds": interval,
+    }
+
+
 def sample(
     session: AsyncSession,
     account: PaperTradingAccount,
@@ -124,7 +162,15 @@ def sample(
     issue: str | None = None,
     *,
     source_activity: dict[str, bool] | None = None,
+    allocations: dict[str, bool] | None = None,
+    interval: int | None = None,
+    cash_through: datetime | None = None,
 ) -> None:
+    state = valuation(account, positions, marks, policy=account.policy_fingerprint, issue=issue)
+    if allocations is not None:
+        state["selectionExposure"] = selection_exposure(state, allocations, interval)
+    if cash_through is not None:
+        state["cashThrough"] = cash_through
     session.add(
         PaperAttributionPoint(
             account_key=account.key,
@@ -135,13 +181,7 @@ def sample(
             state=json.loads(
                 canonical(
                     dict(
-                        valuation(
-                            account,
-                            positions,
-                            marks,
-                            policy=account.policy_fingerprint,
-                            issue=issue,
-                        ),
+                        state,
                         marks=marks if not issue else {},
                         sourceActivity={
                             p.source_wallet: source_activity.get(p.source_wallet) for p in positions

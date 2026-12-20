@@ -26,6 +26,7 @@ from app.db.models import (
     AuditLog,
     PaperAccountEquitySnapshot,
     PaperBookDepth,
+    PaperCopyAllocation,
     PaperCopyFill,
     PaperFundingExposure,
     PaperFundingHour,
@@ -628,6 +629,21 @@ async def record_paper_equity_snapshots(
         ).all()
     )
     source_activity = None
+    # Funding booked in this pass can post after the market sample clock.
+    cash_through = await session.scalar(select(func.clock_timestamp())) if retain else None
+    allocations: dict[str, dict[str, bool]] = {}
+    if retain and positions:
+        allocation = PaperCopyAllocation
+        for key, source, active in await session.execute(
+            select(allocation.account_key, allocation.source_wallet, allocation.active)
+            .join(
+                PaperPosition,
+                (PaperPosition.account_key == allocation.account_key)
+                & (PaperPosition.source_wallet == allocation.source_wallet),
+            )
+            .distinct()
+        ):
+            allocations.setdefault(key, {})[source] = active
     if retain and settings and settings.decision_history_enabled and positions:
         states = await session.execute(
             select(WatchedWallet.address, WatchedWallet.copy_eligibility_started_at).where(
@@ -669,7 +685,15 @@ async def record_paper_equity_snapshots(
         if not retain:
             continue
         sample(
-            session, account, account_positions, mark_prices, now, source_activity=source_activity
+            session,
+            account,
+            account_positions,
+            mark_prices,
+            now,
+            source_activity=source_activity,
+            allocations=allocations.get(account.key, {}),
+            interval=settings.paper_copy_equity_snapshot_seconds if settings else None,
+            cash_through=cash_through,
         )
         session.add(
             PaperAccountEquitySnapshot(
@@ -911,6 +935,7 @@ async def liquidate_paper_position(
             raw_payload={
                 "diagnostics": {"engineVersion": COPY_ENGINE_VERSION},
                 "originPolicy": position.origin_policy,
+                "positionId": str(position.id),
                 "trace": {"simulatedAt": datetime.now(UTC).isoformat()},
                 "requestedSize": str(execution.requested_size if execution else size),
                 "liquidation": {

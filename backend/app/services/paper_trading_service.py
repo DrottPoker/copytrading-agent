@@ -2964,6 +2964,7 @@ async def execute_paper_market_close(
             fill=dict(
                 fill,
                 _origin=position.origin_policy,
+                _position_id=position.id,
                 _retained_at=position.source_retained_at,
                 _depth=order_book if settings.decision_history_enabled else None,
             ),
@@ -4675,6 +4676,7 @@ async def apply_open_part(
 
     if position is None:
         position = PaperPosition(
+            id=uuid4(),
             simulated_open_at=datetime.fromisoformat(fill["_executed_trace"]["simulatedAt"]),
             origin_policy=copy_policy_stamp(
                 settings, account_experiment_rules(account)
@@ -4725,7 +4727,7 @@ async def apply_open_part(
         paper_copy_fill(
             account=account,
             allocation=allocation,
-            fill=dict(fill, _origin=position.origin_policy),
+            fill=dict(fill, _origin=position.origin_policy, _position_id=position.id),
             part=part,
             action=action,
             price=price,
@@ -4975,7 +4977,7 @@ async def apply_close_part(
     close_fill = paper_copy_fill(
         account=account,
         allocation=allocation,
-        fill=dict(fill, _origin=position.origin_policy),
+        fill=dict(fill, _origin=position.origin_policy, _position_id=position.id),
         part=part,
         action=action,
         price=price,
@@ -5350,6 +5352,7 @@ def paper_copy_fill(
             "diagnostics": diagnostics(fill),
             "trace": fill.get("_executed_trace") or paper_trace(fill, executed=action != "skip"),
             "originPolicy": fill.get("_origin"),
+            **({"positionId": str(fill["_position_id"])} if fill.get("_position_id") else {}),
             "research": {
                 **(
                     {
