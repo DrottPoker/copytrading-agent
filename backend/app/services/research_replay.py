@@ -6,7 +6,7 @@ from decimal import Decimal
 from functools import partial
 from math import ceil
 
-from app.services import diversification_study, selection_study
+from app.services import diversification_study, research_diagnostics, selection_study
 from app.services.decision_study import number
 from app.services.ranking_study import ONE, SLOTS, ZERO, Row, replay_books, validate
 from app.services.research_review import SCENARIOS
@@ -178,6 +178,7 @@ def evaluate(header: Row, read: Callable[[], Iterator[Row]], history: list[Row])
         "start": header["start"],
         "end": header["end"],
         "observations": fingerprint,
+        "diagnostics": research_diagnostics.weekly(header, read(), fingerprint),
         "candidate": base["candidate"],
         "control": base["control"],
         "stress": stress,

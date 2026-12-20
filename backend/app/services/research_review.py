@@ -8,6 +8,7 @@ from math import ceil, floor
 
 from app.services.decision_study import number
 from app.services.ranking_study import HOUR, WEEK, ZERO, Row
+from app.services.research_diagnostics import summarize
 
 PRIMARY = {
     "A": "top10_minus_ranks11to20",
@@ -188,6 +189,7 @@ def review(protocol: Row, rows: list[Row]) -> Row:
         verdict = "engineering_review"
     return {
         "verdict": verdict,
+        "diagnostics": {"validation": summarize(weeks), "holdout": summarize(final)},
         "reasons": reasons,
         "closed": closed,
         "candidate": average(weeks, "candidate"),

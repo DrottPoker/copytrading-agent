@@ -9,6 +9,8 @@ import { Badge, buttonClass, Callout, Meter, Panel, Spinner } from "@/components
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatUsd } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
 
+import { ForwardResults, type Diagnostics } from "./ForwardResults";
+
 const endpoint = "/research/trials";
 const choices = {
   A: "Ranking · Top ten vs ranks 11 to 20",
@@ -30,6 +32,7 @@ type PairEvidence = {
   waitedForMinimum: number | null; enteredAfterWaiting: number | null; unfilledAfterWaiting: number | null;
 };
 type Review = {
+  diagnostics?: Diagnostics | null;
   pair?: PairEvidence | null;
   verdict: string;
   reasons: string[];
@@ -200,6 +203,7 @@ function Results({ trial }: { trial: Trial }) {
       ) : null}
       {result.lossUsd != null ? <p className="text-xs text-fg-2">Peak loss {formatUsd(result.lossUsd)}</p> : null}
       {result.pair && <PairResults pair={result.pair} waiting={trial.kind === "B"} />}
+      {trial.status === "complete" && result.diagnostics && <ForwardResults data={result.diagnostics} />}
       {result.intervals ? (
         <>
           <div className="overflow-x-auto">

@@ -1,11 +1,15 @@
 """Protocol timing, matched stress paths, uncertainty and review decisions."""
 
+import json
+from copy import deepcopy
 from decimal import Decimal as D
 
 import pytest
 
 from app.db.models import ResearchTrial
+from app.services.decision_history import canonical
 from app.services.ranking_study import WEEK
+from app.services.research_diagnostics import arm, summarize, weekly
 from app.services.research_replay import evaluate, weights
 from app.services.research_review import GAP, SCENARIOS, TOTAL, intervals, review, stage
 from app.services.research_trials import public
@@ -125,3 +129,84 @@ def test_running_view_never_discloses_interim_or_reserved_returns():
     view = public(trial)
     assert view["closed"] == 108 and view["stage"] == "holdout"
     assert "history" not in view and "candidate" not in str(view) and view["result"] is None
+    trial.result = {"verdict": "incomplete", "reasons": [], "diagnostics": {"reserve": "hidden"}}
+    assert public(trial)["result"] is None
+    trial.status = "failed"
+    assert "diagnostics" not in public(trial)["result"]
+
+
+@pytest.mark.parametrize(
+    ("make", "candidate", "control"),
+    [(header, "top", "next"), (diversified, "capped", "equal"), (screened, "shrunk", "cost")],
+)
+def test_full_universe_matches_primary_without_charging_costs_twice(make, candidate, control):
+    row = evaluate(make(), lambda: trades(START), [])
+    data = summarize([json.loads(canonical(row))])
+    assert POOL[0] not in str(data)
+    tier = data["1000"]
+    assert tier["eligible"] == tier["covered"] == 21
+    assert tier["unselected"] == tier["unselectedCovered"] == 11
+    assert tier["arms"][candidate]["net"] == row["candidate"]
+    assert tier["arms"][control]["net"] == row["control"]
+    if candidate == "top":
+        assert tier["random"] == {"valid": 1000, "planned": 1000, "net": D("-0.020047906")}
+    elif candidate == "capped":
+        assert tier["arms"]["cashMatched"]["cash"] == tier["arms"]["capped"]["cash"] == D("0.15")
+    else:
+        assert data["250"]["screened"] == 10 and tier["screened"] == 20
+        assert data["250"]["arms"]["shrunk"]["net"] != row["candidate"]
+        assert tier["arms"]["score"]["net"] == D("-0.06126")
+        assert data["10000"]["arms"]["cost"]["costUsd"] == D("4.2")
+
+
+def test_missing_control_invalidates_seeded_reference_without_resampling():
+    tape = list(trades(START))
+    del tape[0]["wallets"][POOL[-1]]
+    row = evaluate(header(), lambda: iter(tape), [])
+    tier = summarize([row])["1000"]
+    assert tier["unselectedCovered"] == 10 and tier["unselected"] == 11
+    assert 0 < tier["random"]["valid"] < 1000 and tier["random"]["net"] is None
+    assert tier["arms"]["top"]["net"] == row["candidate"]
+    with pytest.raises(ValueError, match="Inconsistent diagnostic"):
+        weekly(header(), trades(START), row["observations"])
+
+
+def test_coverage_and_churn_are_separate_for_validation_and_holdout():
+    observed = evaluate(header(), lambda: trades(START), [])["diagnostics"]
+    rows = schedule()
+    before = review(plan(), rows)
+    for i, row in enumerate(rows):
+        if i not in (0, GAP):
+            row["diagnostics"] = deepcopy(observed)
+    rows[1]["diagnostics"]["1000"]["arms"]["top"]["members"][0] = POOL[-1]
+    del rows[2]["diagnostics"]["1000"]["arms"]["next"]["net"]
+    result = review(plan(), rows)
+    assert result["verdict"] == before["verdict"]
+    validation = result["diagnostics"]["validation"]["1000"]["arms"]
+    assert validation["top"]["transitions"] == 11 and validation["top"]["replacements"] == 1
+    assert validation["next"]["complete"] == 11 and validation["next"]["net"] is None
+    assert result["diagnostics"]["holdout"]["1000"]["arms"]["top"]["transitions"] == 3
+    state = {"history": rows, "index": TOTAL - 1, "sequence": 5, "due": 100}
+    trial = ResearchTrial(status="complete", protocol=plan(), progress=state, result=result)
+    assert public(trial)["result"]["diagnostics"] == result["diagnostics"]
+    assert POOL[0] not in str(public(trial))
+    assert summarize([rows[0], rows[1]]) is None
+
+
+def test_inactivity_and_signed_funding_require_a_complete_observation():
+    details = {
+        "known": {"issues": [], "return": D(0), "funding": D(0), "cost": D(0), "traded": 0},
+        "paid": {
+            "issues": [],
+            "return": D("-0.01"),
+            "funding": D("-0.01"),
+            "cost": D(0),
+            "traded": 1,
+        },
+        "unknown": {"issues": ["missing_wallet"]},
+    }
+    arm_data = arm(details, {"known": D("0.5"), "paid": D("0.5")}, D(1000))
+    assert arm_data["inactive"] == 1 and arm_data["fundingUsd"] == -5
+    assert arm_data["net"] == D("-0.005")
+    assert "net" not in arm(details, {"unknown": D(1)}, D(1000))
+    assert "net" not in arm(details, {}, D(1000))

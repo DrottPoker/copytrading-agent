@@ -99,6 +99,23 @@ it("keeps an overdue sample distinct from a measured timeout cost", async () => 
   expect(screen.queryByText(/Shortfall/)).toBeNull();
 });
 
+it("separates scored weeks and incomplete references in the final register", async () => {
+  const top = { complete: 12, net: "0.011", fundingUsd: "-1", costUsd: "2", cash: "0", inactive: "2",
+    replacements: 5, transitions: 11 };
+  const tier = { weeks: 12, eligible: 300, covered: 299, unselected: 180, unselectedCovered: 179,
+    arms: { top }, random: { planned: 12000, valid: 11995, net: null } };
+  const diagnostics = { validation: { "1000": tier }, holdout: null };
+  const result = { verdict: "continue_paper", reasons: [], diagnostics };
+  show(vi.fn(async () => Response.json({ ...dashboard,
+    trials: [{ ...trial, kind: "A", status: "complete", result }] })));
+  fireEvent.click(await screen.findByText(/#1 · Ranking/));
+  fireEvent.click(screen.getByText("Capital, coverage and turnover"));
+  expect(screen.getByText(/179 of 180 outside/)).toBeVisible();
+  expect(screen.getByText("Top ten").closest("tr")).toHaveTextContent(/1.100%.*5 across 11/);
+  expect(screen.getByText(/11995 of 12000 complete · Mean net Unavailable/)).toBeVisible();
+  expect(screen.getByText("Coverage unavailable")).toBeVisible();
+});
+
 it("keeps historical decisions visible when enrollment is disabled", async () => {
   const result = { verdict: "continue_paper", reasons: ["best_week_dependency"], difference: "0.015",
     intervals: { 2: { low: "-0.012", high: "0.03" } }, lossesUsd: { base: "10" } };
