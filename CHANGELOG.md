@@ -15,6 +15,11 @@ forward reviews now separate validation and holdout coverage, costs,
 funding and membership changes. Random portfolios, matched cash and
 capital tiers remain diagnostic. No trading rule or study setting changed.
 
+### Dashboard dependency maintenance
+
+Update the locked transitive `semver` packages to 7.8.6 and 6.3.2.
+The dashboard's direct dependencies are unchanged.
+
 ### Realtime exit processing
 
 Engine `2026-12-20.7` reuses locked positions, depth and reservations
