@@ -6,6 +6,12 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Realtime exit processing
+
+Engine `2026-12-20.7` reuses locked positions, depth and reservations
+within a realtime burst of reductions. A partial fill or skip forces
+a new reservation read before another reduction.
+
 ### Pending paper exits
 
 Engine `2026-12-20.6` schedules up to three further recovery attempts

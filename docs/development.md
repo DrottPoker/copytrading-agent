@@ -857,6 +857,12 @@ uses synthetic source events and zero fees. Keep the tests with persisted
 inbox events, paid entries, exhausted depth and rolling limit boundaries
 in the regular integration suite.
 
+The same runner tests a separate burst of 44 BTC reductions on seven
+existing positions, starting before ingestion and including the durable
+claim. It checks SQL volume, executed size, zero residual debt and flat
+inventory after commit. Exit delays start at the fixture receipt before
+ingestion. The reported duration includes local database work.
+
 Use the isolated Compose test database and Redis described above. Run
 `python -m pytest -s tests/integration/test_copy_operations.py` from the backend
 with the same test-only environment. The Compose test server preloads

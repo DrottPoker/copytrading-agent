@@ -1786,7 +1786,12 @@ enters a window. Realized source totals include both endpoints. They expire
 when a fee changes them, an old event leaves the window or a future-dated
 event enters. A backward clock invalidates both sets of references. Neither
 the current mark check nor the final committed source read is cached.
-Mixed pages, recovery, flips and exits keep their individual reads.
+Starting with engine `2026-12-20.7`, close-only realtime bursts also group
+their writes per signal. Under the source and account locks each market
+retains its position and depth. Pending sizes belong to the position ID
+and are read again after any partial fill or skip. A closed position stays
+flat for the remainder of the page. Mixed pages, recovery, flips and
+existing retries keep their individual reads.
 
 Risk quote cache hits require fresh marks for the requested markets on
 each DEX. Concurrent readers share a refresh. On entry-only paper pages
