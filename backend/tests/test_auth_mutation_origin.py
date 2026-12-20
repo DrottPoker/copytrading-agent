@@ -34,6 +34,19 @@ def protected_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 
 
 @pytest.mark.asyncio
+async def test_paper_quality_requires_dashboard_credentials(monkeypatch: pytest.MonkeyPatch):
+    from app.api.routes_paper_trading import router
+
+    app = protected_app(monkeypatch)
+    app.include_router(router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://dashboard.example.com"
+    ) as client:
+        response = await client.get("/paper-trading/quality")
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_authenticated_cross_origin_mutation_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

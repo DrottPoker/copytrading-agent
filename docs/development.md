@@ -600,6 +600,36 @@ detect signals that never reached the database.
   the largest percentage decline from a sampled peak. At least two distinct
   times and a positive initial value are required. Check the actual dates
   before comparing accounts with different starts or gaps.
+- **Change in marked equity** covers the first and last samples with
+  matching equity, timestamp and attribution state in this balance epoch.
+  The view gives their actual dates and flags a shorter period when the
+  return series extends further. Expand the reconciliation for realized
+  PnL plus the change in unrealized PnL, less fees, plus signed funding,
+  external flows and adjustments. Investigate residuals above one cent.
+  This measures posted amounts. Unresolved funding is still outstanding.
+- Positions held at the first mark contribute their change in unrealized
+  PnL and subsequent booked results. New positions include round trips
+  between samples. A liquidation is a realized close. Each reopening is a
+  different position even on the same market. The split uses position
+  IDs and includes all execution paths, independent of the decision cap
+  or changes in policy. A late funding payment uses its posting time.
+  Older samples use the market timestamp when no cash cutoff is available.
+  Unlinked movements remain unassigned. Conflicting movement totals or
+  missing inventory suppress the split.
+- **Gross exposure** uses absolute marked notional at the latest sample.
+  Outside selection means the account's allocation was inactive at that
+  sample. Older inventory can still show gross exposure and concentration
+  with all membership marked unknown. A flat account or unknown
+  membership has no outside percentage. The largest source and market
+  shares use total gross notional. Exit-only status and pending manual
+  requests and retry rows are current at report time.
+- Time outside selection counts account hours with any such position.
+  Multiply the outside notional at the start of each covered interval by
+  its hours to get USD·h. For example, $600 outside for 90 minutes adds
+  1.5 hours and 900 USD·h. Both endpoints need matching marks and known
+  membership, no more than twice the configured interval apart. No time
+  is inferred after the last sample. Check coverage before comparing
+  accounts. An uncovered window has no duration or notional-hours estimate.
 - Matching requires the same source, fill and sequence, agreeing market,
   side, source price, size and time, and the same known engine. Versions
   come from diagnostics or the recorded policy. Conflicting versions are
