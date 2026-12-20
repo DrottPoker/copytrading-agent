@@ -21,6 +21,108 @@ const report = {
 
 afterEach(() => vi.unstubAllGlobals());
 
+const latest = {
+  positions: 3, gross: "1000", outside: "600", outsideCount: 2, outsideShare: "0.6",
+  unknown: "0", unknownCount: 0, largestMarket: "BTC", largestMarketShare: "0.8",
+  largestSourceShare: "0.6",
+};
+const exposure = { at, latest, gaps: true, coveredHours: 4, sampleHours: 10, outsideHours: 1.5, notionalHours: 900 };
+const result = {
+  firstMark: "2026-12-13T15:00:00Z", lastMark: at, partialWindow: false,
+  equityChange: -12, carried: -19, new: 7, unassigned: 0, partial: false,
+  realized: 1, unrealizedChange: -11, fees: 3, funding: 1, external: 0, residual: 0,
+};
+
+it("separates carried losses, new positions and the two accounts' selection coverage", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...report, accounts: [
+      { ...account, result, exposure, pendingExits: 1, exitOnly: true, exitOnlyReason: "loss_limit" },
+      { ...account, key: "b", result: null, exposure: {
+        ...exposure, latest: null, coveredHours: 0, outsideHours: null, notionalHours: null,
+      } },
+    ],
+  })));
+  render(<Quality />);
+  expect(await screen.findByText("−$19.00")).toBeVisible();
+  expect(screen.getByText("+$7.00")).toBeVisible();
+  expect(screen.getByText(/2 of 3 positions · 60/)).toBeVisible();
+  expect(screen.getByText("Pending exits 1")).toBeVisible();
+  expect(screen.getByText("loss limit")).toBeVisible();
+  expect(screen.getByText("900 USD·h")).toBeVisible();
+  expect(screen.getByText(/Selection coverage 4 of 10/)).toBeVisible();
+  expect(screen.getByText(/No usable selection/)).toBeVisible();
+  fireEvent.click(screen.getByText("How the change reconciles"));
+  expect(screen.getByText("−$3.00")).toBeVisible();
+});
+
+it("shows incomplete membership and unassigned amounts without inventing a share", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...report, comparison: null, accounts: [{
+      ...account, result: { ...result, partial: true, partialWindow: true, unassigned: -5, new: null, carried: null },
+      exposure: { ...exposure, latest: { ...latest, unknown: "400", unknownCount: 1, outsideShare: null } },
+    }],
+  })));
+  render(<Quality />);
+  expect(await screen.findByText("Unassigned trading result")).toBeVisible();
+  expect(screen.getByText(/only part of the return period/)).toBeVisible();
+  expect(screen.getByText("−$5.00")).toBeVisible();
+  expect(screen.getByText(/2 of 3 positions · N\/A/)).toBeVisible();
+  expect(screen.getByText(/Selection history is incomplete/)).toBeVisible();
+});
+
+it("keeps historical gross exposure visible when no allocation was recorded", async () => {
+  const legacy = { ...latest, outside: "0", outsideCount: 0, outsideShare: null, unknown: "1000", unknownCount: 3 };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...report, comparison: null, accounts: [{
+      ...account, result: null,
+      exposure: { ...exposure, latest: legacy, coveredHours: 0, outsideHours: null, notionalHours: null },
+    }],
+  })));
+  render(<Quality />);
+  expect(await screen.findByText(/Selection unknown for all 3 positions/)).toBeVisible();
+  expect(screen.getByText("$1,000.00")).toBeVisible();
+  expect(screen.queryByText(/0 of 3 positions/)).toBeNull();
+  expect(screen.queryByText(/Time outside selection/)).toBeNull();
+});
+
+it("replaces the selections when swapping a flat account with a held position", async () => {
+  const flat = { ...latest, positions: 0, gross: "0", outsideCount: 0, outside: "0", outsideShare: null };
+  const a = { ...account, result, exposure };
+  const b = { ...account, key: "b", result: null, exposure: { ...exposure, latest: flat } };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ ...report, accounts: [a, b] }))
+    .mockResolvedValueOnce(Response.json({ ...report, accounts: [b, a] }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<Quality />);
+  const left = await screen.findByRole("combobox", { name: /Account A/ });
+  expect(left).toHaveValue("a+b");
+  expect(screen.getByText(/Flat at this sample/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Swap accounts" }));
+  await waitFor(() => expect(left).toHaveValue("b"));
+  expect(fetcher.mock.calls[1][0]).toContain("left=b");
+  expect(fetcher.mock.calls[1][0]).toContain("right=a%2Bb");
+  expect(screen.getByText(/2 of 3 positions · 60/)).toBeVisible();
+  expect(screen.getByText(/Flat at this sample/)).toBeVisible();
+});
+
+it("keeps the most recent window when a superseded request resolves late", async () => {
+  let finish!: (response: Response) => void;
+  const slow = new Promise<Response>(resolve => { finish = resolve; });
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(report))
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce(Response.json({ ...report, accounts: [{ ...account, result, exposure }] }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<Quality />);
+  const window = await screen.findByRole("combobox", { name: /Window/ });
+  fireEvent.change(window, { target: { value: "30" } });
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  fireEvent.change(window, { target: { value: "1" } });
+  expect(await screen.findByText("−$19.00")).toBeVisible();
+  expect(fetcher.mock.calls[1][1].signal.aborted).toBe(true);
+  finish(Response.json(report));
+  await slow;
+  expect(screen.getByText("−$19.00")).toBeVisible();
+});
+
 it("links a specific experiment and requests a new window without writing", async () => {
   const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json(report));
   vi.stubGlobal("fetch", fetcher);

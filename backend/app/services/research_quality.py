@@ -24,6 +24,7 @@ from app.services.copy_outcomes import (
 )
 from app.services.paper_experiments import account_experiment_rules
 from app.services.paper_performance_service import equity_max_drawdown
+from app.services.research_exposure import risk_report
 
 type Row = dict[str, Any]
 LIMIT = 10000
@@ -251,6 +252,7 @@ async def account_report(
         else None,
         "firstMark": points[0][0] if points else None,
         "lastMark": points[-1][0] if points else None,
+        **await risk_report(session, account, since, now, points),
         "reasons": reasons.most_common(10),
         "versions": [
             {
