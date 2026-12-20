@@ -27,6 +27,10 @@ def test_quote_classification_uses_the_same_clock_as_risk():
         issue = mark_issue({"BTC"}, {"BTC": quote} if quote else {}, 2, NOW)
         assert issue[:2] == ("BTC", expected)
         detail = diag.valuation(expected, "before_risk", "BTC", quote, NOW, 2)
+        assert detail["requestedAt"] == (q.requested_at.isoformat() if quote else None)
+        assert detail["receivedAt"] == (NOW.isoformat() if quote else None)
+        if expected == "stale_mark":
+            assert detail["sourceAt"] == (NOW - timedelta(seconds=3)).isoformat()
         assert detail["ageMs"] == (
             None if not quote else 3000 if expected == "stale_mark" else 2000
         )

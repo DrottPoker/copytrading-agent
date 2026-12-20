@@ -1773,6 +1773,46 @@ position snapshots store Hyperliquid `positionValue` in
 
 ### Shared Copy Decisions
 
+Risk quote cache hits require fresh marks for the requested markets on
+each DEX. Concurrent readers share a refresh. On entry-only paper pages
+the first locked read checks the actual held markets again. A missing or
+stale mark can trigger one refresh outside the locks, followed by a new
+locked read. Incomplete valuations still block increases. Mixed pages
+do not delay exits for an extra attempt to find missing marks.
+
+After a realtime paper batch commits a partial or retryable exit, the
+worker wakes the existing recovery loop once per source. Repeated wakeups
+coalesce. Recovery still checks the original position, residual size and
+depth already used. A recovery attempt cannot request itself. Periodic
+replay remains the fallback after a restart or if no new depth appears.
+Live exits continue through exchange reconciliation.
+
+Engine `2026-12-20` checks new openings, adds and the opening side of
+flips against committed wallet fills for the exact source and market.
+The indexed read starts at the candidate millisecond, includes ties and
+uses the canonical source order. A continuous signed position ending at
+zero or flipping closes that lifecycle even if the source reopened.
+Partial reductions preserve it. Missing or corrected candidates, broken
+continuity and more than 512 rows fail closed. These checks do not apply
+to reductions or exits. Paper repeats mark freshness checks after the read.
+
+The shared rule uses only data visible to the decision. A receipt awaiting
+commit or an exit that arrives later can still race an opening. Live also
+checks the current candidate and later fills after order preparation and
+before marking each unsent attempt dispatching. Only a ready order with
+a pending, unattempted dispatch can be canceled here. Possible submissions
+still require reconciliation. No exchange request runs under these locks.
+
+Paper records `diagnostics.sourceCheck` with the observed status, UTC time,
+row count, truncation flag and hashed references. A proven close records
+`source_position_already_closed` as a policy skip. Inconclusive evidence
+records `source_lifecycle_unknown` as a technical miss. Live stores the
+same evidence in `executionTrace.sourceCheck` on skipped decisions and
+intents. Dispatch evidence uses `dispatchSourceCheck`. Older records
+cannot establish visibility.
+The [copy audit](audit-measurements.md#reproduce-the-december-20-entry-check)
+compares these checks to reconstructed positions separately.
+
 Paper and live copy apply the same rules to a source fill. The code is split so
 each engine keeps only its own execution and bookkeeping:
 
@@ -1870,6 +1910,10 @@ and `paper_risk_service.py` applies them to stored paper state.
   deadline. The observer tests freshness at receipt and writes only hourly
   oracle observations. Risk and entry samples remain eligible. The latest
   eligible observation wins until the rate is checked or recorded.
+  Logs include scheduled and actual starts, held-market discovery time,
+  per-DEX requests, receipts, rejection reasons and storage duration.
+  A valid sample can leave the row unchanged if a newer observation or
+  a rate check won the race. Only committed changes count as written.
   The observer takes no account locks and never creates payments. The
   existing risk pass owns settlement. API outages, timeouts, worker downtime
   and positions opened after the last sample can still leave gaps.

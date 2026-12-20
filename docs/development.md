@@ -655,7 +655,11 @@ field means unknown, including on retries of legacy synthetic IDs.
   replacement and deduplication rules still apply. Synthetic position
   closures without a source trade do not have a signal ID.
 - `batch.id` groups one processing attempt. Count shared timings once per
-  batch. `batch.stagesMs` covers allocation, parallel inputs, fees, open
+  batch. `batch.startedAt` uses UTC. Realtime inbox deliveries include
+  `batch.attempt` and `trace.claimedAt` for the current claim. Original
+  receipts and admission survive retries. The paper batch debug log
+  records completion and commit duration after the write succeeds.
+  `batch.stagesMs` covers allocation, parallel inputs, fees, open
   market lookup, quote loading, books and locks, and account preparation.
   Source state and pricing durations overlap inside parallel inputs.
 - `accountScopeMs` is shared across parts for an account and fill.
@@ -831,19 +835,19 @@ powershell -ExecutionPolicy Bypass -File infra/run-integration-tests.ps1 -PaperB
 
 The runner uses disposable Postgres and Redis. One delivery contains 10,
 44, 100 or 500 ordered BTC fills sharing a receipt time and one source.
-Each case uses 1, 3 or 6 identical accounts and a 20-second decision
+Each case uses 1, 3, 6 or 7 identical accounts and a 20-second decision
 deadline. Market, source state, fees and
 depth are local fixtures. The measured path starts at the paper processor.
 Network and inbox delay, independent concurrent senders and production
 latency are outside this benchmark.
 
-Compare total processing time, SQL statements, receipt-to-decision p95,
+Compare total processing time, SQL statements, receipt-to-decision p50, p95 and p99,
 first-turn counts, p95 within-signal decision spread, outcome differences
 and rejection reasons. A fast run with many stale valuations does less
 work. The suite checks cardinality, opening counts, rotation, page counts
 and budgets for SQL statements and market reads. Wall time varies by host. The regular integration suite
-also checks interrupted delivery, exact replay, expired mark refresh and
-failure to refresh without relaxing risk checks.
+also checks seven-account inbox delivery and replay, changes in held
+markets while pricing and failed refreshes without relaxing risk checks.
 
 Use the isolated Compose test database and Redis described above. Run
 `python -m pytest -s tests/integration/test_copy_operations.py` from the backend

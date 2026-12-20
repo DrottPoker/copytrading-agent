@@ -40,6 +40,7 @@ def diagnostics(fill: dict[str, Any]) -> dict[str, Any]:
         "accountScopeMs": fill.get("_scope_ms"),
         "partMs": clock.snapshot() if clock else None,
         "valuation": fill.get("_valuation"),
+        "sourceCheck": fill.get("_source_check"),
     }
 
 
@@ -51,6 +52,9 @@ def valuation(
         "stage": stage,
         "coin": coin,
         "checkedAt": now.isoformat(),
+        "requestedAt": quote.requested_at.isoformat() if quote else None,
+        "sourceAt": quote.source_at.isoformat() if quote and quote.source_at else None,
+        "receivedAt": quote.received_at.isoformat() if quote else None,
         "maxAgeMs": ttl * 1000,
         "ageMs": quote.age_seconds(now) * 1000 if quote else None,
     }

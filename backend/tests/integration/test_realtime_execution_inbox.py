@@ -250,3 +250,10 @@ async def test_realtime_inbox_retry_does_not_starve_newer_work_and_stale_claim_r
     assert reclaimed is not None
     assert reclaimed.inbox_id == first.inbox_id
     assert reclaimed.attempt_count == 2
+    before = first.stored.rows_for_execution[0]
+    after = reclaimed.stored.rows_for_execution[0]
+    assert before["_attempt"] == 1 and after["_attempt"] == 2
+    assert datetime.fromisoformat(after["_claimed_at"]) >= datetime.fromisoformat(
+        before["_claimed_at"]
+    )
+    assert "_claimed_at" not in reclaimed.stored.inserted_rows[0]

@@ -1,6 +1,6 @@
 # December 20 VPS review and implementation plan
 
-**Proposed work.** This is the follow-up to the
+**Implementation in progress.** This is the follow-up to the
 [December 11 audit](trading-audit.md). Keep live entries off. Preserve all
 seven paper histories, their activation times, outstanding exits, funding
 and loss limits. Leave the account that reached its drawdown limit in
@@ -13,6 +13,39 @@ Could the engine already see that the source had closed that position?
 Then prevent those increases, measure the remaining delay and verify that
 exits still work. Evaluate strategy changes on fresh accounts only after
 the execution and accounting checks pass.
+
+## Phase one implementation status
+
+The first changes through engine `2026-12-20.3` are ready for controlled
+testing. They do not establish production performance or release readiness.
+
+| Step | Implemented | Still to verify or implement |
+|---|---|---|
+| 1-2 | [Read-only report](audit-measurements.md#reproduce-the-december-20-entry-check), paper claim and attempt clocks, synthetic split closes under two transactions. | Run against an isolated restore, reconcile the original window and measure the remaining gaps in trace coverage. |
+| 3 | Shared source continuity check at entry, repeat check at live dispatch, separate reasons for closed and unknown. Tests include a close committed after preparation, a retained source, a partial reduction and a correction. | Check residual races after the final read on new paper data. Complete the account reset, minimum-size and restart matrix. |
+| 4 | Wake paper recovery after pending realtime exits. Test duplicate delivery from ingestion through paper commit on seven accounts. Expand the local burst matrix. | Profile SQL and account processing under mixed traffic, measure residual wake times and address the latency tail. |
+| 5 | Recheck held markets after contention, share concurrent DEX refreshes and retry missing marks once on entry-only pages. Record the quote clocks on a valuation gap. | Measure stale rates per signal under real contention and test throttling with concurrent exits. |
+| 6 | Instrument the independent funding observer from scheduling through storage, including rejected samples and unchanged rows. | Correlate outages with worker health, audit historical exceptions and verify a full paper week before changing the schedule. |
+
+### Local seven-account measurement
+
+The [synthetic entry benchmark](development.md#copy-operation-regression-checks)
+on December 20 used local PostgreSQL, fixture prices and one source. All
+16 matrix cases passed their correctness and query budget assertions.
+The times below cover all paper decisions including skips, measured
+from the shared fixture receipt. This benchmark excludes network and
+inbox waits. It does not measure exit latency or prove an improvement
+over the VPS baseline.
+
+| Source fills | Decisions | p50 (s) | p95 (s) | p99 (s) | SQL statements |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 70 | 0.501 | 0.941 | 0.976 | 416 |
+| 100 | 700 | 4.756 | 7.990 | 8.265 | 4,151 |
+| 500 | 3,500 | 14.547 | 30.622 | 32.120 | 19,323 |
+
+The two-second p95 target remains open. Profile the repeated queries
+per account and signal before increasing concurrency. Preserve the final
+source read, actual book depth, age checks and exposure limits.
 
 ## What the review established
 

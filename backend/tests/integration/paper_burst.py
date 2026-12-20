@@ -24,11 +24,11 @@ from .test_paper_copy_activation import (
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("copy_market")]
 
 
-def p95(values):
-    return round(sorted(values)[ceil(len(values) * 0.95) - 1], 1)
+def percentile(values, fraction):
+    return round(sorted(values)[ceil(len(values) * fraction) - 1], 1)
 
 
-@pytest.mark.parametrize("accounts", [1, 3, 6])
+@pytest.mark.parametrize("accounts", [1, 3, 6, 7])
 @pytest.mark.parametrize("count", [10, 44, 100, 500])
 async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatch):
     async with integration_sessionmaker() as session:
@@ -94,10 +94,12 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
         len({(r.action, r.skipped_reason, r.size) for _, r in group}) > 1
         for group in by_signal.values()
     )
+    delays = [t for group in by_signal.values() for t, _ in group]
     print(
         f" burst={count} accounts={accounts} elapsed={elapsed:.0f}ms sql={statements}"
-        f" p95={p95([t for group in by_signal.values() for t, _ in group])}ms"
-        f" first={min(first.values())}-{max(first.values())} gap95={p95(gaps)}ms"
+        f" n={len(delays)} p50={percentile(delays, 0.5)}ms p95={percentile(delays, 0.95)}ms"
+        f" p99={percentile(delays, 0.99)}ms"
+        f" first={min(first.values())}-{max(first.values())} gap95={percentile(gaps, 0.95)}ms"
         f" different={disagreements} batches={len(batches)} {dict(outcomes)}"
     )
     assert outcomes["open"] == accounts

@@ -4021,6 +4021,9 @@ class NoPersistedIntentSession:
     async def scalar(self, _statement):
         return None
 
+    async def scalars(self, _statement):
+        return []
+
 
 @pytest.mark.asyncio
 async def test_live_opening_below_the_minimum_enters_with_one_minimum_order(monkeypatch) -> None:

@@ -199,6 +199,7 @@ from app.services.realtime_subscription_state_service import (
     realtime_subscription_stale_after_seconds,
 )
 from app.services.risk_quotes import QuoteCache, RiskQuote, fresh_marks
+from app.services.source_entry import check_committed_source
 from app.services.trading_account_service import sync_paper_trading_account_mirrors
 from app.services.trading_core import (
     MinOrderAdjustment as PaperMinOrderAdjustment,
@@ -1964,6 +1965,7 @@ async def process_paper_page(
     offset: int,
 ) -> CopyBatchResult:
     batch_start = monotonic_ns()
+    started_at = datetime.now(UTC)
     batch = StageClock("allocation")
     allocations = await copy_allocations(
         session,
@@ -2057,6 +2059,7 @@ async def process_paper_page(
         settings=resolved_settings,
         risk_quotes=risk_quotes,
         quote_cache=quote_cache,
+        entry_only=needs_marks and all(is_single_entry(row) for row in fills),
     )
     batch.advance("prepareAccounts")
     first_observed_at = await load_paper_first_observations(
@@ -2095,6 +2098,7 @@ async def process_paper_page(
 
     processed = 0
     skipped = 0
+    pending_closes = 0
     realized_pnl = ZERO
     fee_usd = ZERO
 
@@ -2115,6 +2119,8 @@ async def process_paper_page(
     followups: list[PaperCopyFill] = []
     batch_metrics = {
         "id": uuid4().hex,
+        "startedAt": started_at.isoformat(),
+        "attempt": fills[0].get("_attempt"),
         "size": len(fills),
         "stagesMs": batch.snapshot(),
         "sourceStateMs": source_clock.elapsed_ms,
@@ -2125,6 +2131,7 @@ async def process_paper_page(
         fill = dict(
             fill,
             _batch_metrics=batch_metrics,
+            _require_stored=recovery_page is not None or first_observed_at_by_fill_id is None,
             _signal_id=signal_id(normalized_source_wallet, external_id),
             _batch_start=batch_start,
             # A repeated ID may have just been written by this transaction.
@@ -2311,6 +2318,7 @@ async def process_paper_page(
                 )
                 processed += fill_result.processed_fills
                 skipped += fill_result.skipped_fills
+                pending_closes += fill_result.pending_closes
                 realized_pnl += fill_result.realized_pnl_usd
                 fee_usd += fill_result.fee_usd
                 if fill_result.accounts_updated > 0:
@@ -2318,7 +2326,15 @@ async def process_paper_page(
 
     if recovery_page:
         await acknowledge_page(session, recovery_page, duplicates)
+    committing = monotonic_ns()
     await session.commit()
+    logger.debug(
+        "Paper batch committed batch=%s at=%s commit_ms=%.3f elapsed_ms=%.3f",
+        batch_metrics["id"],
+        datetime.now(UTC).isoformat(),
+        (monotonic_ns() - committing) / 1e6,
+        (monotonic_ns() - batch_start) / 1e6,
+    )
     if followups:
         try:
             await record_followups(session, client, followups, resolved_settings)
@@ -2328,6 +2344,7 @@ async def process_paper_page(
     return CopyBatchResult(
         processed_fills=processed,
         skipped_fills=skipped,
+        pending_closes=pending_closes,
         realized_pnl_usd=realized_pnl,
         fee_usd=fee_usd,
     )
@@ -4514,6 +4531,12 @@ async def apply_open_part(
     execution_context = decision.execution_context
     if decision.reason is not None or execution_context is None or decision.sizing is None:
         return await skip(decision.reason or "execution_price_unavailable", execution_context)
+    clock.advance("sourceCheck")
+    check = await check_committed_source(session, allocation.source_wallet, fill, part)
+    if check.reason:
+        return await skip(check.reason, execution_context)
+    if risk_quotes is not None and not check_marks(risk_quotes, "after_source_check"):
+        return await skip("paper_valuation_unavailable", execution_context)
     experiment_rule = JOIN_PREEXISTING_ON_ADD if decision.joined or follow_fill_only else None
     if opening:
         if reason := opening.blocked(part, execution_context.observed_price, settings):
@@ -4912,6 +4935,7 @@ async def apply_close_part(
         mark_paper_close_skips_aggregated(aggregated_skips, into=close_fill)
     return CopyBatchResult(
         processed_fills=1,
+        pending_closes=int(close_fill.retry_position_id is not None),
         accounts_updated=1,
         realized_pnl_usd=realized_pnl,
         fee_usd=fee,
@@ -4927,6 +4951,7 @@ async def lock_source_with_books(
     settings: Settings,
     risk_quotes: dict[str, RiskQuote] | None = None,
     quote_cache: QuoteCache | None = None,
+    entry_only: bool = False,
 ) -> tuple[list[PaperTradingAccount], dict[str, OrderBook]]:
     """Refresh once outside the locks, then re-read all mutable inventory."""
     books = await load_paper_order_books(client, coins=coins, settings=settings) if coins else {}
@@ -4935,10 +4960,27 @@ async def lock_source_with_books(
         accounts = await lock_paper_accounts_for_source_copy(session, source_wallet=source_wallet)
         if attempt or not accounts:
             break
+        # Another source may have opened a market during pricing. Never add
+        # a wait for missing marks to a page that also carries exits.
+        required: set[str] = set()
+        if entry_only:
+            held = await session.scalars(
+                select(PaperPosition.coin)
+                .where(PaperPosition.account_key.in_([account.key for account in accounts]))
+                .distinct()
+            )
+            required = coins.union(held)
         now = datetime.now(UTC)
         ttl = settings.trading_copy_market_price_cache_stale_seconds
         expired = {coin for coin, book in books.items() if not current_book(book, settings, now)}
-        stale = {c for c, q in (risk_quotes or {}).items() if not q.fresh(now, ttl)}
+        quotes = risk_quotes or {}
+        stale = {
+            coin
+            for coin in (required if entry_only else quotes.keys())
+            if (q := quotes.get(coin)) is None
+            or (entry_only and q.mark is None)
+            or not q.fresh(now, ttl)
+        }
         if not expired and not stale:
             break
         await session.commit()
@@ -5165,7 +5207,11 @@ async def record_skip(
     session.add(skipped_fill)
     if fill.get("_followups") is not None and part.action in {"open", "flip_open"}:
         fill["_followups"].append(skipped_fill)
-    return CopyBatchResult(skipped_fills=1, skip_reasons={reason: 1})
+    return CopyBatchResult(
+        skipped_fills=1,
+        skip_reasons={reason: 1},
+        pending_closes=int(skipped_fill.retry_position_id is not None),
+    )
 
 
 def paper_copy_fill(

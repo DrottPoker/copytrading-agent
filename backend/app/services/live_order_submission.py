@@ -28,7 +28,8 @@ from app.integrations.hyperliquid_live_client import (
     HyperliquidLiveTradingConfigurationError,
     LiveOrderResult,
 )
-from app.services.copy_decision import decision_expired
+from app.services.copy_decision import ENTRY_ACTIONS, SOURCE_HISTORY_UNKNOWN, decision_expired
+from app.services.copy_signal_service import plan_source_fill, source_fill_from_wallet_fill
 from app.services.job_lock_service import (
     JobLockAlreadyHeldError,
     job_lock,
@@ -113,6 +114,7 @@ from app.services.live_trading_errors import (
     LiveCopyEntryLifecycleDeferred,
     LiveOrderSubmitError,
 )
+from app.services.source_entry import check_committed_source, entry_fingerprint
 from app.services.source_fill_ordering import source_fill_order_components
 from app.services.trading_core import (
     EntryExposure,
@@ -822,6 +824,81 @@ def live_copy_capacity_order_reservation(
     return requested_notional * min(outstanding_size / requested_size, Decimal("1"))
 
 
+async def recheck_unsent_entry(
+    session: AsyncSession,
+    intent: TradeIntent,
+    order: TradingOrder,
+    dispatch: TradingOrderDispatch,
+    settings: Settings,
+) -> None:
+    """Preparation commits. Fence only the unsent attempt before marking dispatching."""
+    account = await load_live_account_for_update(session, account_key=intent.account_key)
+    await acquire_live_copy_lifecycle_lock(session, account_key=intent.account_key)
+    source = await get_live_copy_source_state(
+        session, account_key=intent.account_key, source_wallet=intent.source_wallet, for_update=True
+    )
+    await session.refresh(order, with_for_update=True)
+    await session.refresh(dispatch, with_for_update=True)
+    if order.status != "ready" or dispatch.status != "pending" or dispatch.attempt_count:
+        raise LiveCopyEntryLifecycleDeferred("live_dispatch_state_changed")
+
+    candidate = await session.scalar(
+        select(WalletFill)
+        .where(
+            WalletFill.wallet_address == intent.source_wallet,
+            WalletFill.external_fill_id == intent.source_fill_id,
+            WalletFill.coin == intent.coin,
+        )
+        .execution_options(populate_existing=True)
+    )
+    trace = dict(intent.execution_trace or {})
+    reason: str | None = SOURCE_HISTORY_UNKNOWN
+    if account.status != "enabled":
+        reason = "account_not_enabled"
+    elif (
+        source is None
+        or source.status != "active"
+        or not source.entry_eligible
+        or source.activated_at > order.created_at
+    ):
+        reason = "source_lifecycle_inactive"
+    elif candidate is not None:
+        fill = source_fill_from_wallet_fill(candidate)
+        fill["_require_stored"] = True
+        part = next(
+            (
+                p
+                for p in plan_source_fill(fill)
+                if p.sequence_index == intent.sequence_index
+                and p.action in ENTRY_ACTIONS
+                and p.side == intent.side
+            ),
+            None,
+        )
+        original = (trace.get("sourceCheck") or {}).get("candidate")
+        if (
+            part is not None
+            and trace.get("exchangeMs", candidate.timestamp_ms) == candidate.timestamp_ms
+            and (original is None or original == entry_fingerprint(fill, part))
+        ):
+            check = await check_committed_source(session, intent.source_wallet, fill, part)
+            trace["dispatchSourceCheck"] = fill["_source_check"]
+            reason = check.reason
+            if decision_expired(fill, settings):
+                reason = "decision_deadline_exceeded"
+    dispatch.execution_trace = trace
+    if reason is None:
+        await ensure_live_entry_intent_is_fresh(
+            session, intent=intent, order=order, settings=settings
+        )
+        return
+    order.status = dispatch.status = "canceled"
+    dispatch.completed_at = datetime.now(UTC)
+    dispatch.last_error = order.error = f"live_{reason}"
+    await session.commit()
+    raise LiveCopyEntryLifecycleDeferred(order.error, state_reclassified=True)
+
+
 async def submit_live_trade_intent_under_account_lock(
     session: AsyncSession,
     *,
@@ -932,6 +1009,8 @@ async def submit_live_trade_intent_under_account_lock(
                     submitted=False,
                 )
 
+            if is_live_copy_entry:
+                await recheck_unsent_entry(session, intent, order, dispatch, settings)
             await mark_live_order_dispatching(
                 session,
                 order=order,
@@ -940,7 +1019,7 @@ async def submit_live_trade_intent_under_account_lock(
             exchange_intent = replace(intent, client_order_id=dispatch.client_order_id)
             started = monotonic_ns()
             dispatch.execution_trace = {
-                **(intent.execution_trace or {}),
+                **(dispatch.execution_trace or intent.execution_trace or {}),
                 "submittedAt": datetime.now(UTC).isoformat(),
             }
             try:

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from app.services.copy_policy import COPY_ENGINE_VERSION
 
-PARITY_REVIEWED_ENGINE_VERSION = "2026-12-14.2"
+PARITY_REVIEWED_ENGINE_VERSION = "2026-12-20.3"
 UNREVIEWED_ENGINE_GAP_KEY = "unreviewed_engine_version"
 
 
@@ -59,7 +59,7 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="paper_risk_sampling",
         title="Paper uses sampled marks and funding oracles",
         detail=(
-            "Paper checks fresh marks on entry and risk passes. Funding uses the last "
+            "Paper retries missing marks once on entry-only pages. Funding uses the last "
             "bounded pre-hour oracle observation, including independent samples. "
             "Exchange settlement, collateral netting "
             "and liquidation execution can differ. Live funding requires unique attribution."
@@ -80,8 +80,8 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="paper_residual_exits",
         title="Paper retries confirmed residuals by position",
         detail=(
-            "Paper reserves unfilled reductions, retries dashboard closes and blocks a "
-            "hard-stop restart until flat. Live must reconcile submitted orders by client ID "
+            "Paper wakes recovery for unfilled realtime reductions, retries dashboard closes "
+            "and blocks a hard-stop restart until flat. Live must reconcile orders by client ID "
             "before any new submission."
         ),
         since_engine_version="2026-12-11.4",
@@ -115,7 +115,8 @@ PARITY_GAPS: tuple[ParityGap, ...] = (
         key="live_dispatch_limits",
         title="Live applies extra checks before submission",
         detail=(
-            "Live checks submission deadlines, order rate and exchange account limits. "
+            "Live rechecks source closure and deadlines after preparing each dispatch. "
+            "It also checks order rate and exchange account limits. "
             "Paper uses simulated margin and retains the position's margin mode on adds. "
             "An exchange can reject a change of leverage or margin mode."
         ),

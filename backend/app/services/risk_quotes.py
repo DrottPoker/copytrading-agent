@@ -159,15 +159,26 @@ class QuoteCache:
     async def fetch(
         self, client: HyperliquidClient, coins: set[str], ttl: float
     ) -> dict[str, RiskQuote]:
-        dexes = {coin.partition(":")[0] if ":" in coin else "" for coin in coins}
+        dexes: dict[str, set[str]] = {}
+        for coin in coins:
+            dexes.setdefault(coin.partition(":")[0] if ":" in coin else "", set()).add(coin)
         if any(dexes):
             await self.load_indices(client)
 
         async def batch(dex: str) -> dict[str, RiskQuote]:
+            previous = self.quotes.get(dex)
             async with self.locks.setdefault(dex, asyncio.Lock()):
                 start = datetime.now(UTC)
                 cached = self.quotes.get(dex)
-                if cached and all(q.fresh(start, ttl / 2) for q in cached.values()):
+                # Share one in-flight response even during a market outage.
+                if cached is not None and cached is not previous:
+                    return cached
+                if cached and all(
+                    (q := cached.get(coin)) is not None
+                    and q.mark is not None
+                    and q.fresh(start, ttl / 2)
+                    for coin in dexes[dex]
+                ):
                     return cached
                 try:
                     data = await client.meta_and_asset_ctxs(dex=dex or None)

@@ -26,6 +26,7 @@ from app.services.copy_signal_service import (
     build_execution_context,
     decimal_or_zero,
     is_preexisting_source_add,
+    plan_source_fill,
     resolve_source_current_position,
     source_fill_age_exceeds_entry_limit,
     source_state_available_for_reconciliation,
@@ -34,6 +35,7 @@ from app.services.copy_types import CopySourceAllocation
 from app.services.market_fees import VALIDATOR_MARKET_FEES, paper_fee_usd
 from app.services.order_precision import normalize_perp_entry
 from app.services.paper_experiments import PaperExperimentRules
+from app.services.source_fill_ordering import source_fill_order_key
 from app.services.trading_core import (
     EntryExposure,
     EntrySizingDecision,
@@ -68,6 +70,54 @@ CLOSE_ALREADY_PENDING = "close_already_pending"
 CLOSE_RATIO_MISSING = "close_ratio_missing"
 CLOSE_SIZE_ZERO = "close_size_zero"
 CLOSE_BELOW_MIN_ORDER = "close_below_min_order_notional"
+SOURCE_CLOSED = "source_position_already_closed"
+SOURCE_HISTORY_UNKNOWN = "source_lifecycle_unknown"
+
+
+@dataclass(frozen=True)
+class SourceCheck:
+    reason: str | None
+    through: str
+
+    @property
+    def status(self) -> str:
+        if self.reason is None:
+            return "open"
+        return "closed" if self.reason == SOURCE_CLOSED else "unknown"
+
+
+def check_source_lifecycle(
+    fill: dict[str, Any], part: SourceFillPart, history: list[dict[str, Any]]
+) -> SourceCheck:
+    """Follow one source side until the first flat boundary, even if it reopened."""
+    candidate = str(fill["externalFillId"])
+    held = part.start_position
+    sign = ONE if part.side == "long" else -ONE
+    if held is None or not held.is_finite() or held * sign < ZERO or part.source_size <= ZERO:
+        return SourceCheck(SOURCE_HISTORY_UNKNOWN, candidate)
+    held += sign * part.source_size
+    through = candidate
+    start = source_fill_order_key(fill)
+    for event in sorted(history, key=source_fill_order_key):
+        key = str(event["externalFillId"])
+        if key == candidate or source_fill_order_key(event) <= start:
+            continue
+        parts = plan_source_fill(event)
+        if not parts:
+            return SourceCheck(SOURCE_HISTORY_UNKNOWN, key)
+        current = parts[0]
+        if current.start_position != held or current.side != part.side:
+            return SourceCheck(SOURCE_HISTORY_UNKNOWN, key)
+        if current.action == "open":
+            held += sign * current.source_size
+        elif current.source_size == abs(held):
+            return SourceCheck(SOURCE_CLOSED, key)
+        elif current.action == "close" and current.source_size < abs(held):
+            held -= sign * current.source_size
+        else:
+            return SourceCheck(SOURCE_HISTORY_UNKNOWN, key)
+        through = key
+    return SourceCheck(None, through)
 
 
 @dataclass(frozen=True)

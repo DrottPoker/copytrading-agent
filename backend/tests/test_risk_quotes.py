@@ -1,16 +1,43 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
+
+import pytest
 
 from app.services.paper_execution_simulator import (
     cross_liquidation_due,
     isolated_liquidation_due,
     maintenance_margin_usd,
 )
-from app.services.risk_quotes import margin_tiers, parse_contexts
+from app.services.risk_quotes import QuoteCache, margin_tiers, parse_contexts
 
 from .test_paper_execution_simulator import position
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", ["absent", "missing_mark"])
+async def test_missing_btc_refreshes_once_for_concurrent_requests(initial):
+    class Client:
+        calls = 0
+
+        async def meta_and_asset_ctxs(self, *, dex):
+            assert dex is None
+            self.calls += 1
+            await asyncio.sleep(0)
+            assets = [{"name": "ETH"}]
+            quotes = [{"markPx": "10"}]
+            if self.calls > 1 or initial == "missing_mark":
+                assets.append({"name": "BTC"})
+                quotes.append({"markPx": "100" if self.calls > 1 else None})
+            return [{"universe": assets}, quotes]
+
+    cache, client = QuoteCache(), Client()
+    await cache.fetch(client, {"ETH"}, 10)
+    results = await asyncio.gather(*(cache.fetch(client, {"BTC"}, 10) for _ in range(7)))
+    assert client.calls == 2
+    assert all(result["BTC"].mark == 100 for result in results)
 
 
 def test_dex_identity_and_independent_prices():

@@ -4,6 +4,26 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-20
+
+### Risk marks
+
+Engine `2026-12-20.3` refreshes incomplete market data for paper
+entries and checks held markets again after waiting for account locks.
+Record quote times on valuation gaps, the source check on skipped live
+decisions and the outcome of hourly oracle writes.
+
+### Paper recovery
+
+Engine `2026-12-20.2` wakes paper recovery for pending realtime exits
+after commit. Extend ingestion, replay and burst checks to seven accounts.
+
+### Source position checks
+
+Engine `2026-12-20` checks for an already closed source position before
+increasing exposure in paper and live. Recheck unsent live dispatches
+after preparation. Record paper claim times and add a read-only copy audit.
+
 ## 2026-12-15
 
 ### Dashboard performance
