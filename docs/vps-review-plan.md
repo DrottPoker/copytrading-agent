@@ -244,6 +244,38 @@ representative load checks, a complete P0 observation week and all three
 seven-day windows remain outstanding. No research or trading switches
 were changed on the VPS.
 
+The deployment readiness check passed for `91aea0c`. After the trading
+worker restarted at 03:17:23 UTC, all seven cash balances reconciled,
+all ten requested streams were connected, no exits were pending and all
+held sources had coverage. The first seven account samples had complete
+valuations and selection exposure. There were no new decisions by 03:19 UTC.
+The 207 older funding exceptions remained open.
+
+## Phase three implementation status
+
+The first part of [step 10](#10-test-source-selection-and-concentration-before-changing-scores)
+adds [Copy timing](development.md#research-copy-timing) under Forskning.
+Select 24 hours, seven days or 30 days. Choose a holding time from 500 ms
+to five minutes to compare the share of closures and positive source
+results through that duration. The control affects only the display.
+The adjacent panel uses actual matched opening clocks, including skips.
+
+Two read-only, rolling seven-day checks on December 20 illustrate the
+different populations. At 03:08 UTC, 106 of 133 currently enabled sources
+had 1,080 reconstructed closures. Of these, 204 lasted at most ten seconds
+and accounted for 0.74% of total positive source results after fees.
+At 03:12 UTC, 153 of 1,079 closures matched realtime opening decisions
+across 11 sources. No matched position closed before receipt. By the
+first decision, 81 had closed. Of those, four had an entry on at least
+one account and 77 only had skips. Median opening-to-decision time was
+2.73 seconds and p95 was 6.39 seconds.
+
+The two checks use different cutoffs and span engine versions. They
+cannot measure the new release in isolation or estimate missed returns.
+Current membership can differ from historical membership. Keep these
+diagnostics out of ranking. Selection-time comparisons, capital-tier net
+outcomes and forward tests A, D and E still need prospective evidence.
+
 ## What the review established
 
 The VPS ran `d0c75d2` with engine `2026-12-14.2`. The common paper window
