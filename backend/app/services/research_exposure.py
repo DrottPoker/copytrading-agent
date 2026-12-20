@@ -75,6 +75,12 @@ def breakdown(start: Row, end: Row, movements: list[Row], external: Decimal) -> 
         return None
     totals["external"] = external
     totals["residual"] -= external
+    opening_equity = Decimal(start["equity"])
+    net_return = (
+        (totals["equityChange"] - external) / opening_equity
+        if opening_equity > 0 and abs(totals["residual"]) <= MAX_DIFFERENCE
+        else None
+    )
     before, after = inventory(start), inventory(end)
     linked = before is not None and after is not None
     # Never distribute a timing or legacy discrepancy across known positions.
@@ -102,6 +108,7 @@ def breakdown(start: Row, end: Row, movements: list[Row], external: Decimal) -> 
     unassigned = totals["equityChange"] - external - totals["residual"] - carried - new
     return {
         **totals,
+        "netTradingReturn": net_return,
         "carried": carried if linked else None,
         "new": new if linked else None,
         "unassigned": unassigned,

@@ -1,8 +1,9 @@
-import { formatNumber, formatSignedUsd } from "@/lib/format";
+import { formatNumber, formatSignedUsd, formatUsd } from "@/lib/format";
 
 type Origin = { engine: string | null; path: string };
 type Counts = Origin & {
   parts: number; prevented: number; uncertain: number; entries: number;
+  bookEntries?: number; medianDepthUsd?: string | number | null;
   verifiedOpen: number; closedEvidence: number; classified: number; late: number;
   timed: number; p50Ms: number | null; p95Ms: number | null; p99Ms: number | null;
   fullCloses: number; flatTimed: number; flatP95Ms: number | null;
@@ -36,6 +37,8 @@ export function Execution({ execution, fundingOrigins }: ExecutionReport) {
               <p className="text-fg">P50 {duration(group.p50Ms)} · P95 {duration(group.p95Ms)} · P99 {duration(group.p99Ms)}</p>
               <p>Source close to flat P95 · {duration(group.flatP95Ms)} · {group.flatTimed} of {group.fullCloses} full exits timed</p>
               <p>Source verified open · {group.verifiedOpen} of {group.entries} increases</p>
+              <p>Median visible depth · {group.medianDepthUsd == null ? "N/A" : formatUsd(group.medianDepthUsd)} · {group.bookEntries ?? 0} of {group.entries} increases.
+                Captured asks for buys and bids for sells, before consumption and price limits.</p>
               {group.closedEvidence > 0 && <p className="text-negative">{group.closedEvidence} increases with confirmed closed evidence</p>}
               <p>Partial fills · {group.partial} of {group.requested} known requests · {group.executed} fills</p>
               <p>Price shortfall · {group.priced ? formatSignedUsd(group.shortfallUsd) : "N/A"} · {group.priced} of {group.executed} priced. Positive means worse.</p>
