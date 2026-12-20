@@ -19,7 +19,7 @@ backup identifier, Git SHA, schema and effective timing settings.
 python -m app.cli.copy_audit --start 2026-12-14T00:59:13.795831Z --stop 2026-12-20T00:08:08.030598Z
 ```
 
-Version 1 uses one read-only repeatable-read transaction. The digest covers
+Version 2 uses one read-only repeatable-read transaction. The digest covers
 the canonical report before adding the digest field. The cohort uses paper
 record creation time. Each executed opening, add or flip opening counts
 once per account part. Match the source wallet, exact market, side and
@@ -29,12 +29,24 @@ the closing millisecond is a proxy. It cannot prove a committed close at
 decision time. Report visible violations only from explicit engine evidence.
 Do not treat absent historical diagnostics as proof the check ran.
 
-Timing includes skips and separates retries and recovery by path. The
+Timing includes skips and separates retries and recovery by path.
+Use the `kind=all` row for each path total. Other rows break down the
+same decisions. Do not add them to the total or pool retries with first
+decisions. A retry is never a new source signal. Distinct signal counts
+are local to each group and cannot be summed across groups. The
 three decision percentiles are nearest-rank p50, p95 and p99 in seconds.
 Queue delay runs from admission before commit to the current claim. Only
 ordered timestamps contribute. Reversed intervals and missing fields can
 reduce coverage. The earlier review also used execution observation time
 for latency, so reconcile boundary rows before comparing distributions.
+
+`valuation` lists blocking markets, stages, reasons and unique signals.
+Missing historical diagnostics remain null. `pendingFunding` separates
+boundaries before the start from those inside the window, using the
+pending state at the snapshot time. An absent group has no pending rows.
+Later settlements can change this result on a newer restore. Keep the
+backup identifier with the digest. A missing oracle cannot be reconstructed
+from an available rate or a later mark.
 
 ## 1. Marked returns
 
