@@ -668,6 +668,42 @@ detect signals that never reached the database.
   candidate with no coexisting position, cannot supply a combined value.
   Compare one pair at a time to avoid counting the same fill repeatedly.
 
+## Research copy timing
+
+The private `GET /research/timing?days=7` endpoint reads a single database
+snapshot. It accepts 1 through 30 days. It makes no writes or exchange
+requests and needs neither study registration nor decision history. Only
+aggregates leave the API. Scoring and the copy engine do not use this report.
+
+- Use the currently enabled, unarchived watchlist. Include reconstructed
+  trades only when the source sync revision matches the wallet fill revision.
+  This checks processing of received data. It cannot detect missing feeds
+  or reconstruct past eligibility. Use source close time in the half-open
+  window ending at the report time, with a warning above 10,000 closures.
+  Open positions and ignored source fills have no completed duration here.
+- Valid durations equal close minus open and are nonnegative. Cumulative
+  thresholds include equality. Profit share divides positive realized
+  source PnL after trade fees in the threshold by all such gains among valid
+  durations. Funding and paper results are excluded. Without gains the share
+  is unavailable. Each position counts once, with no equal-wallet weighting.
+- Match realtime paper opening parts by source, market, side and exact
+  opening millisecond across accounts. Include skips and flip openings.
+  Exclude ambiguous lifecycles and multiple distinct fill parts. An order
+  book counts once when any matched account recorded depth. Later additions
+  and recovery cannot substitute for the original realtime opening.
+- Require agreeing exchange and first receipt times and ordered, timezone-aware
+  clocks through the report time on every matching row. Use the earliest
+  decision, even if it skipped. Report nearest-rank percentiles separately
+  for opening to receipt, receipt to decision and opening to decision.
+  A close must strictly precede a timestamp to count as already closed.
+  Among timed openings, any matching paper execution counts as an entry.
+  An entry after a later account's delay can still follow an early skip.
+  Use Data quality for per-account execution evidence.
+
+The watchlist, measurement coverage and engine versions can vary. This
+retrospective sample cannot establish what was known at selection, prove
+the close was visible in a decision transaction or justify a scoring rule.
+
 ## Paper funding audit
 
 Forskning and the operations warning report payments pending for at least

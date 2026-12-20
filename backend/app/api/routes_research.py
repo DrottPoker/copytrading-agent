@@ -1,10 +1,10 @@
-"""Authenticated dashboard access to preregistered research trials."""
+"""Authenticated dashboard access to research data and preregistered trials."""
 
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,9 +14,10 @@ from app.core.config import Settings, get_settings
 from app.db.models import ResearchTrial
 from app.services.paper_trading_service import PaperAccountCreateError
 from app.services.ranking_study import Row
+from app.services.research_timing import timing_report
 from app.services.research_trials import dashboard, finish, public, start, unavailable
 
-router = APIRouter(prefix="/research/trials", tags=["research"])
+router = APIRouter(prefix="/research", tags=["research"])
 Session = Annotated[AsyncSession, Depends(db_session)]
 Config = Annotated[Settings, Depends(get_settings)]
 
@@ -29,12 +30,17 @@ class Enrollment(BaseModel):
     confirmed: Literal[True]
 
 
-@router.get("")
+@router.get("/timing")
+async def copy_timing(session: Session, days: Annotated[int, Query(ge=1, le=30)] = 7) -> Row:
+    return await timing_report(session, days)
+
+
+@router.get("/trials")
 async def list_trials(session: Session, settings: Config) -> Row:
     return await dashboard(session, settings)
 
 
-@router.post("")
+@router.post("/trials")
 async def enroll(payload: Enrollment, session: Session, settings: Config) -> Row:
     if reason := unavailable(settings):
         raise HTTPException(403, reason)
@@ -46,7 +52,7 @@ async def enroll(payload: Enrollment, session: Session, settings: Config) -> Row
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/{identity}/cancel")
+@router.post("/trials/{identity}/cancel")
 async def cancel(identity: UUID, session: Session, settings: Config) -> Row:
     if reason := unavailable(settings):
         raise HTTPException(403, reason)
