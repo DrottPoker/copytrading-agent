@@ -6,6 +6,12 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Realtime entry processing
+
+Engine `2026-12-20.4` groups paper writes per source signal and reuses
+locked positions, depth and historical loss inputs during an entry burst.
+Refresh the inputs when a rolling window changes or a fee is charged.
+
 ### Risk marks
 
 Engine `2026-12-20.3` refreshes incomplete market data for paper

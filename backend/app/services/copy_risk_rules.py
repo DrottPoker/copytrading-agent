@@ -185,6 +185,23 @@ def performance_loss_pct(current_index: Decimal, reference_index: Decimal) -> De
     return max(ONE - current_index / reference_index, ZERO)
 
 
+@dataclass(frozen=True)
+class LossReferences:
+    peak: Decimal | None
+    daily: Decimal | None
+    weekly: Decimal | None
+    as_of: datetime
+    valid_until: datetime | None
+
+    def at(self, current: Decimal, stored_peak: Decimal | None) -> AccountLossState:
+        peak = max(Decimal(self.peak or ZERO), stored_peak or ZERO)
+        return AccountLossState(
+            daily_loss_pct=performance_loss_pct(current, Decimal(self.daily or ZERO)),
+            weekly_loss_pct=performance_loss_pct(current, Decimal(self.weekly or ZERO)),
+            drawdown_pct=performance_loss_pct(current, peak),
+        )
+
+
 async def loss_state_from_series(
     session: AsyncSession,
     *,
@@ -212,7 +229,28 @@ async def loss_state_from_series(
         )
     if latest is None:
         return None
-    current = Decimal(latest)
+    references = await load_loss_references(
+        session,
+        value_column=value_column,
+        recorded_at_column=recorded_at_column,
+        scope=scope,
+        now=now,
+        windows=windows,
+    )
+    return references.at(Decimal(latest), stored_peak)
+
+
+async def load_loss_references(
+    session: AsyncSession,
+    *,
+    value_column: Any,
+    recorded_at_column: Any,
+    scope: list[Any],
+    now: datetime,
+    windows: LossLimitWindows,
+    track_boundaries: bool = False,
+) -> LossReferences:
+    """Load historical anchors, optionally including when a window next moves."""
 
     def since_scope(since: datetime | None) -> list[Any]:
         return scope if since is None else [*scope, recorded_at_column >= since]
@@ -228,8 +266,16 @@ async def loss_state_from_series(
         first = select(value_column).where(*in_scope).order_by(recorded_at_column.asc()).limit(1)
         return func.coalesce(previous.scalar_subquery(), first.scalar_subquery())
 
-    # One statement keeps all three references on the same database snapshot.
-    series_peak, daily, weekly = (
+    boundaries = []
+    if track_boundaries:
+        for days, since in ((1, windows.daily_since), (7, windows.weekly_since)):
+            boundaries.append(
+                select(func.min(recorded_at_column))
+                .where(*since_scope(since), recorded_at_column > now - timedelta(days=days))
+                .scalar_subquery()
+            )
+    # One statement keeps the references and their boundaries on the same snapshot.
+    peak, daily, weekly, *changes = (
         await session.execute(
             select(
                 select(func.max(value_column))
@@ -237,14 +283,16 @@ async def loss_state_from_series(
                 .scalar_subquery(),
                 reference(timedelta(days=1), windows.daily_since),
                 reference(timedelta(days=7), windows.weekly_since),
+                *boundaries,
             )
         )
     ).one()
-    peak = max(Decimal(series_peak or ZERO), stored_peak or ZERO)
-    return AccountLossState(
-        daily_loss_pct=performance_loss_pct(current, Decimal(daily)) if daily is not None else ZERO,
-        weekly_loss_pct=performance_loss_pct(current, Decimal(weekly))
-        if weekly is not None
-        else ZERO,
-        drawdown_pct=performance_loss_pct(current, peak),
+    until = min(
+        (
+            stamp + timedelta(days=days)
+            for stamp, days in zip(changes, (1, 7), strict=False)
+            if stamp is not None
+        ),
+        default=None,
     )
+    return LossReferences(peak, daily, weekly, now, until)

@@ -1,5 +1,6 @@
 """Opt-in real Postgres entry burst matrix with deterministic market inputs."""
 
+import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from math import ceil
@@ -10,6 +11,7 @@ from sqlalchemy import event, select
 
 from app.db.models import PaperCopyFill
 from app.services import paper_trading_service as paper
+from app.services.decision_history import digest
 
 from .test_paper_copy_activation import (
     SOURCE,
@@ -34,11 +36,18 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
     async with integration_sessionmaker() as session:
         await seed(session, *(account(key=f"trial_{i}") for i in range(1, accounts)))
         engine = session.get_bind()
-    statements = 0
+    calls = Counter()
+    sql_ms = Counter()
 
-    def capture(*args):
-        nonlocal statements
-        statements += 1
+    def before(conn, cursor, statement, params, context, many):
+        context.burst_started = perf_counter()
+
+    def after(conn, cursor, statement, params, context, many):
+        elapsed_ms = (perf_counter() - context.burst_started) * 1000
+        match = re.search(r"\b(?:FROM|INTO|UPDATE)\s+(\w+)", statement)
+        name = statement.split(maxsplit=1)[0] + "/" + (match[1] if match else "other")
+        calls[name] += 1
+        sql_ms[name] += elapsed_ms
 
     reads = Counter()
 
@@ -57,7 +66,8 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
     config = settings(trading_copy_max_decision_age_seconds=20)
     received = datetime.now(UTC)
     fills = [source_fill(f"burst-{i:04}", at=received, start_position=str(i)) for i in range(count)]
-    event.listen(engine, "before_cursor_execute", capture)
+    event.listen(engine, "before_cursor_execute", before)
+    event.listen(engine, "after_cursor_execute", after)
     start = perf_counter()
     try:
         async with integration_sessionmaker() as session:
@@ -71,7 +81,9 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
                 fee_schedule=NoFees(),
             )
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        event.remove(engine, "before_cursor_execute", before)
+        event.remove(engine, "after_cursor_execute", after)
+    statements = sum(calls.values())
     elapsed = (perf_counter() - start) * 1000
     async with integration_sessionmaker() as session:
         rows = list(await session.scalars(select(PaperCopyFill)))
@@ -95,18 +107,28 @@ async def test_entry_burst(integration_sessionmaker, accounts, count, monkeypatc
         for group in by_signal.values()
     )
     delays = [t for group in by_signal.values() for t, _ in group]
+    outcome_hash = digest(
+        sorted(
+            (r.account_key, r.source_fill_id, r.action, r.skipped_reason, r.size, r.fee_usd)
+            for r in rows
+        )
+    )
+    print(" SQL calls/ms", {key: (calls[key], round(ms)) for key, ms in sql_ms.most_common(9)})
     print(
         f" burst={count} accounts={accounts} elapsed={elapsed:.0f}ms sql={statements}"
         f" n={len(delays)} p50={percentile(delays, 0.5)}ms p95={percentile(delays, 0.95)}ms"
         f" p99={percentile(delays, 0.99)}ms"
         f" first={min(first.values())}-{max(first.values())} gap95={percentile(gaps, 0.95)}ms"
         f" different={disagreements} batches={len(batches)} {dict(outcomes)}"
+        f" digest={outcome_hash[:16]}"
     )
     assert outcomes["open"] == accounts
     assert max(first.values()) - min(first.values()) <= 1
     assert sum(first.values()) == count
     assert len(batches) == ceil(count / paper.entry_page_size(accounts))
-    assert statements <= 8 * count * accounts + 30 * len(batches)
+    assert statements <= 3 * count * accounts + 30 * len(batches)
+    assert calls["SELECT/paper_account_equity_snapshots"] <= accounts * len(batches)
+    assert calls["INSERT/paper_copy_fills"] <= count
     assert reads["load_source_account_states"] == len(batches)
     assert len(batches) <= reads["fetch"] <= 2 * len(batches)
     assert len(batches) <= reads["load_paper_order_books"] <= 2 * len(batches)

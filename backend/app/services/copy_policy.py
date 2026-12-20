@@ -32,7 +32,7 @@ from app.services.paper_experiments import PaperExperimentRules, experiment_rule
 # or how a wallet is scored, so results before and after the change get
 # different fingerprints. The value is the date of the change, with .2, .3 for
 # later changes that day.
-COPY_ENGINE_VERSION = "2026-12-20.3"
+COPY_ENGINE_VERSION = "2026-12-20.4"
 
 POLICY_SETTING_PREFIXES = ("trading_copy_", "paper_copy_", "scoring_")
 # Include live execution constraints when comparing a control to live.

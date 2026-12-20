@@ -1773,6 +1773,21 @@ position snapshots store Hyperliquid `positionValue` in
 
 ### Shared Copy Decisions
 
+Engine `2026-12-20.4` reuses data only within the locked transaction for
+a multi-signal realtime page containing single-part openings or adds.
+Positions and consumed depth are the same mutable rows each account owns.
+Every signal flushes before the next, including cash and funding triggers.
+Account rotation never changes lock order. Each fill receives the same
+transaction timestamp PostgreSQL would supply and a unique UUID.
+
+The engine recomputes equity, unrealized loss, peak and entry limits per
+decision. Daily and weekly snapshot anchors expire when the next snapshot
+enters a window. Realized source totals include both endpoints. They expire
+when a fee changes them, an old event leaves the window or a future-dated
+event enters. A backward clock invalidates both sets of references. Neither
+the current mark check nor the final committed source read is cached.
+Mixed pages, recovery, flips and exits keep their individual reads.
+
 Risk quote cache hits require fresh marks for the requested markets on
 each DEX. Concurrent readers share a refresh. On entry-only paper pages
 the first locked read checks the actual held markets again. A missing or

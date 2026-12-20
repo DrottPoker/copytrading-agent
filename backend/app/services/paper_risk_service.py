@@ -10,12 +10,12 @@ key order before positions and refreshes both, as the copy engine does.
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,7 @@ from app.core.config import Settings
 from app.db.models import (
     AuditLog,
     PaperAccountEquitySnapshot,
+    PaperBookDepth,
     PaperCopyFill,
     PaperFundingExposure,
     PaperFundingHour,
@@ -40,8 +41,10 @@ from app.services.copy_risk_rules import (
     AccountLossBreach,
     AccountLossState,
     LossLimitWindows,
+    LossReferences,
     account_loss_breach,
     hard_stop_breached,
+    load_loss_references,
     loss_limit_windows,
     loss_state_from_series,
     restart_breached_loss_limits,
@@ -216,6 +219,24 @@ async def paper_account_loss_state(
     )
 
 
+@dataclass(frozen=True)
+class SourceAmounts:
+    realized: Decimal
+    funding: Decimal
+    as_of: datetime
+    valid_until: datetime | None
+
+
+@dataclass
+class LockedEntryInputs:
+    """Local to one locked account, source and entry-only transaction."""
+
+    positions: list[PaperPosition] | None = None
+    references: LossReferences | None = None
+    amounts: SourceAmounts | None = None
+    depth: dict[tuple[str, str], PaperBookDepth] = field(default_factory=dict)
+
+
 async def refresh_paper_loss_limits(
     session: AsyncSession,
     account: PaperTradingAccount,
@@ -223,6 +244,7 @@ async def refresh_paper_loss_limits(
     settings: Settings,
     now: datetime,
     current_value: Decimal | None = None,
+    inputs: LockedEntryInputs | None = None,
 ) -> AccountLossBreach | None:
     """Bring the account's entry stop in line with its loss limits.
 
@@ -234,14 +256,30 @@ async def refresh_paper_loss_limits(
 
     if account.exit_only_reason == HARD_STOP_RULE:
         return None
-    state = await paper_account_loss_state(
-        session,
-        account_key=account.key,
-        now=now,
-        peak_equity_usd=account.peak_equity_usd,
-        windows=loss_limit_windows(account),
-        current_value=current_value,
-    )
+    state: AccountLossState | None
+    if inputs is not None and current_value is not None:
+        refs = inputs.references
+        if refs is None or now < refs.as_of or (refs.valid_until and now >= refs.valid_until):
+            snapshot = PaperAccountEquitySnapshot
+            refs = inputs.references = await load_loss_references(
+                session,
+                value_column=snapshot.equity_usd,
+                recorded_at_column=snapshot.recorded_at,
+                scope=[snapshot.account_key == account.key],
+                now=now,
+                windows=loss_limit_windows(account),
+                track_boundaries=True,
+            )
+        state = refs.at(current_value, account.peak_equity_usd)
+    else:
+        state = await paper_account_loss_state(
+            session,
+            account_key=account.key,
+            now=now,
+            peak_equity_usd=account.peak_equity_usd,
+            windows=loss_limit_windows(account),
+            current_value=current_value,
+        )
     if state is not None and hard_stop_breached(state, settings=settings):
         trip_paper_account_exit_only(
             session,
@@ -283,6 +321,56 @@ async def refresh_paper_loss_limits(
     return breach
 
 
+async def load_source_amounts(
+    session: AsyncSession,
+    account_key: str,
+    source_wallet: str,
+    since: datetime,
+    now: datetime,
+    *,
+    track_boundaries: bool,
+) -> SourceAmounts:
+    """Include new dated rows and expire old ones at their rolling window edges."""
+    fills = PaperCopyFill
+    payments = PaperFundingPayment
+
+    def totals(stamp: Any, value: Any, *conditions: Any) -> Any:
+        if not track_boundaries:
+            return select(func.sum(value)).where(*conditions, stamp.between(since, now)).subquery()
+        return (
+            select(
+                func.sum(value).filter(stamp <= now),
+                func.min(stamp).filter(stamp <= now),
+                func.min(stamp).filter(stamp > now),
+            )
+            .where(*conditions, stamp >= since)
+            .subquery()
+        )
+
+    trades = totals(
+        fills.filled_at,
+        fills.realized_pnl_usd - fills.fee_usd,
+        fills.account_key == account_key,
+        fills.source_wallet == source_wallet,
+        fills.action != "skip",
+    )
+    paid = totals(
+        payments.funding_time,
+        payments.amount_usd,
+        payments.account_key == account_key,
+        payments.source_wallet == source_wallet,
+    )
+    row = (await session.execute(select(trades, paid).join_from(trades, paid, true()))).one()
+    until = None
+    if track_boundaries:
+        realized, oldest_trade, next_trade, funding, oldest_payment, next_payment = row
+        expiries = [t + PAPER_SOURCE_LOSS_WINDOW for t in (oldest_trade, oldest_payment) if t]
+        until = min((t for t in (*expiries, next_trade, next_payment) if t), default=None)
+    else:
+        realized, funding = row
+    return SourceAmounts(realized or ZERO, funding or ZERO, now, until)
+
+
 async def paper_source_net_loss_usd(
     session: AsyncSession,
     *,
@@ -293,6 +381,7 @@ async def paper_source_net_loss_usd(
     missing: list[str] | None = None,
     locked_account: PaperTradingAccount | None = None,
     account_positions: list[PaperPosition] | None = None,
+    inputs: LockedEntryInputs | None = None,
 ) -> Decimal | None:
     """Realized net loss on a source over the rolling window plus its unrealized loss."""
 
@@ -306,20 +395,17 @@ async def paper_source_net_loss_usd(
         )
     )
     since = max(now - PAPER_SOURCE_LOSS_WINDOW, reset_at or now - PAPER_SOURCE_LOSS_WINDOW)
-    fills = select(func.sum(PaperCopyFill.realized_pnl_usd - PaperCopyFill.fee_usd)).where(
-        PaperCopyFill.account_key == account_key,
-        PaperCopyFill.source_wallet == source_wallet,
-        PaperCopyFill.action != "skip",
-        PaperCopyFill.filled_at.between(since, now),
-    )
-    payments = select(func.sum(PaperFundingPayment.amount_usd)).where(
-        PaperFundingPayment.account_key == account_key,
-        PaperFundingPayment.source_wallet == source_wallet,
-        PaperFundingPayment.funding_time.between(since, now),
-    )
-    realized, funding = (
-        await session.execute(select(fills.scalar_subquery(), payments.scalar_subquery()))
-    ).one()
+    amounts = inputs.amounts if inputs else None
+    if (
+        amounts is None
+        or now < amounts.as_of
+        or (amounts.valid_until and now >= amounts.valid_until)
+    ):
+        amounts = await load_source_amounts(
+            session, account_key, source_wallet, since, now, track_boundaries=inputs is not None
+        )
+        if inputs is not None:
+            inputs.amounts = amounts
     if account_positions is None:
         held = list(
             await session.scalars(
@@ -350,7 +436,7 @@ async def paper_source_net_loss_usd(
         ),
         ZERO,
     )
-    return max(-(Decimal(realized or ZERO) + unrealized + (funding or ZERO)), ZERO)
+    return max(-(amounts.realized + unrealized + amounts.funding), ZERO)
 
 
 async def paper_entry_risk_reason(
@@ -364,6 +450,7 @@ async def paper_entry_risk_reason(
     equity_usd: Decimal | None = None,
     missing: list[str] | None = None,
     account_positions: list[PaperPosition] | None = None,
+    inputs: LockedEntryInputs | None = None,
 ) -> str | None:
     """Skip reason when a live loss limit would block this entry, tripping the account.
 
@@ -382,6 +469,7 @@ async def paper_entry_risk_reason(
         settings=settings,
         now=resolved_now,
         current_value=equity_usd,
+        inputs=inputs,
     )
     if breach is not None:
         return f"paper_{breach.rule}"
@@ -401,6 +489,7 @@ async def paper_entry_risk_reason(
             missing=missing,
             locked_account=account if account_positions is not None else None,
             account_positions=account_positions,
+            inputs=inputs,
         )
         if loss is None:
             valuation_gap(account, "Incomplete source valuation", resolved_now)

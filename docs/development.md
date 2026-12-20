@@ -849,6 +849,14 @@ and budgets for SQL statements and market reads. Wall time varies by host. The r
 also checks seven-account inbox delivery and replay, changes in held
 markets while pricing and failed refreshes without relaxing risk checks.
 
+The matrix prints statement counts and elapsed cursor time by operation
+and first table. Compare the digest of account, source fill, action,
+skip reason, size and fee on the same fixtures. Correlate any differences
+with the recorded decisions before interpreting a speedup. This fixture
+uses synthetic source events and zero fees. Keep the tests with persisted
+inbox events, paid entries, exhausted depth and rolling limit boundaries
+in the regular integration suite.
+
 Use the isolated Compose test database and Redis described above. Run
 `python -m pytest -s tests/integration/test_copy_operations.py` from the backend
 with the same test-only environment. The Compose test server preloads
