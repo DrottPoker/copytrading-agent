@@ -18,6 +18,7 @@ from app.services.copy_signal_service import ExecutionMarketPrices
 from app.services.paired_report import report
 from app.services.paper_attribution import sample
 from app.services.paper_trading_service import apply_paper_fill_part
+from app.services.research_trials import pair_summary
 
 from . import test_paper_simulation as sim
 from .test_paper_experiments import add_part
@@ -132,6 +133,10 @@ async def test_pair_uses_real_decisions_and_same_clock(
     assert result["entries"]["both"] == int(crosses)
     assert result["waiting"]["samples"] == 25
     assert result["waiting"]["waitedForMinimum"] == 1
+    public = pair_summary("B", result)
+    assert public and public["observed"] and public["enteredAfterWaiting"] == int(crosses)
+    assert public["candidate"]["unfilled"] == int(not crosses)
+    assert sim.SOURCE not in str(public)
     assert result["waiting"]["enteredAfterWaiting"] == int(crosses)
     assert result["waiting"]["unfilledAfterWaiting"] == int(not crosses)
     if not crosses:

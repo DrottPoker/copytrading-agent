@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useConfirm } from "@/components/ui/client";
 import { Badge, buttonClass, Callout, Meter, Panel, Spinner } from "@/components/ui/primitives";
-import { formatBytes, formatDateTime, formatPercent, formatUsd } from "@/lib/format";
+import { formatBytes, formatDateTime, formatNumber, formatPercent, formatUsd } from "@/lib/format";
 import { apiRequest, errorMessage } from "@/lib/http";
 
 const endpoint = "/research/trials";
@@ -19,7 +19,18 @@ const choices = {
   E: "Selection · Adjusted returns vs low cost",
 };
 type Kind = keyof typeof choices;
+type PairSide = {
+  turnover: string | null; fees: string | null; maxDrawdown: string | null;
+  excess: string | null; unfilled: number | null; retained: string | null;
+};
+type PairEvidence = {
+  observed: boolean; matched: number | null; control: PairSide; candidate: PairSide;
+  forcedExecutions: number | null; forcedCompletions: number | null; overdueSamples: number | null;
+  forcedFeesUsd: string | null; forcedShortfallUsd: string | null; maxExitDelaySeconds: number | null;
+  waitedForMinimum: number | null; enteredAfterWaiting: number | null; unfilledAfterWaiting: number | null;
+};
 type Review = {
+  pair?: PairEvidence | null;
   verdict: string;
   reasons: string[];
   difference?: string | null;
@@ -108,6 +119,31 @@ const label = (name: string) => name.replaceAll("_", " ");
 const delta = (value?: string | null) => value == null ? "Unavailable" : `${(Number(value) * 100).toFixed(3)} pp`;
 const percent = (value?: string | null) => formatPercent(value, { decimals: 3 });
 
+function PairResults({ pair, waiting }: { pair: PairEvidence; waiting: boolean }) {
+  return (
+    <div className="space-y-2 text-xs text-fg-2">
+      {!pair.observed && <p className="text-warning">Rule untested · {waiting ? "No minimum order wait" : "No timeout execution"} observed.</p>}
+      <details>
+        <summary className="cursor-pointer font-medium text-fg">Pair details · {pair.matched ?? "-"} matched parts</summary>
+        <div className="my-2 overflow-auto">
+          <table className="data-table">
+            <thead><tr><th>Account</th><th>Turnover</th><th>Fees</th><th>Drawdown</th><th>Unfilled</th><th>{waiting ? "Excess" : "Retained USD·h"}</th></tr></thead>
+            <tbody>{(["control", "candidate"] as const).map(name => {
+              const side = pair[name];
+              return <tr key={name}><td>{name}</td><td>{formatUsd(side.turnover)}</td><td>{formatUsd(side.fees)}</td>
+                <td>{formatPercent(side.maxDrawdown)}</td><td>{side.unfilled ?? "-"}</td>
+                <td>{waiting ? formatUsd(side.excess) : formatNumber(side.retained)}</td></tr>;
+            })}</tbody>
+          </table>
+        </div>
+        {waiting ? <p>Waited {pair.waitedForMinimum ?? "-"} · Entered later {pair.enteredAfterWaiting ?? "-"} · Still unfilled {pair.unfilledAfterWaiting ?? "-"}</p>
+          : <p>Forced executions {pair.forcedExecutions ?? "-"} · Completed {pair.forcedCompletions ?? "-"} · Overdue samples {pair.overdueSamples ?? "-"}
+            {pair.observed && ` · Fees ${formatUsd(pair.forcedFeesUsd)} · Shortfall ${formatUsd(pair.forcedShortfallUsd)} · Max delay ${formatNumber(pair.maxExitDelaySeconds)} s`}</p>}
+      </details>
+    </div>
+  );
+}
+
 function Results({ trial }: { trial: Trial }) {
   const result = trial.result;
   if (!result) return null;
@@ -125,6 +161,7 @@ function Results({ trial }: { trial: Trial }) {
         </dl>
       ) : null}
       {result.lossUsd != null ? <p className="text-xs text-fg-2">Peak loss {formatUsd(result.lossUsd)}</p> : null}
+      {result.pair && <PairResults pair={result.pair} waiting={trial.kind === "B"} />}
       {result.intervals ? (
         <>
           <div className="overflow-x-auto">

@@ -157,6 +157,45 @@ async def finish(
     audit(session, trial)
 
 
+def pair_summary(kind: str, report: Row) -> Row | None:
+    if kind not in PAIRS or not report:
+        return None
+    role = "waiting" if kind == "B" else "timeout"
+    candidate = report.get(role) or {}
+    control = report.get("control") or {}
+    tested = bool(candidate.get("waitedForMinimum" if kind == "B" else "forcedExecutions"))
+    metrics = {}
+    for name, account in (("control", control), ("candidate", candidate)):
+        execution = account.get("execution") or {}
+        metrics[name] = {
+            "turnover": execution.get("turnover"),
+            "fees": (account.get("reconciliation") or {}).get("fees"),
+            "maxDrawdown": (account.get("curve") or {}).get("maxDrawdown"),
+            "excess": account.get("executedExcessUsd"),
+            "unfilled": account.get("unfilledAtCutoff"),
+            "retained": account.get("retainedNotionalHoursUsd"),
+        }
+    return {
+        "observed": tested,
+        "matched": (report.get("sourceParts") or {}).get("matched"),
+        **metrics,
+        **{
+            k: candidate.get(k)
+            for k in (
+                "forcedExecutions",
+                "forcedCompletions",
+                "overdueSamples",
+                "maxExitDelaySeconds",
+                "waitedForMinimum",
+                "enteredAfterWaiting",
+                "unfilledAfterWaiting",
+            )
+        },
+        "forcedFeesUsd": candidate.get("forcedFeesUsd") if tested else None,
+        "forcedShortfallUsd": candidate.get("forcedShortfallUsd") if tested else None,
+    }
+
+
 def public(trial: ResearchTrial) -> Row:
     p, state = trial.protocol, trial.progress
     pair = p["kind"] in PAIRS
@@ -181,7 +220,10 @@ def public(trial: ResearchTrial) -> Row:
         "due": state["due"],
         "end": state.get("end"),
         "closed": sum(row["closed"] for i, row in enumerate(history) if stage(i) == "validation"),
-        "result": {k: v for k, v in trial.result.items() if k != "report"}
+        "result": {
+            **{k: v for k, v in trial.result.items() if k != "report"},
+            "pair": pair_summary(p["kind"], trial.result.get("report", {})),
+        }
         if trial.result
         else None,
     }

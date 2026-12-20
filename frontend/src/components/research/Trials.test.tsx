@@ -72,6 +72,19 @@ it("requires confirmation to cancel and keeps the outcome in the register", asyn
   await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url.endsWith("/research/trials/fake-id/cancel"))).toBe(true));
 });
 
+it("keeps an overdue sample distinct from a measured timeout cost", async () => {
+  const pair = { observed: false, matched: 4, forcedExecutions: 0, forcedCompletions: 0,
+    overdueSamples: 2, control: { retained: "500" }, candidate: { retained: "450" } };
+  const result = { verdict: "incomplete", reasons: [], pair };
+  show(vi.fn(async () => Response.json({ ...dashboard,
+    trials: [{ ...trial, kind: "C72", status: "complete", result }] })));
+  fireEvent.click(await screen.findByText(/#1 · Retained positions/));
+  expect(screen.getByText(/Rule untested/)).toBeVisible();
+  fireEvent.click(screen.getByText(/Pair details · 4 matched parts/));
+  expect(screen.getByText(/Overdue samples 2/)).toBeVisible();
+  expect(screen.queryByText(/Shortfall/)).toBeNull();
+});
+
 it("keeps historical decisions visible when enrollment is disabled", async () => {
   const result = { verdict: "continue_paper", reasons: ["best_week_dependency"], difference: "0.015",
     intervals: { 2: { low: "-0.012", high: "0.03" } }, lossesUsd: { base: "10" } };

@@ -50,6 +50,13 @@ execution, cash and funding checks. One pair can never qualify for review.
 The form opens on C24. Use fresh pairs for C72 and B afterwards. The
 common sample time requires a marked value for both enrolled accounts at
 the same timestamp and balance epochs. A failed valuation cannot advance it.
+Expand each completed pair to compare matched parts, fees, turnover,
+drawdown and unfilled openings. B also reports waiting outcomes and excess
+size. C reports notional-hours, forced exits, their costs and the largest
+delay beyond the deadline. Without a real wait or a timeout execution
+the corresponding rule is untested. An overdue sample alone documents
+delay but cannot establish execution cost. New reports with no qualifying
+event are incomplete. Stored historical verdicts are preserved.
 The review compares the largest marked dollar decline from a prior peak
 with the declared budget. The dashboard stops entries for the original
 account activations on completion, cancellation or recorded failure.
