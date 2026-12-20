@@ -361,6 +361,33 @@ VPS API contention. After deploying the fix, compare per-pass and account
 gap rates with the same held markets and check [worker timings](deployment.md#copy-operations),
 exit latency and funding before expanding research.
 
+### Shared API queue follow-up
+
+From 04:04:24 UTC until the 10:25:16 worker restart, two of 74 retained
+passes lost all seven BTC valuations (14 of 518). After deploying
+`6b5aa78`, all 21 held BTC samples from the first three retained passes
+matched the benchmark. Recalculated equity and unrealized P&L agreed to
+within one cent. There were no paper decisions in either window.
+
+Ten-second polling exposed a 174-second interval between BTC receipts
+that did not appear in the retained samples. Both DEX reads waited about
+158 seconds for budget, then took 274 and 281 ms in transport. Exit watch
+requested recovery about one second before the responses. This timing is
+consistent with an exit page waiting for 120 units while small maintenance
+reads could spend everything above 60. The old logs cannot identify the
+exact request at the head of the queue.
+
+An isolated Redis test used two concurrent exit pages, two DEX reads,
+280 ms simulated responses with 100 units refunded per exit and a
+20-unit maintenance request every 75 ms for 14 seconds. At 60 units
+initially available, both DEX requests dispatched by 18.52 seconds on
+the old version and 4.72 seconds on `2026-12-20.11`. Starting with the
+new 120-unit reserve available reduced this to 1.44 seconds. These are
+individual synthetic runs. Depleted budgets can still take several seconds
+to refill. After rollout compare BTC receipt intervals, slow priority
+grants, retained gaps, exit watch progress, maintenance throughput and
+rate limits during restart and sustained import traffic.
+
 ## What the review established
 
 The VPS ran `d0c75d2` with engine `2026-12-14.2`. The common paper window

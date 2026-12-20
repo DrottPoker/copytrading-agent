@@ -351,15 +351,25 @@ work.
 - The shared bucket refills `hyperliquid_info_shared_weight_per_minute` (1100)
   and holds at most `hyperliquid_info_shared_burst_weight` (275), the same
   total the two workers had as separate 550 budgets. Background work may only
-  take weight while `hyperliquid_info_execution_reserve_weight` (60) stays in
-  the bucket, so copy execution in any process can always use the last tokens,
-  and background work also yields to execution requests waiting in its own
-  process. The maintenance worker can therefore use whatever the trading worker
-  and the API leave, instead of a fixed half.
+  take weight while `hyperliquid_info_execution_reserve_weight` (120) stays in
+  the bucket. This covers one full `userFillsByTime` reservation. An exit or
+  execution read can spend that reserve. A second request may need to wait
+  for a refund or refill.
 - A list response's extra weight is only known afterwards, so a request
   reserves the weight of a full 2,000-item response up front and returns the
-  unused part. Background requests leave the execution reserve whenever the
-  reservation fits alongside it.
+  unused part. The burst capacity must fit both the reserve and the largest
+  background reservation.
+- When Redis denies an exit or execution read, the same atomic operation
+  records the largest pending weight for that priority in the bucket hash.
+  Across processes, execution must leave enough for a waiting exit.
+  Background requests leave the maximum of the configured reserve and
+  both pending weights. Lower priority reads may spend any surplus.
+  The protection costs no tokens. A matching or larger grant in that tier
+  clears it. Waiters renew it on denial, and it expires after two seconds
+  of Redis time without renewal, including after cancellation or a crash.
+  This protects one request per tier and does not order same-priority peers.
+  Exit and execution waiters sleep at most 100 ms between Redis attempts
+  to notice refunds. Background waiters sleep at most one second.
 - Within one process, waiting exit and reconciliation reads precede entries
   in both the Redis and local paths. Execution traffic, including exit reads,
   shares the existing reserve across processes. Requests already in flight

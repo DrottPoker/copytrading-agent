@@ -446,7 +446,9 @@ class Settings(BaseSettings):
     hyperliquid_info_shared_budget_enabled: bool = True
     hyperliquid_info_shared_weight_per_minute: int = Field(default=1100, ge=1, le=1200)
     hyperliquid_info_shared_burst_weight: int = Field(default=275, ge=1, le=1200)
-    hyperliquid_info_execution_reserve_weight: int = Field(default=60, ge=0, le=1000)
+    hyperliquid_info_execution_reserve_weight: int = Field(
+        default=HYPERLIQUID_MAX_RESERVED_REQUEST_WEIGHT, ge=0, le=1000
+    )
 
     paper_trading_enabled: bool = True
     live_trading_enabled: bool = False

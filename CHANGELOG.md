@@ -6,6 +6,15 @@ used to live in the README.
 
 ## 2026-12-20
 
+### Shared API queue
+
+Engine `2026-12-20.11` reserves enough weight for a full exit history
+page (120) within the existing 1,100 per minute and 275 burst limits.
+Redis protects waiting exit and execution reads across processes. Priority
+reads recheck refunds within 100 ms of budget sleep. Log waits of at least
+one second when a priority read receives its grant. Paper and live use
+the same queue. Review the changed `backend/config/app.json` before deployment.
+
 ### Paper risk marks
 
 Engine `2026-12-20.10` measures quote age from the successful request's
