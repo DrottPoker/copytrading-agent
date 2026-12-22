@@ -20,6 +20,13 @@ new rule to the existing dumps.
 Shell scripts now keep Unix line endings on Windows. The local backup
 container could not start from a Windows checkout before.
 
+### Development branch
+
+Work is now merged into `development`, and a pull request from `development`
+into `main` publishes it. CI runs on both branches, Dependabot targets
+`development`, and a ruleset on GitHub protects both. See
+[Git Workflow](docs/development.md#git-workflow).
+
 ### Strategy replay
 
 `python -m app.cli.strategy_replay` exports the stored history and replays it
