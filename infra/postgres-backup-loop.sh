@@ -3,18 +3,9 @@ set -eu
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 BACKUP_INTERVAL_SECONDS="${BACKUP_INTERVAL_SECONDS:?BACKUP_INTERVAL_SECONDS must be configured}"
-BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:?BACKUP_RETENTION_DAYS must be configured}"
-# A default, so a container still running with an older environment keeps backing up.
-BACKUP_MAX_FILES="${BACKUP_MAX_FILES:-10}"
+export BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:?BACKUP_RETENTION_DAYS must be configured}"
+export BACKUP_RECENT_FILES="${BACKUP_RECENT_FILES:?BACKUP_RECENT_FILES must be configured}"
 POSTGRES_HOST="${POSTGRES_HOST:-postgres}"
-
-# Keep the newest dumps only. The timestamp in the name sorts by time.
-prune_by_count() {
-  ls -1 "$BACKUP_DIR"/copyagent-postgres-*.dump 2>/dev/null |
-    sort -r |
-    tail -n +"$((BACKUP_MAX_FILES + 1))" |
-    while IFS= read -r old; do rm -f -- "$old"; done
-}
 
 umask 077
 mkdir -p "$BACKUP_DIR"
@@ -34,9 +25,10 @@ while true; do
     > "$partial" &&
     pg_restore --exit-on-error --file=/dev/null "$partial" &&
     mv -f -- "$partial" "$target"; then
-    find "$BACKUP_DIR" -type f -name 'copyagent-postgres-*.dump' -mtime +"$BACKUP_RETENTION_DAYS" -delete
-    prune_by_count
     echo "Backup completed: $target"
+    # Exiting here would restart the container, which writes a new dump each time.
+    sh "$(dirname "$0")/prune-backups.sh" "$BACKUP_DIR" ||
+      echo "Could not prune old backups." >&2
   else
     rm -f -- "$partial"
     echo "Backup or archive validation failed." >&2

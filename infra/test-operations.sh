@@ -28,8 +28,9 @@ if bash "$repo/infra/docs-only.sh" HEAD~ HEAD; then exit 1; fi
 mkdir bin
 export PATH="$tmp/bin:$PATH"
 export BACKUP_DIR="$tmp/dumps" BACKUP_CONFIG_FILE="$tmp/config" COMPOSE_FILE="$tmp/compose"
-export BACKUP_INTERVAL_SECONDS=5 BACKUP_RETENTION_DAYS=7 POSTGRES_PASSWORD="" POSTGRES_USER="" POSTGRES_DB=""
-echo "BACKUP_RETENTION_DAYS=7" > config
+export BACKUP_INTERVAL_SECONDS=5 BACKUP_RETENTION_DAYS=7 BACKUP_RECENT_FILES=4
+export POSTGRES_PASSWORD="" POSTGRES_USER="" POSTGRES_DB=""
+printf '%s\n' BACKUP_RETENTION_DAYS=7 BACKUP_RECENT_FILES=4 > config
 touch compose
 cat > bin/docker <<'SH'
 #!/bin/sh
@@ -67,4 +68,25 @@ for script in postgres-backup-loop postgres-backup-local; do
     fi
   done
 done
+
+# Eight deployments in one day must not push out the daily history.
+dumps="$tmp/prune"
+mkdir "$dumps"
+run_prune() { sh "$repo/infra/prune-backups.sh" "$dumps"; }
+touch "$dumps"/copyagent-postgres-202612{11,12,13,14,15,16,17,18,19}T220000Z.dump
+touch "$dumps"/copyagent-postgres-20261220T{02,03,04,05,06,10,11,22}0000Z.dump
+touch "$dumps/manual-20261201.dump" "$dumps/copyagent-postgres-20261220T230000Z.dump.partial"
+expected="$(printf '%s\n' \
+  copyagent-postgres-202612{14,15,16,17,18,19}T220000Z.dump \
+  copyagent-postgres-20261220T{06,10,11,22}0000Z.dump \
+  copyagent-postgres-20261220T230000Z.dump.partial manual-20261201.dump)"
+run_prune
+[ "$(ls -1 "$dumps" | LC_ALL=C sort)" = "$(LC_ALL=C sort <<<"$expected")" ]
+# A second run and invalid limits delete nothing.
+run_prune
+for limit in 0 00 -1 x 1.5; do
+  if BACKUP_RETENTION_DAYS="$limit" run_prune 2>/dev/null; then exit 1; fi
+  if BACKUP_RECENT_FILES="$limit" run_prune 2>/dev/null; then exit 1; fi
+done
+[ "$(ls -1 "$dumps" | LC_ALL=C sort)" = "$(LC_ALL=C sort <<<"$expected")" ]
 echo "Operations checks passed."

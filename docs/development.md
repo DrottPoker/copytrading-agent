@@ -47,7 +47,8 @@ process's own budget when Redis is unavailable or
 deployments share the same public IP.
 
 `backend/config/backup.env` owns the automated Postgres backup interval and
-retention. It is loaded directly by the Compose backup service.
+retention. The Compose backup service and the backup before each deployment
+both read it. See [Backups](deployment.md#backups).
 
 `backend/config/prune.json` uses organized sections for prune rules, scheduled
 worker behavior, and worker execution defaults.
@@ -929,6 +930,37 @@ account on the live rules.
   unchanged, and tag every fill the rule makes with its name in the fill
   payload's `paper.experimentRule`.
 
+## Git Workflow
+
+| Branch | Purpose | Changed by |
+|---|---|---|
+| `development` | Finished work that is not published yet | Pull requests from task branches |
+| `main` | Production, deployed to the VPS by the timer | Pull requests from `development` |
+
+1. Start a task branch from the latest `development`:
+   `git switch -c feature/<name> origin/development`.
+2. Open a pull request into `development` and merge it when CI passes. Nothing
+   reaches the VPS yet.
+3. To publish, open a pull request from `development` into `main` and merge it
+   when CI passes. The VPS deploys the merge commit after its own CI run. See
+   [Automatic Deployment](deployment.md#automatic-deployment), also for
+   configuration changes, which wait for a manual deployment.
+
+Merge commits are the only merge method GitHub allows on both branches. A
+squash or rebase into `main` would copy the commits, and the next release would
+show them again or conflict.
+
+An urgent fix takes the same route. When `development` holds work that is not
+ready to publish, start the fix from `origin/main`, open the pull request into
+`main`, and merge `main` into `development` afterwards through a pull request.
+
+The `Protected branches` ruleset (Settings > Rules > Rulesets) covers both
+branches and has no bypass list, so it applies to the owner too. It blocks
+deletion, force-pushes and direct pushes, and requires a pull request with
+passing `backend-quality`, `backend-tests` and `frontend` checks. It requires no
+approving review, since the repository has one maintainer. Rename a CI job and
+the required check in the same change, or no pull request can merge.
+
 ## Test Suites
 
 The root test configuration registers `tests.integration_fixtures` so mixed
@@ -997,14 +1029,10 @@ for debugging. The same unit, integration, frontend, lint, format, type,
 dependency audit, coverage, compile, and build checks run in
 `.github/workflows/ci.yml`.
 
-Two repository settings are recommended on GitHub but are not enabled by the
-code:
-
-- Settings > Code security: enable Dependabot alerts and Dependabot security
-  updates. `.github/dependabot.yml` covers routine version updates.
-- Settings > Branches: add a protection rule for `main` that requires the
-  `backend-quality`, `backend-tests`, and `frontend` checks. This requires pull
-  requests instead of direct pushes to `main`.
+One repository setting is recommended on GitHub but is not enabled by the code:
+Settings > Code security, enable Dependabot alerts and Dependabot security
+updates. `.github/dependabot.yml` covers routine version updates, which target
+`development`.
 
 ## Copy operation regression checks
 

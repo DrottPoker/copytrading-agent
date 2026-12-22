@@ -16,8 +16,8 @@ fi
 
 # shellcheck disable=SC1090
 . "$BACKUP_CONFIG_FILE"
-RETENTION_DAYS="${BACKUP_RETENTION_DAYS:?BACKUP_RETENTION_DAYS must be configured}"
-MAX_FILES="${BACKUP_MAX_FILES:-10}"
+export BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:?BACKUP_RETENTION_DAYS must be configured}"
+export BACKUP_RECENT_FILES="${BACKUP_RECENT_FILES:?BACKUP_RECENT_FILES must be configured}"
 
 umask 077
 mkdir -p "$BACKUP_DIR"
@@ -36,11 +36,8 @@ docker compose -f "$COMPOSE_FILE" exec -T postgres \
   pg_restore --exit-on-error --file=/dev/null < "$partial"
 mv -f -- "$partial" "$target"
 
-find "$BACKUP_DIR" -type f -name 'copyagent-postgres-*.dump' -mtime +"$RETENTION_DAYS" -delete
-# Keep the newest dumps only. The timestamp in the name sorts by time.
-ls -1 "$BACKUP_DIR"/copyagent-postgres-*.dump 2>/dev/null |
-  sort -r |
-  tail -n +"$((MAX_FILES + 1))" |
-  while IFS= read -r old; do rm -f -- "$old"; done
+# The dump is complete here, so failed pruning must not stop a deployment.
+sh "$(dirname "$0")/prune-backups.sh" "$BACKUP_DIR" ||
+  echo "Warning: could not prune old backups in $BACKUP_DIR." >&2
 
 echo "$target"
