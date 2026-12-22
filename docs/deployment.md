@@ -437,7 +437,9 @@ the restarted services. Inspect worker logs, slots and prices before retrying.
 ### Automatic Deployment
 
 A systemd timer can run the update by itself whenever a new commit on `main`
-has passed CI. The VPS checks GitHub; GitHub never connects to the VPS. No
+has passed CI. Work on `development` is never deployed; merging it into `main`
+publishes it, as [Git Workflow](development.md#git-workflow) describes. The VPS
+checks GitHub; GitHub never connects to the VPS. No
 port is opened and no SSH key is stored in GitHub, which matters on a server
 that may hold a live trading key.
 
@@ -471,9 +473,8 @@ before the install command to change that. Each run:
 
 A deployment restarts the trading worker, so copying pauses for a minute or
 two on a full deployment. Copy recovery catches up afterwards. Every
-full deployment also writes a database backup. Only the newest
-`BACKUP_MAX_FILES` backups are kept, so many pushes in a week do not use more
-disk, but they do shorten how far back the backups reach.
+full deployment also writes a database backup. Many deployments use no more
+disk and do not shorten how far back the [backups](#backups) reach.
 
 Follow and inspect it:
 
@@ -1152,14 +1153,14 @@ is left without it.
 
 Docker Compose runs a `postgres-backup` service by default. It waits for local
 Postgres to become healthy, writes an immediate dump to `backups/postgres`, then
-repeats every 24 hours. The default retention is 7 days.
+repeats every 24 hours. The default retention is 7 days of history.
 
 Relevant settings:
 
 - `backend/config/app.json`: `backup_status_enabled`,
   `backup_status_directory`, and `backup_status_stale_seconds`
 - `backend/config/backup.env`: `BACKUP_INTERVAL_SECONDS`,
-  `BACKUP_RETENTION_DAYS`, and `BACKUP_MAX_FILES`
+  `BACKUP_RETENTION_DAYS`, and `BACKUP_RECENT_FILES`
 
 Show backup logs:
 
@@ -1175,13 +1176,22 @@ docker compose -f docker-compose.vps.yml restart postgres-backup
 ```
 
 By default, backups are written to `backups/postgres`. After every backup,
-files older than 7 days are deleted, and then all but the 10 newest. The count
-includes the dump each deployment writes, so ten deployments in a day leave
-only that day's backups. Change both limits in `backend/config/backup.env`:
+`infra/prune-backups.sh` keeps two sets and deletes the other
+`copyagent-postgres-*.dump` files:
+
+- the newest dump of each of the latest `BACKUP_RETENTION_DAYS` days (7) that
+  have one, in UTC. This is the history, and deployments never shorten it;
+- the newest `BACKUP_RECENT_FILES` dumps (4), whatever their day, so the dumps
+  from before the latest deployments remain.
+
+That is at most 10 files, since the newest dump belongs to both sets. Days
+without a dump do not count, so a week of failed backups deletes nothing. Files
+with other names are never touched. Change both limits in
+`backend/config/backup.env`, and check the free disk first:
 
 ```env
-BACKUP_RETENTION_DAYS=30
-BACKUP_MAX_FILES=40
+BACKUP_RETENTION_DAYS=14
+BACKUP_RECENT_FILES=4
 ```
 
 The dumps stay on the VPS, so losing the server loses them too. Copy a recent

@@ -6,6 +6,20 @@ used to live in the README.
 
 ## 2026-12-22
 
+### Backups keep seven days of history
+
+Many deployments in one day used to push out the older dumps, since the limit
+of 10 counted every dump. Eight deployments on December 20 left two days of
+history. Backups now keep the newest dump of each of the latest 7 days plus the
+4 newest dumps, still at most 10 files. `BACKUP_RECENT_FILES` replaces
+`BACKUP_MAX_FILES` in `backend/config/backup.env`. This changes a configuration
+template, so the automatic deployment holds the commit: run
+`bash infra/deploy-vps.sh` on the VPS. The first backup after that applies the
+new rule to the existing dumps.
+
+Shell scripts now keep Unix line endings on Windows. The local backup
+container could not start from a Windows checkout before.
+
 ### Strategy replay
 
 `python -m app.cli.strategy_replay` exports the stored history and replays it

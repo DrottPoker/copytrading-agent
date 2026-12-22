@@ -186,6 +186,7 @@ services:
     volumes:
       - ./backups/postgres:/backups
       - ./infra/postgres-backup-loop.sh:/usr/local/bin/postgres-backup-loop.sh:ro
+      - ./infra/prune-backups.sh:/usr/local/bin/prune-backups.sh:ro
     depends_on:
       postgres:
         condition: service_healthy
