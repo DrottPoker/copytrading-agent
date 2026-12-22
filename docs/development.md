@@ -187,6 +187,53 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
   warnings remain visible. Inspect per-wallet issues and cohort coverage.
   Group means require complete coverage. A partial window is provisional.
 
+## Strategy replay
+
+Test a copy rule on the stored history before spending weeks of paper trading
+on it. The export only streams rows, so production does no heavy work. The run
+needs the file and no database, and takes well under a minute for six million
+fills. Export files (`*.replay.csv.gz`) are ignored by Git.
+
+```bash
+python -m app.cli.strategy_replay export --output history.replay.csv.gz
+python -m app.cli.strategy_replay run --input history.replay.csv.gz --min-hold-hours 1 --close-dropped-days 1
+```
+
+[Deployment](deployment.md) shows how to export from the VPS.
+
+- The report puts the live rules, read from the configuration, next to the
+  changed rules. `--min-hold-hours` skips entries of sources that typically
+  hold for less, as the paper experiment does, and `--replace-quick` gives
+  their places to the next in rank. `--close-dropped-days` closes the copies of
+  a dropped source, `--rank`, `--sources`, `--retain-rank` and `--min-score`
+  change the selection, and `--cost-bps` and `--lag-ms` the execution.
+  `--json` writes the full result.
+- Every source position from flat to flat is copied `--lag-ms` after the
+  source, at the price the coin last traded at among all stored fills, and
+  marked at the end of each UTC day. Copies scale by the source's account
+  value and share a fixed starting balance.
+- Selection for a day uses the score snapshots of the day before and the
+  holding times known when the day began. Nothing later is used.
+- A dropped source leaves the selection at midnight, up to a day after the
+  paper engine drops it. `--close-dropped-days 1` closes its copies 24 hours
+  later, 2 closes them after 48. Read both when you judge the 24 hour paper
+  rule.
+- Read more than the total. The 95% range draws the copied sources again,
+  Without the best source shows how much one wallet matters, and the random
+  portfolios test a rule apart from the score: each draws the same sources
+  under both rules. A rule that helps in most of them does not depend on the
+  picks. Trying many settings and keeping the best one finds luck, not a rule:
+  check that it holds in both halves.
+- Left out are funding, liquidations, minimum orders, one owner per market,
+  total and net exposure caps and the depth of the order book. The cap per
+  source scales a whole copy by its largest size, where the engine stops
+  adding, and an open copy keeps following adds after its source was dropped
+  or became too quick, where the engine follows exits only. The replay
+  compares rules; it does not forecast an account.
+- `replay_history.py` holds the file format, `replay_copies.py` the copies and
+  `strategy_replay.py` the selection and the portfolio. The holding time comes
+  from `source_holding.py`, which scoring uses as well.
+
 ## Dashboard layout
 
 Use the theme and text size controls at the bottom of the navigation menu.
@@ -875,6 +922,8 @@ account on the live rules.
   rule is part of its account's policy fingerprint under an `experiment.`
   prefix, so experiment fills never share a policy with live-rule fills.
   Code that changes what the live-rule accounts do still bumps the version.
+- Replay a new rule on stored history first when the
+  [strategy replay](#strategy-replay) can express it.
 - Pass a rule to the shared rules in `copy_decision.py` as an explicit
   argument that defaults to the live behavior, so live keeps calling them
   unchanged, and tag every fill the rule makes with its name in the fill

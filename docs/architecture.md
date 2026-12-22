@@ -1169,6 +1169,14 @@ recorded executions, funding, quotes and paper decisions under an explicit
 clock. It measures the source strategy for newly observed positions.
 Re-simulating alternative copy policies requires additional execution data.
 
+`python -m app.cli.strategy_replay` compares copy rules offline. Its export
+streams wallets, daily score snapshots and perpetual fills of every scored
+wallet with `COPY` from one read-only snapshot. The run rebuilds each source
+position, mirrors it late at the last traded price and marks it daily, coin by
+coin to bound memory. Gross profit and turnover stay apart, so one set of
+copies serves every rule, cost and random portfolio of a run. See
+[strategy replay](development.md#strategy-replay).
+
 `python -m app.cli.score_backtest` is diagnostic. Both `auto` and `snapshots`
 use only the previous completed UTC day's score, excluding late rewrites.
 Explicit `recompute` uses reconstructed closes before the cutoff, available
@@ -2115,6 +2123,12 @@ changes; SQL NULL keeps the account on the live rules.
   for positions held by either account, including controls without timers.
   Timeout events include the actual timer start. The offline report
   separates sampled exposure from timing and cost of recorded fills.
+- Shortest holding time: `load_copy_source_allocations` puts
+  `wallet_scores.typical_hold_hours` on each candidate's allocation, and
+  `entry_precheck` takes `source_hold_blocked`, off for live. The rule filters
+  entries per account and never the shared selection or its realtime slots.
+  Scoring computes the time in `source_holding.py`, adds it to the daily
+  snapshot as `typicalHoldHours`, and gives it no part in the score.
 - Live never applies these rules, so they are not in `PARITY_GAPS`, and the
   dashboard labels an experiment's results as no forecast for live.
 

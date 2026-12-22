@@ -659,6 +659,12 @@ research book capture, which adds public reads after paper skips and
 increases storage. Measure API budget, database growth and worker latency
 on a separate research installation before enabling it.
 
+### Source holding time upgrade
+
+Revision `7c1d94e5a3f8` follows `4f0e2c167ba9`. It adds the nullable
+`wallet_scores.typical_hold_hours`, which the next scoring run fills. Until
+then an experiment with a shortest source holding time opens nothing.
+
 ### Dashboard performance upgrade
 
 Revision `4f0e2c167ba9` follows `ab20e1da1846`. It adds a B-tree index on
@@ -863,6 +869,16 @@ The diagnostic score backtest reads the configured database from a one-off conta
 docker compose -f docker-compose.vps.yml run --rm --no-deps backend python -m app.cli.score_backtest --horizon-days 14 --step-days 7
 ```
 
+The [strategy replay](development.md#strategy-replay) runs on another machine.
+Stream its export there; it reads the database in one read-only transaction and
+writes nothing on the server. Run this on your own machine, in PowerShell 7.4 or
+newer or any other shell that keeps binary output intact:
+
+```bash
+ssh <host> "cd <project> && docker compose -f docker-compose.vps.yml run --rm --no-deps -T backend python -m app.cli.strategy_replay export --output -" > history.replay.csv.gz
+```
+
+The run refuses a file whose export was cut off.
 
 Paper trading state is stored in local Postgres, not in the worker containers.
 After the trading worker restarts it reloads open paper positions, replays
@@ -1183,7 +1199,7 @@ On an isolated Docker host with the specified Postgres image already present,
 rehearse a trusted, decrypted dump using its expected Alembic revision, e.g.
 
 ```bash
-bash infra/rehearse-restore.sh 4f0e2c167ba9 < trusted.dump
+bash infra/rehearse-restore.sh 7c1d94e5a3f8 < trusted.dump
 ```
 
 The drill starts a disposable Postgres container with networking disabled and

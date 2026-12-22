@@ -1097,6 +1097,13 @@ What it does:
     closed trades carry a Time limit flag, and Analytics counts these closes
     apart from copied exits. The [retained risk study](development.md#retained-risk-study)
     measures 24 and 72 hour limits in separate pairs with fresh controls.
+  - `min_source_hold_hours`, 0.1 to 168: copies open and grow only while the
+    source's typical holding time (see [scoring](#scoring)) is at least
+    this long. Other entries are skipped as `source_hold_below_minimum`, also
+    while the time is unknown. Exits always follow. A skipped source keeps its
+    place, because every account shares the same sources, so the account
+    holds more cash instead of a replacement. Try a limit on stored history
+    first with the [strategy replay](development.md#strategy-replay).
   - Every fill a rule makes names it in `raw_payload.paper.experimentRule`. The
     rules are part of the account's policy fingerprint as `experiment.`
     settings, so experiment fills never share a policy with the accounts on
@@ -2447,6 +2454,11 @@ Phase A behavior:
   relative to gross profit, which risk uses only when equity history is
   missing. `equity_return_pct`, `copy_size_ratio`, `underwater_add_ratio`, and
   `cost_coverage_ratio` are stored as well.
+- `wallet_scores.typical_hold_hours` is the median holding time of the
+  wallet's trades in the scoring window, weighted by entry notional. A closed
+  trade counts its duration and an open one its age so far. It is no score
+  input: it changes no score and no selection. The wallet page shows it as
+  Typical holding time, and paper experiments can filter entries by it.
 - Risk penalizes adds into losing positions: the share of closed-trade entry
   notional added while the position was at a loss. Up to 20% costs nothing,
   because scaling into an entry is normal, and the penalty reaches 35 points
@@ -2551,6 +2563,9 @@ Score history and evaluation
   score ranking, a low-cost screen and copied net returns adjusted for
   short histories. Inspect weekly differences, capital sensitivity,
   costs, turnover and exposure concentration before changing selection.
+- The [strategy replay](development.md#strategy-replay) replays all stored
+  source fills under changed selection, holding time and exit rules, next to
+  the live rules and random portfolios, within a minute.
 - `python -m app.cli.score_backtest` compares the previous UTC day's top
   scores with later outcomes. Both `auto` and `snapshots` require that day's
   row. Explicit `--source recompute` uses assumed base fees and is limited
