@@ -27,7 +27,8 @@ before you turn it on.
 - [Features](docs/features.md): every feature, endpoint, and setting in detail.
 - [Architecture](docs/architecture.md): services, workers, data flows, and the
   database.
-- [Development](docs/development.md): local setup, configuration, and tests.
+- [Development](docs/development.md): local setup, configuration, Git workflow,
+  and tests.
 - [Deployment](docs/deployment.md): VPS install, manual and automatic updates,
   live trading activation, and backups.
 - [Changelog](CHANGELOG.md): what changed and when, including the original

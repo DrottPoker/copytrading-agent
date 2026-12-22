@@ -1,7 +1,9 @@
 version: 2
+# Updates go through development like every other change.
 updates:
   - package-ecosystem: npm
     directory: /frontend
+    target-branch: development
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -22,6 +24,7 @@ updates:
 
   - package-ecosystem: pip
     directory: /backend
+    target-branch: development
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -33,6 +36,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: development
     schedule:
       interval: monthly
 
@@ -40,6 +44,7 @@ updates:
     directories:
       - /backend
       - /frontend
+    target-branch: development
     schedule:
       interval: monthly
     ignore:
@@ -51,6 +56,7 @@ updates:
 
   - package-ecosystem: docker-compose
     directory: /
+    target-branch: development
     schedule:
       interval: monthly
     ignore:

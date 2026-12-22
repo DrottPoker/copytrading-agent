@@ -816,7 +816,9 @@ weekly npm and pip updates and monthly GitHub Actions and Docker image updates.
 Docker Compose also runs `postgres-backup`, a lightweight Postgres container
 that executes `pg_dump` immediately at startup and then every 24 hours by
 default. Dumps are written to `backups/postgres`, and `GET /ops/health` reads that mounted
-directory for backup freshness.
+directory for backup freshness. `infra/prune-backups.sh` owns the retention rule for
+both these dumps and the one each deployment writes: a number of days of
+history plus the few newest dumps.
 
 ## Data Flows
 
