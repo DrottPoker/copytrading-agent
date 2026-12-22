@@ -42,6 +42,7 @@ from app.services.operation_status_service import (
     new_operation_run_id,
     raise_if_operation_cancellation_requested,
 )
+from app.services.source_holding import source_typical_hold_hours
 from app.services.source_trade_reconstruction_service import (
     ReconstructedWalletTrades,
     load_materialized_wallet_trades,
@@ -140,6 +141,7 @@ class WalletScoreMetrics:
     # Entry notional of closed trades, used to size trades at our copy scale.
     trade_notional_values: tuple[Decimal, ...] = ()
     underwater_add_ratio: Decimal | None = None
+    typical_hold_hours: Decimal | None = None
     # "missing" until equity history has been loaded for the wallet.
     equity_status: str = "missing"
     equity_return_pct: Decimal | None = None
@@ -189,6 +191,7 @@ class WalletScoreBreakdown:
     equity_return_pct: Decimal | None = None
     copy_size_ratio: Decimal | None = None
     underwater_add_ratio: Decimal | None = None
+    typical_hold_hours: Decimal | None = None
     small_copy_score_cap: Decimal | None = None
     sample_credibility: Decimal = ONE
     cost_coverage_ratio: Decimal | None = None
@@ -385,6 +388,7 @@ async def _recalculate_wallet_scores(
                 "equity_return_pct": breakdown.equity_return_pct,
                 "copy_size_ratio": breakdown.copy_size_ratio,
                 "underwater_add_ratio": breakdown.underwater_add_ratio,
+                "typical_hold_hours": breakdown.typical_hold_hours,
                 "cost_coverage_ratio": breakdown.cost_coverage_ratio,
                 "current_drawdown_pct": breakdown.current_drawdown_pct,
                 "open_position_stress_pct": breakdown.open_position_stress_pct,
@@ -489,6 +493,7 @@ def score_snapshot_record(
             ),
             "copySizeRatio": text_value(breakdown.copy_size_ratio),
             "underwaterAddRatio": text_value(breakdown.underwater_add_ratio),
+            "typicalHoldHours": text_value(breakdown.typical_hold_hours),
             "costCoverageRatio": text_value(breakdown.cost_coverage_ratio),
         },
     }
@@ -608,6 +613,7 @@ async def get_wallet_score_detail(
         equity_status=wallet_metrics.equity_status,
         copy_size_ratio=breakdown.copy_size_ratio,
         underwater_add_ratio=breakdown.underwater_add_ratio,
+        typical_hold_hours=breakdown.typical_hold_hours,
         small_copy_score_cap=breakdown.small_copy_score_cap,
         cost_coverage_ratio=breakdown.cost_coverage_ratio,
         cost_coverage_score_cap=breakdown.cost_coverage_score_cap,
@@ -862,6 +868,7 @@ async def load_wallet_score_metrics(
                 metrics,
                 reconstructed_trades.get(metrics.wallet_address),
                 settings=settings,
+                as_of_ms=timestamp_ms(now),
             )
             for metrics in base_metrics
         ],
@@ -1601,6 +1608,7 @@ def calculate_wallet_score(
         equity_return_pct=metrics.equity_return_pct,
         copy_size_ratio=copy_size.ratio,
         underwater_add_ratio=metrics.underwater_add_ratio,
+        typical_hold_hours=metrics.typical_hold_hours,
         small_copy_score_cap=copy_score_cap,
         sample_credibility=credibility,
         cost_coverage_ratio=coverage,
@@ -3357,6 +3365,7 @@ def metrics_with_reconstructed_trades(
     trades: ReconstructedWalletTrades | None,
     *,
     settings: Settings,
+    as_of_ms: int | None = None,
 ) -> WalletScoreMetrics:
     if trades is None:
         return WalletScoreMetrics(
@@ -3481,6 +3490,9 @@ def metrics_with_reconstructed_trades(
             )
             if trades.closed_entry_notional_usd > ZERO
             else None
+        ),
+        typical_hold_hours=(
+            source_typical_hold_hours(trades, as_of_ms=as_of_ms) if as_of_ms is not None else None
         ),
         traded_notional_by_coin=traded_notional_by_coin(trades),
     )

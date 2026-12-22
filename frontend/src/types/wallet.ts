@@ -52,6 +52,7 @@ export type WalletScore = {
   equityReturnPct?: string | null;
   copySizeRatio?: string | null;
   underwaterAddRatio?: string | null;
+  typicalHoldHours?: string | null;
   costCoverageRatio?: string | null;
   currentDrawdownPct: string | null;
   openPositionStressPct: string | null;
@@ -116,6 +117,7 @@ export type WalletScoreDetail = {
   equityStatus?: string;
   copySizeRatio?: string | null;
   underwaterAddRatio?: string | null;
+  typicalHoldHours?: string | null;
   smallCopyScoreCap?: string | null;
   costCoverageRatio?: string | null;
   costCoverageScoreCap?: string | null;

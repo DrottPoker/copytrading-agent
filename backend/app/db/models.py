@@ -337,6 +337,8 @@ class WalletScore(Base):
     equity_return_pct: Mapped[Decimal | None] = mapped_column(Numeric)
     copy_size_ratio: Mapped[Decimal | None] = mapped_column(Numeric)
     underwater_add_ratio: Mapped[Decimal | None] = mapped_column(Numeric)
+    # Notional-weighted median holding time of the wallet's trades. Not a score input.
+    typical_hold_hours: Mapped[Decimal | None] = mapped_column(Numeric)
     # Gross realized PnL over the modeled cost of copying the same trades.
     cost_coverage_ratio: Mapped[Decimal | None] = mapped_column(Numeric)
     current_drawdown_pct: Mapped[Decimal | None] = mapped_column(Numeric)

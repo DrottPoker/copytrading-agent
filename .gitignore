@@ -36,3 +36,4 @@ backups/
 *.rounding.json
 *.retained.json
 *.attribution.json
+*.replay.csv.gz

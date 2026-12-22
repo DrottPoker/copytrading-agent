@@ -18,6 +18,8 @@ class PaperExperimentRulesRead(CamelModel):
     share_cross_market: bool = False
     # Copies of a source that stayed reduce only this long close at market.
     retained_source_max_hold_hours: Decimal | None = None
+    # Copies open and grow only for sources that typically hold at least this long.
+    min_source_hold_hours: Decimal | None = None
 
 
 class PaperExperimentRulesRequest(PaperExperimentRulesRead):
@@ -25,6 +27,11 @@ class PaperExperimentRulesRequest(PaperExperimentRulesRead):
         default=None,
         ge=Decimal("0.25"),
         le=Decimal("720"),
+    )
+    min_source_hold_hours: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0.1"),
+        le=Decimal("168"),
     )
 
     @model_validator(mode="after")
@@ -36,6 +43,7 @@ class PaperExperimentRulesRequest(PaperExperimentRulesRead):
             and not self.wait_for_minimum
             and not self.join_preexisting_on_add
             and self.retained_source_max_hold_hours is None
+            and self.min_source_hold_hours is None
         ):
             raise ValueError("An experiment account must change at least one rule.")
         return self

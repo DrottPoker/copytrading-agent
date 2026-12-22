@@ -4,6 +4,24 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-22
+
+### Strategy replay
+
+`python -m app.cli.strategy_replay` exports the stored history and replays it
+under changed copy rules next to the live rules and random portfolios, in
+under a minute and without a database. Use it to test a rule before a paper
+experiment.
+
+### Shortest source holding time
+
+Scoring stores each wallet's typical holding time, shown on the wallet page. It
+changes no score. A paper experiment can copy only sources that hold at least
+a chosen time (`min_source_hold_hours`), alone or with the existing time limit
+for reduce-only sources. Accounts on the live rules copy as before, so the
+copy engine version is unchanged. Migration `7c1d94e5a3f8` adds a nullable
+column.
+
 ## 2026-12-20
 
 ### Shared API queue

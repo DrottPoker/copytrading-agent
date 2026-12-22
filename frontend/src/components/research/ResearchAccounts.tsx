@@ -14,6 +14,7 @@ function ruleNames(rules: PaperExperimentRules | null | undefined) {
     rules.shareCrossMarket && "Shared market",
     rules.joinPreexistingOnAdd && "Join on add",
     rules.retainedSourceMaxHoldHours != null && `Exit after ${formatHoldHours(rules.retainedSourceMaxHoldHours)}`,
+    rules.minSourceHoldHours != null && `Sources holding ${formatHoldHours(rules.minSourceHoldHours)}+`,
   ].filter(Boolean).join(" + ") || "Experiment";
 }
 
