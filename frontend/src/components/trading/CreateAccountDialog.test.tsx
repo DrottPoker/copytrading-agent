@@ -64,6 +64,21 @@ describe("paper experiment drafts", () => {
     expect(draftExperimentProblem({ ...draft, experimentJoinPreexisting: true })).toMatch(/new source position/);
   });
 
+  it("ask for sources that hold long enough", () => {
+    const draft = { ...experimentDraft, experimentSourceHold: true, experimentSourceHoldHours: " 4 " };
+    writeCreateDraft(draft);
+
+    expect(draftExperiment(readCreateDraft())).toEqual({
+      joinPreexistingOnAdd: false,
+      minSourceHoldHours: "4",
+      retainedSourceMaxHoldHours: null,
+    });
+    expect(draftExperimentProblem(draft)).toBeNull();
+    expect(draftExperimentProblem({ ...draft, experimentSourceHoldHours: "0" })).toBe(
+      "Enter a source holding time between 6m and 7d.",
+    );
+  });
+
   it("need a rule and a time limit the backend accepts", () => {
     expect(draftExperimentProblem(experimentDraft)).toBe("Choose at least one rule for the experiment.");
     expect(
@@ -127,9 +142,19 @@ describe("CreateAccountDialog", () => {
     fireEvent.change(screen.getByRole("spinbutton", { name: "Time limit in hours" }), { target: { value: "8" } });
     expect(create).toBeEnabled();
 
+    fireEvent.click(screen.getByRole("checkbox", { name: /Shortest holding time of a source/ }));
+    const hold = screen.getByRole("spinbutton", { name: "Shortest source holding time in hours" });
+    fireEvent.change(hold, { target: { value: "" } });
+    expect(create).toBeDisabled();
+    fireEvent.change(hold, { target: { value: "2" } });
+    expect(create).toBeEnabled();
+
     fireEvent.click(create);
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ copyRules: "experiment", experimentTimeLimit: true, experimentTimeLimitHours: "8" }),
+    );
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ experimentSourceHold: true, experimentSourceHoldHours: "2" }),
     );
   });
 });

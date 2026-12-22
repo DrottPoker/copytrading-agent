@@ -100,6 +100,7 @@ async def create_paper_account_route(
                     retained_source_max_hold_hours=(
                         payload.experiment.retained_source_max_hold_hours
                     ),
+                    min_source_hold_hours=payload.experiment.min_source_hold_hours,
                 )
                 if payload.experiment is not None
                 else None

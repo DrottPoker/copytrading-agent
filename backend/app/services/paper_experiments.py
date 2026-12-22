@@ -22,6 +22,7 @@ SHARE_CROSS_MARKET = "share_cross_market"
 WAIT_FOR_MINIMUM = "wait_for_minimum"
 JOIN_PREEXISTING_ON_ADD = "join_preexisting_on_add"
 RETAINED_SOURCE_MAX_HOLD_HOURS = "retained_source_max_hold_hours"
+MIN_SOURCE_HOLD_HOURS = "min_source_hold_hours"
 # Policy setting names of the rules carry this prefix, apart from the settings.
 EXPERIMENT_POLICY_PREFIX = "experiment."
 SECONDS_PER_HOUR = Decimal("3600")
@@ -36,6 +37,9 @@ class PaperExperimentRules:
     # A copy closes at market once its source has been reduce only, kept only
     # to close its copies, for this many hours. None leaves it to the source.
     retained_source_max_hold_hours: Decimal | None = None
+    # Copies open and grow only while the source typically holds its positions
+    # at least this many hours. Exits always follow. None copies every source.
+    min_source_hold_hours: Decimal | None = None
 
     wait_for_minimum: bool = False
     share_cross_market: bool = False
@@ -51,6 +55,7 @@ class PaperExperimentRules:
             or self.wait_for_minimum
             or self.join_preexisting_on_add
             or self.retained_source_max_hold_hours is not None
+            or self.min_source_hold_hours is not None
         )
 
     @property
@@ -58,6 +63,13 @@ class PaperExperimentRules:
         if self.retained_source_max_hold_hours is None:
             return None
         return timedelta(seconds=float(self.retained_source_max_hold_hours * SECONDS_PER_HOUR))
+
+    def blocks_source_hold(self, typical_hold_hours: Decimal | None) -> bool:
+        """Whether the source holds too briefly to copy; an unknown time blocks too."""
+
+        if self.min_source_hold_hours is None:
+            return False
+        return typical_hold_hours is None or typical_hold_hours < self.min_source_hold_hours
 
     def payload(self) -> dict[str, Any]:
         """The rules the experiment changes, as stored on the account."""
@@ -70,9 +82,11 @@ class PaperExperimentRules:
         if self.join_preexisting_on_add:
             payload[JOIN_PREEXISTING_ON_ADD] = True
         if self.retained_source_max_hold_hours is not None:
-            payload[RETAINED_SOURCE_MAX_HOLD_HOURS] = format(
-                self.retained_source_max_hold_hours.normalize(), "f"
+            payload[RETAINED_SOURCE_MAX_HOLD_HOURS] = hours_text(
+                self.retained_source_max_hold_hours
             )
+        if self.min_source_hold_hours is not None:
+            payload[MIN_SOURCE_HOLD_HOURS] = hours_text(self.min_source_hold_hours)
         return payload
 
     def policy_settings(self) -> dict[str, Any]:
@@ -90,18 +104,24 @@ def experiment_rules_from_payload(
 
     if not payload:
         return None
-    hours = positive_decimal_or_none(payload.get(RETAINED_SOURCE_MAX_HOLD_HOURS))
     rules = PaperExperimentRules(
         share_cross_market=payload.get(SHARE_CROSS_MARKET) is True,
         wait_for_minimum=payload.get(WAIT_FOR_MINIMUM) is True,
         join_preexisting_on_add=payload.get(JOIN_PREEXISTING_ON_ADD) is True,
-        retained_source_max_hold_hours=hours,
+        retained_source_max_hold_hours=positive_decimal_or_none(
+            payload.get(RETAINED_SOURCE_MAX_HOLD_HOURS)
+        ),
+        min_source_hold_hours=positive_decimal_or_none(payload.get(MIN_SOURCE_HOLD_HOURS)),
     )
     return rules if rules.changes_rules else None
 
 
 def account_experiment_rules(account: PaperTradingAccount) -> PaperExperimentRules | None:
     return experiment_rules_from_payload(account.experiment_rules)
+
+
+def hours_text(hours: Decimal) -> str:
+    return format(hours.normalize(), "f")
 
 
 def positive_decimal_or_none(value: Any) -> Decimal | None:

@@ -146,6 +146,7 @@ from app.services.paper_execution_simulator import (
 )
 from app.services.paper_experiments import (
     JOIN_PREEXISTING_ON_ADD,
+    MIN_SOURCE_HOLD_HOURS,
     RETAINED_SOURCE_MAX_HOLD_HOURS,
     SHARE_CROSS_MARKET,
     WAIT_FOR_MINIMUM,
@@ -1320,6 +1321,7 @@ def paper_experiment_read(rules: PaperExperimentRules | None) -> dict[str, Any] 
         **({SHARE_CROSS_MARKET: True} if rules.share_cross_market else {}),
         **({WAIT_FOR_MINIMUM: True} if rules.wait_for_minimum else {}),
         RETAINED_SOURCE_MAX_HOLD_HOURS: rules.retained_source_max_hold_hours,
+        MIN_SOURCE_HOLD_HOURS: rules.min_source_hold_hours,
     }
 
 
@@ -3969,6 +3971,7 @@ async def load_copy_source_allocations(
             WalletScore.score.label("score"),
             WalletScore.history_run_id,
             WalletScore.current_drawdown_status.label("current_drawdown_status"),
+            WalletScore.typical_hold_hours.label("typical_hold_hours"),
             func.row_number()
             .over(
                 order_by=(
@@ -3998,6 +4001,7 @@ async def load_copy_source_allocations(
             ranked_pool.c.history_run_id,
             ranked_pool.c.score,
             ranked_pool.c.pool_rank,
+            ranked_pool.c.typical_hold_hours,
             WatchedWallet.label.label("source_label"),
             # Set while the wallet is an active copy source.
             WatchedWallet.copy_eligibility_started_at.is_not(None).label("copied"),
@@ -4080,6 +4084,7 @@ async def load_copy_source_allocations(
                 status_reason=(
                     "copy_candidate" if has_realtime_slot else "waiting_for_realtime_slot"
                 ),
+                typical_hold_hours=row["typical_hold_hours"],
             )
         )
     allocation_sources = {allocation.source_wallet for allocation in allocations}
@@ -4424,6 +4429,9 @@ async def apply_open_part(
         allocation_active=allocation.active,
         source_price=decimal_or_zero(fill.get("price")),
         join_preexisting=join_preexisting,
+        source_hold_blocked=(
+            experiment is not None and experiment.blocks_source_hold(allocation.typical_hold_hours)
+        ),
     )
     if precheck_reason is not None:
         return await skip(precheck_reason)

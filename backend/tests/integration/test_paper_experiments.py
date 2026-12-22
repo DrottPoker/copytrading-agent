@@ -1,5 +1,6 @@
 """Paper experiment accounts, which change copy rules on purpose, on a real database."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -39,6 +40,7 @@ pytestmark = pytest.mark.integration
 
 EXPERIMENT = "experiment_sim"
 JOIN = PaperExperimentRules(join_preexisting_on_add=True)
+HOLDS_AN_HOUR = PaperExperimentRules(min_source_hold_hours=Decimal("1"))
 TWO_HOURS = PaperExperimentRules(retained_source_max_hold_hours=Decimal("2"))
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
 
@@ -164,6 +166,58 @@ async def test_the_join_experiment_copies_a_preexisting_position_with_its_adds_a
         assert record.raw_payload["paper"]["experimentRule"] == "join_preexisting_on_add"
         assert record.policy_fingerprint == copy_policy_fingerprint(config, JOIN)
     assert fills[(ACCOUNT, "first-add")].policy_fingerprint == copy_policy_fingerprint(config)
+
+
+@pytest.mark.asyncio
+async def test_the_holding_time_experiment_skips_entries_of_quick_sources_only(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    async def copy_open(account_key: str, fill_id: str, hold_hours: str | None) -> CopyBatchResult:
+        paper_account = await session.get(PaperTradingAccount, account_key)
+        assert paper_account is not None
+        return await apply_open_part(
+            session,
+            account=paper_account,
+            allocation=replace(
+                allocation(),
+                typical_hold_hours=Decimal(hold_hours) if hold_hours is not None else None,
+            ),
+            fill=source_fill(fill_id),
+            part=add_part(held_before="0"),
+            source_perp_equity=Decimal("10000"),
+            source_leverages={"BTC": Decimal("10")},
+            market_prices=PRICES,
+            mark_prices=PRICES.prices,
+            settings=settings(),
+            first_observed_at=datetime.now(UTC),
+            source_account_state=source_state(holds=True),
+        )
+
+    async with integration_sessionmaker() as session:
+        await seed(session, rules=HOLDS_AN_HOUR, copied=True)
+        live_rules = await copy_open(ACCOUNT, "quick", "0.25")
+        quick = await copy_open(EXPERIMENT, "quick", "0.25")
+        unknown = await copy_open(EXPERIMENT, "unknown", None)
+        slow = await copy_open(EXPERIMENT, "slow", "1")
+        await session.commit()
+        skipped = await session.scalar(
+            select(PaperCopyFill).where(
+                PaperCopyFill.account_key == EXPERIMENT, PaperCopyFill.source_fill_id == "quick"
+            )
+        )
+        accounts = list(await session.scalars(select(PaperTradingAccount)))
+        rules = {
+            read["key"]: read["experiment"]
+            for read in paper_account_reads(accounts=accounts, positions=[])
+        }
+
+    assert live_rules.processed_fills == 1
+    assert quick.skip_reasons == unknown.skip_reasons == {"source_hold_below_minimum": 1}
+    assert slow.processed_fills == 1
+    assert skipped is not None
+    assert skipped.policy_fingerprint == copy_policy_fingerprint(settings(), HOLDS_AN_HOUR)
+    assert rules[ACCOUNT] is None
+    assert rules[EXPERIMENT]["min_source_hold_hours"] == Decimal("1")
 
 
 @pytest.mark.asyncio
@@ -387,5 +441,6 @@ async def test_an_experiment_account_says_so_in_its_key_and_label_and_keeps_its_
         "experiment_1000": {
             "join_preexisting_on_add": True,
             "retained_source_max_hold_hours": None,
+            "min_source_hold_hours": None,
         },
     }

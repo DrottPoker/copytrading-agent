@@ -584,12 +584,14 @@ async def test_scoring_run_persists_scores_snapshots_and_new_columns(
     assert score.realized_drawdown_pct is not None
     assert score.max_drawdown_pct is None
     assert score.underwater_add_ratio == Decimal("0")
+    assert score.typical_hold_hours == Decimal("1")
     # 250 USD gross on 50,250 USD traded against a 0.095% copy cost per traded dollar.
     assert score.cost_coverage_ratio == Decimal("5.2370")
     assert [snapshot.wallet_address for snapshot in snapshots] == [WALLET]
     assert snapshots[0].score_payload["tradeCount"] == 25
     assert snapshots[0].score_payload["equityStatus"] == "missing"
     assert snapshots[0].score_payload["costCoverageRatio"] == "5.2370"
+    assert snapshots[0].score_payload["typicalHoldHours"] == "1.0000"
 
 
 @pytest.mark.asyncio
@@ -675,9 +677,20 @@ async def test_copied_source_keeps_its_place_near_the_cut_off(
             scores={1: "90", 2: "80", 3: "70", 4: "69", 5: "60", 6: "45"},
             copied={1, 2, 4},
         )
+        await session.execute(
+            update(WalletScore)
+            .where(WalletScore.wallet_address == ranked_wallet(4))
+            .values(typical_hold_hours=Decimal("2.5"))
+        )
 
         allocations = await load_copy_source_allocations(session, settings=settings)
 
+    holds = {allocation.source_wallet: allocation.typical_hold_hours for allocation in allocations}
+    assert holds == {
+        ranked_wallet(1): None,
+        ranked_wallet(2): None,
+        ranked_wallet(4): Decimal("2.5"),
+    }
     selected = sorted(allocation.source_wallet for allocation in allocations)
     assert selected == sorted(ranked_wallet(rank) for rank in (1, 2, 4))
 

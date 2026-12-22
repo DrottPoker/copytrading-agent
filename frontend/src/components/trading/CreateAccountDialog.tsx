@@ -7,7 +7,15 @@ import { Dialog } from "@/components/ui/client";
 import { buttonClass, Spinner } from "@/components/ui/primitives";
 import { cx } from "@/lib/cx";
 import { formatUsd } from "@/lib/format";
-import { formatHoldHours, MAX_HOLD_HOURS, MIN_HOLD_HOURS, parseHoldHours } from "@/lib/trading/experiments";
+import {
+  formatHoldHours,
+  MAX_HOLD_HOURS,
+  MAX_SOURCE_HOLD_HOURS,
+  MIN_HOLD_HOURS,
+  MIN_SOURCE_HOLD_HOURS,
+  parseHoldHours,
+  parseSourceHoldHours,
+} from "@/lib/trading/experiments";
 import type { PaperExperimentRules } from "@/types/paper";
 
 export type CreateAccountDraft = {
@@ -19,6 +27,8 @@ export type CreateAccountDraft = {
   experimentWaitForMinimum: boolean;
   experimentTimeLimit: boolean;
   experimentTimeLimitHours: string;
+  experimentSourceHold: boolean;
+  experimentSourceHoldHours: string;
   liveLabel: string;
   liveVaultAddress: string;
   liveWalletAddress: string;
@@ -34,6 +44,8 @@ export const DEFAULT_CREATE_DRAFT: CreateAccountDraft = {
   experimentWaitForMinimum: false,
   experimentTimeLimit: false,
   experimentTimeLimitHours: "24",
+  experimentSourceHold: false,
+  experimentSourceHoldHours: "1",
   liveLabel: "Main wallet",
   liveVaultAddress: "",
   liveWalletAddress: "",
@@ -51,6 +63,7 @@ export function draftExperiment(draft: CreateAccountDraft): PaperExperimentRules
     ...(draft.experimentShareCrossMarket ? { shareCrossMarket: true } : {}),
     ...(draft.experimentWaitForMinimum ? { waitForMinimum: true } : {}),
     retainedSourceMaxHoldHours: draft.experimentTimeLimit ? draft.experimentTimeLimitHours.trim() : null,
+    ...(draft.experimentSourceHold ? { minSourceHoldHours: draft.experimentSourceHoldHours.trim() } : {}),
   };
 }
 
@@ -67,12 +80,16 @@ export function draftExperimentProblem(draft: CreateAccountDraft): string | null
     !experiment.shareCrossMarket &&
     !experiment.waitForMinimum &&
     !experiment.joinPreexistingOnAdd &&
-    experiment.retainedSourceMaxHoldHours === null
+    experiment.retainedSourceMaxHoldHours === null &&
+    experiment.minSourceHoldHours === undefined
   ) {
     return "Choose at least one rule for the experiment.";
   }
   if (experiment.retainedSourceMaxHoldHours !== null && parseHoldHours(experiment.retainedSourceMaxHoldHours) === null) {
     return `Enter a time limit between ${formatHoldHours(MIN_HOLD_HOURS)} and ${formatHoldHours(MAX_HOLD_HOURS)}.`;
+  }
+  if (experiment.minSourceHoldHours != null && parseSourceHoldHours(experiment.minSourceHoldHours) === null) {
+    return `Enter a source holding time between ${formatHoldHours(MIN_SOURCE_HOLD_HOURS)} and ${formatHoldHours(MAX_SOURCE_HOLD_HOURS)}.`;
   }
   return null;
 }
@@ -106,6 +123,11 @@ export function readCreateDraft(accountType: CreateAccountDraft["accountType"] =
         typeof parsed.experimentTimeLimitHours === "string"
           ? parsed.experimentTimeLimitHours
           : DEFAULT_CREATE_DRAFT.experimentTimeLimitHours,
+      experimentSourceHold: parsed.experimentSourceHold === true,
+      experimentSourceHoldHours:
+        typeof parsed.experimentSourceHoldHours === "string"
+          ? parsed.experimentSourceHoldHours
+          : DEFAULT_CREATE_DRAFT.experimentSourceHoldHours,
       liveLabel: typeof parsed.liveLabel === "string" ? parsed.liveLabel : DEFAULT_CREATE_DRAFT.liveLabel,
       liveVaultAddress: typeof parsed.liveVaultAddress === "string" ? parsed.liveVaultAddress : "",
       liveWalletAddress: typeof parsed.liveWalletAddress === "string" ? parsed.liveWalletAddress : "",
@@ -256,20 +278,31 @@ export function CreateAccountDialog({
                     onChange={(checked) => onChange({ experimentTimeLimit: checked })}
                   >
                     {draft.experimentTimeLimit ? (
-                      <label className="mt-1.5 flex items-center gap-2 text-xs text-fg-2">
-                        <input
-                          aria-label="Time limit in hours"
-                          className="field h-7 w-24 tabular-nums"
-                          inputMode="decimal"
-                          max={MAX_HOLD_HOURS}
-                          min={MIN_HOLD_HOURS}
-                          onChange={(event) => onChange({ experimentTimeLimitHours: event.target.value })}
-                          step="0.25"
-                          type="number"
-                          value={draft.experimentTimeLimitHours}
-                        />
-                        hours
-                      </label>
+                      <HoursField
+                        label="Time limit in hours"
+                        max={MAX_HOLD_HOURS}
+                        min={MIN_HOLD_HOURS}
+                        onChange={(value) => onChange({ experimentTimeLimitHours: value })}
+                        step="0.25"
+                        value={draft.experimentTimeLimitHours}
+                      />
+                    ) : null}
+                  </RuleOption>
+                  <RuleOption
+                    checked={draft.experimentSourceHold}
+                    description="Open and grow copies only while the source typically holds its positions at least this long. A skipped source keeps its place in the selection."
+                    label="Shortest holding time of a source"
+                    onChange={(checked) => onChange({ experimentSourceHold: checked })}
+                  >
+                    {draft.experimentSourceHold ? (
+                      <HoursField
+                        label="Shortest source holding time in hours"
+                        max={MAX_SOURCE_HOLD_HOURS}
+                        min={MIN_SOURCE_HOLD_HOURS}
+                        onChange={(value) => onChange({ experimentSourceHoldHours: value })}
+                        step="any"
+                        value={draft.experimentSourceHoldHours}
+                      />
                     ) : null}
                   </RuleOption>
                   <p className="text-xs text-fg-3">
@@ -358,6 +391,39 @@ function RuleOption({
       </label>
       {children ? <div className="pl-6">{children}</div> : null}
     </div>
+  );
+}
+
+function HoursField({
+  label,
+  max,
+  min,
+  onChange,
+  step,
+  value,
+}: {
+  label: string;
+  max: number;
+  min: number;
+  onChange: (value: string) => void;
+  step: string;
+  value: string;
+}) {
+  return (
+    <label className="mt-1.5 flex items-center gap-2 text-xs text-fg-2">
+      <input
+        aria-label={label}
+        className="field h-7 w-24 tabular-nums"
+        inputMode="decimal"
+        max={max}
+        min={min}
+        onChange={(event) => onChange(event.target.value)}
+        step={step}
+        type="number"
+        value={value}
+      />
+      hours
+    </label>
   );
 }
 

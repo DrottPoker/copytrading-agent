@@ -12,6 +12,7 @@ const REASON_LABELS: Record<string, string> = {
   live_retained_source_add_blocked: "add blocked: the source is reduce only",
   live_market_reserved_by_other_source: "entry blocked: market owned by another source wallet",
   live_source_attribution_ambiguous: "ownership could not be proven from live fill history",
+  source_hold_below_minimum: "entry blocked: the source holds its positions too briefly for this experiment",
   source_leverage_missing: "entry skipped because source leverage is unknown",
   source_leverage_invalid: "entry skipped because source leverage is invalid",
   source_margin_mode_missing: "entry skipped because the source margin mode is unknown",

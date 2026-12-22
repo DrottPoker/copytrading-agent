@@ -11,6 +11,10 @@ export const RETAINED_SOURCE_MAX_HOLD_HOURS = "retained_source_max_hold_hours";
 export const MIN_HOLD_HOURS = 0.25;
 export const MAX_HOLD_HOURS = 720;
 
+/** The shortest typical holding time an experiment can ask of its sources, in hours. */
+export const MIN_SOURCE_HOLD_HOURS = 0.1;
+export const MAX_SOURCE_HOLD_HOURS = 168;
+
 const SECONDS_PER_HOUR = 3600;
 
 /** A time limit in hours as a duration, for example "45m", "24h", or "3d". */
@@ -27,6 +31,9 @@ export function experimentRuleLines(rules: PaperExperimentRules): string[] {
     rules.joinPreexistingOnAdd ? "joins a source's earlier position on its next add, with the add's share only" : null,
     rules.retainedSourceMaxHoldHours !== null
       ? `closes a copy at market once its source has been reduce only for ${formatHoldHours(rules.retainedSourceMaxHoldHours)}`
+      : null,
+    rules.minSourceHoldHours != null
+      ? `opens and grows copies only for sources that typically hold for at least ${formatHoldHours(rules.minSourceHoldHours)}`
       : null,
   ].filter((line): line is string => line !== null);
 }
@@ -81,7 +88,16 @@ export function timeLimitDueAt(
 
 /** A time limit typed in the dashboard, or null when it is outside what the backend accepts. */
 export function parseHoldHours(value: string): number | null {
+  return parseHoursBetween(value, MIN_HOLD_HOURS, MAX_HOLD_HOURS);
+}
+
+/** A shortest source holding time typed in the dashboard, or null when the backend would refuse it. */
+export function parseSourceHoldHours(value: string): number | null {
+  return parseHoursBetween(value, MIN_SOURCE_HOLD_HOURS, MAX_SOURCE_HOLD_HOURS);
+}
+
+function parseHoursBetween(value: string, min: number, max: number): number | null {
   const trimmed = value.trim();
   const parsed = trimmed === "" ? null : toNumber(trimmed);
-  return parsed !== null && parsed >= MIN_HOLD_HOURS && parsed <= MAX_HOLD_HOURS ? parsed : null;
+  return parsed !== null && parsed >= min && parsed <= max ? parsed : null;
 }

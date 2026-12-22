@@ -23,6 +23,7 @@ class WalletScoreRead(CamelModel):
     equity_return_pct: Decimal | None = None
     copy_size_ratio: Decimal | None = None
     underwater_add_ratio: Decimal | None = None
+    typical_hold_hours: Decimal | None = None
     cost_coverage_ratio: Decimal | None = None
     current_drawdown_pct: Decimal | None
     open_position_stress_pct: Decimal | None
@@ -107,6 +108,7 @@ class WalletScoreDetailResponse(CamelModel):
     equity_status: str = "missing"
     copy_size_ratio: Decimal | None = None
     underwater_add_ratio: Decimal | None = None
+    typical_hold_hours: Decimal | None = None
     small_copy_score_cap: Decimal | None = None
     cost_coverage_ratio: Decimal | None = None
     cost_coverage_score_cap: Decimal | None = None

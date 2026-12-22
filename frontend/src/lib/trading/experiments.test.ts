@@ -8,6 +8,7 @@ import {
   formatHoldHours,
   JOIN_PREEXISTING_ON_ADD,
   parseHoldHours,
+  parseSourceHoldHours,
   RETAINED_SOURCE_MAX_HOLD_HOURS,
   timeLimitDueAt,
 } from "./experiments";
@@ -30,6 +31,10 @@ describe("paper experiment rules", () => {
     ]);
     expect(experimentRuleLines({ joinPreexistingOnAdd: false, retainedSourceMaxHoldHours: "2" })).toEqual([
       "closes a copy at market once its source has been reduce only for 2h",
+    ]);
+    expect(experimentRuleLines({ ...both, joinPreexistingOnAdd: false, minSourceHoldHours: "1" })).toEqual([
+      "closes a copy at market once its source has been reduce only for 24h",
+      "opens and grows copies only for sources that typically hold for at least 1h",
     ]);
     expect(describeExperiment({ joinPreexistingOnAdd: true, retainedSourceMaxHoldHours: null })).toBe(
       "Joins a source's earlier position on its next add, with the add's share only.",
@@ -70,5 +75,9 @@ describe("paper experiment rules", () => {
     expect(parseHoldHours("721")).toBeNull();
     expect(parseHoldHours("")).toBeNull();
     expect(parseHoldHours("soon")).toBeNull();
+    expect(parseSourceHoldHours("0.1")).toBe(0.1);
+    expect(parseSourceHoldHours("168")).toBe(168);
+    expect(parseSourceHoldHours("0.05")).toBeNull();
+    expect(parseSourceHoldHours("169")).toBeNull();
   });
 });

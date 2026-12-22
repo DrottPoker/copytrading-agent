@@ -47,6 +47,7 @@ import {
   humanize,
   shortAddress,
 } from "@/lib/format";
+import { formatHoldHours } from "@/lib/trading/experiments";
 import { SCORE_COMPONENTS, walletDisplayName, walletStatus } from "@/lib/wallets";
 import type {
   SourceTradeWindowStats,
@@ -304,6 +305,11 @@ function ScorePanel({
               label: "Edge over copy cost",
               tone: scoreDetail?.costCoverageScoreCap ? "negative" : "neutral",
               value: formatMultiple(scoreDetail?.costCoverageRatio ?? score.costCoverageRatio),
+            },
+            {
+              hint: "Half of the money this wallet put into positions was held at least this long",
+              label: "Typical holding time",
+              value: formatHoldHours(scoreDetail?.typicalHoldHours ?? score.typicalHoldHours),
             },
             {
               hint: "Share of adds made while the position was losing",

@@ -19,6 +19,8 @@ class CopySourceAllocation:
     active: bool
     has_realtime_slot: bool
     status_reason: str
+    # Set for copy candidates, whose entries a paper experiment can filter by it.
+    typical_hold_hours: Decimal | None = None
 
 
 CopyAllocationCache = AllocationSnapshotCache[dict[str, CopySourceAllocation]]

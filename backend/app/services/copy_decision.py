@@ -61,6 +61,7 @@ PREEXISTING_SOURCE_POSITION = "preexisting_source_position"
 OPPOSITE_POSITION = "opposite_position"
 ALLOCATION_INACTIVE = "allocation_inactive"
 ALLOCATION_INACTIVE_ADD = "allocation_inactive_add"
+SOURCE_HOLD_BELOW_MINIMUM = "source_hold_below_minimum"
 SOURCE_EQUITY_MISSING = "source_equity_missing"
 EXECUTION_PRICE_UNAVAILABLE = "execution_price_unavailable"
 PRICE_DRIFT_TOO_HIGH = "price_drift_too_high"
@@ -249,12 +250,14 @@ def entry_precheck(
     allocation_active: bool,
     source_price: Decimal,
     join_preexisting: bool = False,
+    source_hold_blocked: bool = False,
 ) -> str | None:
     """Entry rules that need no prices or exposure.
 
-    ``join_preexisting`` is a paper experiment rule live never sets: an add to a
-    position the source held before it was copied opens a copy instead of
-    being skipped.
+    Two paper experiment rules, which live never sets, change them:
+    ``join_preexisting`` opens a copy on an add to a position the source held
+    before it was copied instead of skipping it, and ``source_hold_blocked``
+    skips every entry of a source that holds its positions too briefly.
     """
 
     if source_price <= ZERO:
@@ -271,6 +274,8 @@ def entry_precheck(
         # A source without an active allocation is reduce only: its copies
         # follow its exits but never open or grow.
         return ALLOCATION_INACTIVE if position is None else ALLOCATION_INACTIVE_ADD
+    if source_hold_blocked:
+        return SOURCE_HOLD_BELOW_MINIMUM
     return None
 
 
@@ -318,6 +323,9 @@ def decide_entry(
         allocation_active=allocation.active,
         source_price=decimal_or_zero(fill.get("price")),
         join_preexisting=join_preexisting,
+        source_hold_blocked=(
+            experiment is not None and experiment.blocks_source_hold(allocation.typical_hold_hours)
+        ),
     )
     if reason is not None:
         return EntryDecision(reason=reason)

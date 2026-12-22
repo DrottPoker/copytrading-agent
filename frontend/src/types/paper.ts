@@ -9,6 +9,8 @@ export type PaperExperimentRules = {
   shareCrossMarket?: boolean;
   /** Copies close at market once their source has been reduce only this many hours; null leaves it to the source. */
   retainedSourceMaxHoldHours: string | null;
+  /** Copies open and grow only for sources that typically hold at least this many hours; null copies all. */
+  minSourceHoldHours?: string | null;
 };
 
 export type PaperTradingAccount = {

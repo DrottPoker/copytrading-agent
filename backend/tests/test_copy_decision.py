@@ -31,6 +31,7 @@ from app.services.copy_signal_service import (
 )
 from app.services.copy_types import CopySourceAllocation
 from app.services.live_copy_service import LIVE_DECISION_REASONS
+from app.services.paper_experiments import PaperExperimentRules
 from app.services.paper_trading_service import PAPER_DECISION_REASONS
 from app.services.trading_core import EntryExposure
 
@@ -104,6 +105,7 @@ def entry(**overrides: object):
             active=overrides.pop("allocation_active", True),
             has_realtime_slot=True,
             status_reason="active",
+            typical_hold_hours=overrides.pop("typical_hold_hours", None),
         ),
         "account_equity_usd": Decimal("1000"),
         "source_equity_usd": Decimal("10000"),
@@ -164,6 +166,24 @@ def entry(**overrides: object):
 )
 def test_entry_rules_report_the_first_failing_reason(overrides: dict, reason: str) -> None:
     assert entry(**overrides).reason == reason
+
+
+def test_only_an_experiment_asks_how_long_the_source_holds() -> None:
+    rules = PaperExperimentRules(min_source_hold_hours=Decimal("1"))
+    held = CopyPosition(side="long", size=Decimal("1"))
+    add = entry_part(start_position="100")
+
+    for hold in (None, Decimal("0.5")):
+        assert entry(typical_hold_hours=hold).approved
+        blocked = entry(experiment=rules, typical_hold_hours=hold)
+        assert blocked.reason == copy_decision.SOURCE_HOLD_BELOW_MINIMUM
+        grown = entry(experiment=rules, typical_hold_hours=hold, position=held, part=add)
+        assert grown.reason == copy_decision.SOURCE_HOLD_BELOW_MINIMUM
+    assert entry(experiment=rules, typical_hold_hours=Decimal("1")).approved
+    # A source that stopped being copied keeps its own, more important reason.
+    assert (
+        entry(experiment=rules, allocation_active=False).reason == copy_decision.ALLOCATION_INACTIVE
+    )
 
 
 def test_an_approved_entry_carries_the_sized_order() -> None:
