@@ -14,8 +14,8 @@ from app.integrations.hyperliquid_ws_client import UserFillsSubscriptions
 from app.services.copy_execution_cache import (
     AllocationSnapshotCache,
     LiveCopyLaneSyncTracker,
-    SourceAccountStateCache,
 )
+from app.services.copy_signal_service import SourceStateCache
 from app.services.copy_types import CopyBatchResult
 from app.services.exit_watch_service import SourceObservation, WatchedPosition
 from app.services.fill_catch_up_service import FillCatchUpResult
@@ -1310,7 +1310,7 @@ def fake_copy_resources() -> monitor_worker.CopyExecutionResources:
         info_client=SimpleNamespace(name="info"),  # type: ignore[arg-type]
         trading_client=SimpleNamespace(name="trading"),  # type: ignore[arg-type]
         allocation_cache=AllocationSnapshotCache(max_age_seconds=30),
-        source_state_cache=SourceAccountStateCache(max_age_seconds=15),
+        source_state_cache=SourceStateCache(max_age_seconds=15),
         lane_sync_tracker=LiveCopyLaneSyncTracker(),
     )
 

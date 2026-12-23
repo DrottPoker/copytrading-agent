@@ -78,9 +78,9 @@ copy: source count, equal-weight allocation budget, source and total exposure
 caps, copy minimum notional and rounding, max entry age, price drift guard, the
 live mid-price cache settings, and the source account state cache.
 `copy.source_state_cache_max_age_seconds` (15) bounds how old a reused source
-state may be, and `copy.source_state_refresh_seconds` (5) sets the warm-up
-interval, which must be shorter than the cache age. A cache age of 0 always
-fetches fresh source state.
+state, account mode or market metadata read may be, and
+`copy.source_state_refresh_seconds` (5) sets the warm-up interval, which must
+be shorter than the cache age. A cache age of 0 always fetches all of them.
 
 `backend/config/paper_trading.json` owns paper-only simulation settings:
 paper copy enablement, simulated fee rate, simulated slippage, simulated latency,
@@ -1064,7 +1064,8 @@ skip reason, size and fee on the same fixtures. Correlate any differences
 with the recorded decisions before interpreting a speedup. This fixture
 uses synthetic source events and zero fees. Keep the tests with persisted
 inbox events, paid entries, exhausted depth and rolling limit boundaries
-in the regular integration suite.
+in the regular integration suite. `test_copy_burst_requests.py` there runs the
+real input readers and counts the exchange requests of a burst.
 
 The same runner tests a separate burst of 44 BTC reductions on seven
 existing positions, starting before ingestion and including the durable

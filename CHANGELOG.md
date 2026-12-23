@@ -6,6 +6,24 @@ used to live in the README.
 
 ## 2026-12-23
 
+### Fill bursts cost fewer requests
+
+Engine `2026-12-23` keeps a burst of source fills from filling the shared API
+queue. On 2026-12-22 one source sent 182 fills in 32 seconds. Paper splits such
+a burst into small pages, and every page read the account mode and the market
+metadata again. Recovery meanwhile decided 141 of the fills as too old, but the
+realtime queue still fetched every input for them, so the queue stayed full
+for four minutes.
+
+- The pages of a burst share the account mode and the market metadata for up to
+  15 seconds, the limit the source's positions already had. Paper and live use
+  the same reads. A unified balance is still read for every page.
+- A realtime page drops the fills that every account has decided before it
+  requests anything.
+
+Results before and after carry different policy fingerprints. No configuration
+or migration changes.
+
 ### Discovery survives a failing source
 
 One failing discovery source, such as a rate limited Hyperdash request, stopped
