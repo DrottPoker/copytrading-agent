@@ -438,8 +438,22 @@ What it does:
   (on by default) a curve without a positive return rejects it with
   `equity_return_not_positive`, both without fetching fills. Without readable
   equity history these checks are skipped and the trade checks decide.
+- The trade checks measure a candidate the way the score does: on the trades of
+  the scoring window (`window.days` in `scoring.json`, 60 days), although the
+  backfill fetches 90 days. The longer history gives a trade that was opened
+  before the window its entry. The fill count, trade count, PnL, and trade size
+  stored on the candidate cover the same window.
 - Quality checks require at least 20 closed trades. The curve read before the
   fills is stored for scoring when the candidate passes the trade checks.
+- A candidate the score would cap for its copies is rejected instead of admitted.
+  Both limits come from `copyability` in `scoring.json`, so admission and score
+  cannot drift apart:
+  - `copy_size_too_small`: fewer than half of its trades reach the 10 USD
+    minimum order at our per-source allocation (`small_copy_cap.min_ratio`).
+    Without readable equity history the size is unknown and is not checked.
+  - `copy_cost_not_covered`: its gross realized PnL is below 1.5 times the taker
+    fees and slippage of copying the same trades
+    (`cost_coverage_cap.min_ratio`).
 - Fill imports keep the newest fills when a wallet has more than the page
   limit allows; see Historical Fill Import below.
 - Candidates that pass backfill quality checks are inserted directly into the
@@ -469,8 +483,9 @@ What it does:
   `equity_return_not_positive`.
 - Trade-quality reject reasons include `no_perp_fills`, `too_few_closed_trades`,
   `net_pnl_not_positive`, `profit_factor_below_min`,
-  `max_drawdown_too_high`, `avg_trade_notional_too_small`, and
-  `avg_trade_notional_too_large`.
+  `max_drawdown_too_high`, `avg_trade_notional_too_small`,
+  `avg_trade_notional_too_large`, `copy_size_too_small`, and
+  `copy_cost_not_covered`.
 
 ### Historical Fill Import
 
