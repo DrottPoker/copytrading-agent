@@ -43,8 +43,9 @@ FIRST_TEST_DAY = CANDIDATE_CHOSEN_THROUGH + timedelta(days=1)
 RESULT_DAYS = 7
 # The order of fewer wallets than this says nothing.
 MIN_WALLETS = 12
-# What the candidate has to show, fixed before any test day was seen.
-REQUIRED_DAYS = 56
+# What the candidate has to show, fixed before any test day was seen. Only days
+# with a later result count, and the last six days of a history have none yet.
+REQUIRED_DAYS = 50
 REQUIRED_T = 2.0
 REQUIRED_BEATEN = 0.9
 
@@ -60,6 +61,8 @@ class Verdict(StrEnum):
 class RankingView:
     """How one ranking did."""
 
+    # Days with a later result for enough wallets.
+    judged_days: int
     # Rank correlation with the later result, as the mean of the weeks.
     correlation: float | None
     correlation_t: float | None
@@ -96,14 +99,20 @@ class RankingComparison:
         return self.last_day - self.first_day + 1
 
     @property
+    def judged_days(self) -> int:
+        """Days on which both views could judge the candidate."""
+
+        return min(self.as_copied.candidate.judged_days, self.without_market.candidate.judged_days)
+
+    @property
     def verdict(self) -> Verdict:
         """Whether the candidate has earned a paper experiment."""
 
         if self.first_day < day_number(FIRST_TEST_DAY):
             return Verdict.SEEN_DAYS
-        if self.days < REQUIRED_DAYS:
-            return Verdict.TOO_EARLY
         copied, neutral = self.as_copied.candidate, self.without_market.candidate
+        if self.judged_days < REQUIRED_DAYS:
+            return Verdict.TOO_EARLY
         holds = (
             (neutral.correlation_t or 0.0) >= REQUIRED_T
             and min(copied.beaten, neutral.beaten) >= REQUIRED_BEATEN
@@ -149,9 +158,11 @@ def compare_rankings(
         random_totals = [total(picks) for picks in random_picks]
 
         def judge(order: DayOrder, picks: Selection) -> RankingView:
-            weeks = weekly_correlations(order, later)
+            daily = daily_correlations(order, later)
+            weeks = weekly_means(daily, first_day=first_day)
             result = total(picks)
             return RankingView(
+                judged_days=len(daily),
                 correlation=fmean(weeks) if weeks else None,
                 correlation_t=t_value(weeks),
                 total=result,
@@ -250,21 +261,28 @@ def later_results(
     return later
 
 
-def weekly_correlations(order: DayOrder, later: DayOrder) -> list[float]:
-    """Mean daily rank correlation of each week; days within a week share their results."""
+def daily_correlations(order: DayOrder, later: DayOrder) -> dict[int, float]:
+    """Rank correlation with the later result on every day with enough wallets."""
 
-    weeks: dict[int, list[float]] = {}
-    first_day = min(order)
+    daily: dict[int, float] = {}
     for day, results in later.items():
         if len(results) < MIN_WALLETS:
             continue
         ranks = relative_ranks([order[day][wallet] for wallet in results])
         try:
-            daily = correlation(ranks, relative_ranks(list(results.values())))
+            daily[day] = correlation(ranks, relative_ranks(list(results.values())))
         except StatisticsError:  # All wallets alike have no order.
             continue
-        weeks.setdefault((day - first_day) // DAYS_PER_WEEK, []).append(daily)
-    return [fmean(days) for days in weeks.values()]
+    return daily
+
+
+def weekly_means(daily: Mapping[int, float], *, first_day: int) -> list[float]:
+    """The mean of each week; days within a week share most of their results."""
+
+    weeks: dict[int, list[float]] = {}
+    for day, value in daily.items():
+        weeks.setdefault((day - first_day) // DAYS_PER_WEEK, []).append(value)
+    return [fmean(values) for values in weeks.values()]
 
 
 def market_neutral_gross(book: CopyBook) -> array[float]:

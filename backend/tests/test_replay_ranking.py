@@ -25,8 +25,9 @@ from app.services.replay_ranking import (
     RankingView,
     Verdict,
     compare_rankings,
+    daily_correlations,
     later_results,
-    weekly_correlations,
+    weekly_means,
 )
 from app.services.strategy_replay import ReplayRules, select_sources
 
@@ -180,12 +181,14 @@ def test_correlations_are_averaged_by_week_and_need_enough_wallets() -> None:
     few = dict(list(wallets.items())[:11])
     order = dict.fromkeys((0, 1, 6, 7, 8), wallets)
 
-    weeks = weekly_correlations(
+    daily = daily_correlations(
         order, {0: wallets, 1: reverse, 6: wallets, 7: reverse, 8: dict.fromkeys(wallets, 1.0)}
     )
 
-    assert weeks == pytest.approx([1 / 3, -1.0])
-    assert weekly_correlations(order, {0: few}) == []
+    # Day eight has no order in its results.
+    assert daily == pytest.approx({0: 1.0, 1: -1.0, 6: 1.0, 7: -1.0})
+    assert weekly_means(daily, first_day=0) == pytest.approx([1 / 3, -1.0])
+    assert daily_correlations(order, {0: few}) == {}
 
 
 def test_an_order_replaces_the_score_and_its_minimum() -> None:
@@ -229,6 +232,8 @@ def test_the_candidate_finds_the_steady_wallets_the_score_misses() -> None:
 
     assert (report.first_day, report.last_day, report.wallets) == (21, 49, 20)
     copied = report.as_copied
+    # The week after each of the last six days has not ended.
+    assert (report.days, report.judged_days) == (29, 23)
     assert copied.candidate.correlation is not None and copied.candidate.correlation > 0.5
     assert copied.score.correlation is not None and copied.score.correlation < 0
     assert copied.candidate.beaten == 1.0
@@ -242,19 +247,28 @@ def test_the_candidate_finds_the_steady_wallets_the_score_misses() -> None:
 def comparison(
     *,
     first_day: date = date(2026, 12, 23),
-    days: int = REQUIRED_DAYS,
+    judged_days: int = REQUIRED_DAYS,
+    neutral_days: int = REQUIRED_DAYS,
     total: float = 0.05,
     beaten: float = 0.95,
     neutral_beaten: float = 0.95,
     neutral_t: float | None = 2.5,
 ) -> RankingComparison:
-    score = RankingView(correlation=None, correlation_t=None, total=-0.1, beaten=0.4)
-    copied = RankingView(correlation=0.1, correlation_t=1.0, total=total, beaten=beaten)
-    neutral = RankingView(correlation=0.1, correlation_t=neutral_t, total=0, beaten=neutral_beaten)
+    score = RankingView(judged_days=0, correlation=None, correlation_t=None, total=-0.1, beaten=0.4)
+    copied = RankingView(
+        judged_days=judged_days, correlation=0.1, correlation_t=1.0, total=total, beaten=beaten
+    )
+    neutral = RankingView(
+        judged_days=neutral_days,
+        correlation=0.1,
+        correlation_t=neutral_t,
+        total=0,
+        beaten=neutral_beaten,
+    )
     first = day_number(first_day)
     return RankingComparison(
         first_day=first,
-        last_day=first + days - 1,
+        last_day=first + 99,
         lag_ms=2500,
         cost_bps=6.5,
         sources=10,
@@ -268,7 +282,9 @@ def comparison(
 
 def test_the_candidate_is_judged_only_on_enough_new_days() -> None:
     assert comparison().verdict is Verdict.HOLDS
-    assert comparison(days=REQUIRED_DAYS - 1).verdict is Verdict.TOO_EARLY
+    # A hundred days of history do not help when too few of them could be judged.
+    assert comparison(judged_days=REQUIRED_DAYS - 1).verdict is Verdict.TOO_EARLY
+    assert comparison(neutral_days=REQUIRED_DAYS - 1).verdict is Verdict.TOO_EARLY
     assert comparison(first_day=date(2026, 12, 22)).verdict is Verdict.SEEN_DAYS
 
 
@@ -306,15 +322,15 @@ def test_the_ranking_report_says_what_it_can_be_used_for() -> None:
     assert "No test: the candidate was chosen on days up to 2026-12-22" in cli.format_ranking(
         comparison(first_day=date(2026, 12, 1))
     )
-    early = cli.format_ranking(comparison(days=10))
-    assert "Too early: 10 of 56 days" in early
-    assert "2026-12-23 to 2027-01-01" in early
+    early = cli.format_ranking(comparison(judged_days=10))
+    assert "Too early: 10 of 50 days have a later result" in early
+    assert "2026-12-23 to 2027-04-01" in early
     assert "The candidate holds" in cli.format_ranking(comparison())
     assert "does not hold" in cli.format_ranking(comparison(total=-0.1))
 
     payload = json.loads(json.dumps(cli.ranking_json(comparison()), allow_nan=False))
     assert payload["first_day"] == "2026-12-23"
-    assert payload["verdict"] == "holds"
+    assert (payload["verdict"], payload["judged_days"]) == ("holds", 50)
     assert payload["without_market"]["candidate"]["correlation_t"] == 2.5
 
 

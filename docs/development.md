@@ -267,9 +267,11 @@ drawdown. The candidate changes nothing in scoring or copying.
   on the days before. That is the default start. An earlier `--from` describes
   the past, and the report then says that it is no test.
 - The conditions were fixed before the first new day and are constants in
-  `replay_ranking.py`: at least 56 days, a weekly t value of 2 without BTC's
-  move, better than 90% of the random portfolios both ways, and a profit after
-  costs as copied. Until day 56 the report says too early.
+  `replay_ranking.py`: at least 50 days with a later result for 12 wallets or
+  more, a weekly t value of 2 without BTC's move, better than 90% of the random
+  portfolios both ways, and a profit after costs as copied. The last six days of
+  a history have no result yet, so this takes 56 days or more. Until then the
+  report says too early.
 - Judge once, on the first export with enough days. Reading it every week until
   it passes finds luck. A candidate that holds has earned a paper experiment,
   not a place in the live score. One that does not hold is dropped.

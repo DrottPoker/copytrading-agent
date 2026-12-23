@@ -243,7 +243,8 @@ def format_ranking(report: RankingComparison) -> str:
     lines = [
         f"Ranking test {day_date(report.first_day)} to {day_date(report.last_day)}, "
         f"{report.days} days, {report.cost_bps:g} bps per side, {report.lag_ms} ms delay",
-        f"{report.wallets:.0f} wallets a day, {report.portfolios} random portfolios",
+        f"{report.wallets:.0f} wallets a day, {report.portfolios} random portfolios, "
+        f"{report.judged_days} days with a later result",
         f"BTC over the same days: {percent(report.benchmark_return)}",
     ]
     views: tuple[tuple[str, MarketView], ...] = (
@@ -267,8 +268,8 @@ def verdict_text(report: RankingComparison) -> str:
         )
     if report.verdict is Verdict.TOO_EARLY:
         return (
-            f"Too early: {report.days} of {REQUIRED_DAYS} days. Do not act on these figures, "
-            "and do not change the candidate because of them."
+            f"Too early: {report.judged_days} of {REQUIRED_DAYS} days have a later result. "
+            "Do not act on these figures, and do not change the candidate because of them."
         )
     conditions = (
         f"a weekly t value of {REQUIRED_T:g} without BTC's own move, better than "
@@ -284,6 +285,7 @@ def ranking_json(report: RankingComparison) -> dict[str, Any]:
         "first_day": day_date(report.first_day).isoformat(),
         "last_day": day_date(report.last_day).isoformat(),
         "candidate_chosen_through": CANDIDATE_CHOSEN_THROUGH.isoformat(),
+        "judged_days": report.judged_days,
         "verdict": report.verdict.value,
     }
 

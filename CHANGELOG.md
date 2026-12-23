@@ -16,9 +16,9 @@ tens.
 
 The command holds one candidate ranking next to the score, six measures of
 steady profit after copy costs. It was chosen on those days, so only days from
-23 December test it, and the conditions are fixed in advance: 56 days or more, a
-weekly t value of 2, better than 90% of the random portfolios and a profit after
-costs. Scoring and copying are unchanged, so the engine version stays the same.
+23 December test it, and the conditions are fixed in advance: 50 days with a
+later result, a weekly t value of 2, better than 90% of the random portfolios
+and a profit after costs. Scoring and copying are unchanged, so the engine version stays the same.
 No configuration or migration changes.
 
 ### Discovery admits wallets by the same rules as the score
