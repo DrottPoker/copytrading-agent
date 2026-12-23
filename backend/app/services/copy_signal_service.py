@@ -9,7 +9,8 @@ two engines one definition of what the source did.
 
 import asyncio
 import logging
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -19,7 +20,7 @@ from app.core.config import Settings
 from app.db.models import WalletFill
 from app.integrations.hyperliquid_client import HyperliquidClient
 from app.integrations.hyperliquid_info_budget import RequestPriority
-from app.services.copy_execution_cache import SourceAccountStateCache
+from app.services.copy_execution_cache import RecentReadCache, SourceAccountStateCache
 from app.services.hyperliquid_account_mode import (
     normalize_user_abstraction,
 )
@@ -106,7 +107,39 @@ class ExecutionMarketPrices:
     sources: dict[str, str]
 
 
-SourceStateCache = SourceAccountStateCache[SourceAccountState]
+@dataclass(frozen=True)
+class SourceMarket:
+    """What an entry needs from one DEX's ``meta``: collateral, lot sizes and fees."""
+
+    collateral_token: int | None = None
+    size_decimals: dict[str, int] = field(default_factory=dict)
+    fee_terms: dict[str, MarketFeeTerms] = field(default_factory=dict)
+
+
+class SourceStateCache(SourceAccountStateCache[SourceAccountState]):
+    """Source snapshots plus the account mode and market reads that verify entries.
+
+    Mode and market rarely change but cost ten times a snapshot, so the pages of
+    a fill burst share them for the same maximum age.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_age_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__(max_age_seconds=max_age_seconds, clock=clock)
+        self.modes: RecentReadCache[str, str] = RecentReadCache(
+            max_age_seconds=max_age_seconds, clock=clock
+        )
+        self.markets: RecentReadCache[str, SourceMarket] = RecentReadCache(
+            max_age_seconds=max_age_seconds, clock=clock
+        )
+
+    def retain(self, source_wallets: set[str]) -> None:
+        super().retain(source_wallets)
+        self.modes.retain({wallet.lower() for wallet in source_wallets})
 
 
 @dataclass(frozen=True)
@@ -188,11 +221,13 @@ async def load_source_account_states(
     fills: list[dict[str, Any]],
     cache: SourceStateCache | None = None,
 ) -> dict[str, SourceAccountState]:
-    """Refresh collateral identity on each batch, including cache hits."""
+    """Verify collateral for each batch. Only a recent mode or market read is reused."""
     dexes = sorted({dex_from_coin(fill.get("coin")) for fill in fills} or {""})
     shared: UnifiedEquityCache = {}
     requested_at = cache.now() if cache else 0.0
     entry_only = fills_are_entry_only(fills)
+    wallet_key = source_wallet.lower()
+    known_mode = cache.modes.get(wallet_key) if cache else None
 
     async def load(dex: str) -> SourceAccountState:
         parts = [
@@ -205,6 +240,14 @@ async def load_source_account_states(
         cached = cache.get(source_wallet, dex) if cache and entry_only else None
         if cached and not cached_state_covers_fills(cached.state, fills=fills, dex=dex):
             cached = None
+        known_market = cache.markets.get(dex) if cache else None
+        if known_market and any(
+            str(fill.get("coin") or "") not in known_market.size_decimals
+            for fill in fills
+            if dex_from_coin(fill.get("coin")) == dex
+        ):
+            # The market may have been listed since.
+            known_market = None
         state = await load_source_account_state(
             client=client,
             source_wallet=source_wallet,
@@ -212,7 +255,22 @@ async def load_source_account_states(
             unified_equity_cache=shared,
             require_equity=needs_equity,
             cached=cached.state if cached else None,
+            known_mode=known_mode,
+            known_market=known_market,
         )
+        if cache and known_mode is None and state.account_mode:
+            cache.modes.store(wallet_key, state.account_mode, requested_at=requested_at)
+        if (
+            cache
+            and known_market is None
+            and state.collateral_token is not None
+            and state.size_decimals
+        ):
+            cache.markets.store(
+                dex,
+                SourceMarket(state.collateral_token, state.size_decimals, state.fee_terms),
+                requested_at=requested_at,
+            )
         if cache and state.skip_reason != "source_account_state_fetch_failed":
             # Revalidation never extends the lifetime of a cached clearinghouse snapshot.
             cache.store(
@@ -309,6 +367,8 @@ async def load_source_account_state(
     unified_equity_cache: UnifiedEquityCache | None = None,
     require_equity: bool = True,
     cached: SourceAccountState | None = None,
+    known_mode: str | None = None,
+    known_market: SourceMarket | None = None,
 ) -> SourceAccountState:
     """Exits only need positions. Equity requires a verified mode and DEX."""
 
@@ -341,18 +401,20 @@ async def load_source_account_state(
     if not require_equity:
         return await positions()
 
-    async def market() -> tuple[int | None, dict[str, int], dict[str, MarketFeeTerms]]:
+    async def market() -> SourceMarket:
+        if known_market is not None:
+            return known_market
         try:
             meta = await client.meta(dex=dex or None)
         except Exception:
             logger.warning("Source market metadata unavailable on %s", dex or "default")
-            return None, {}, {}
+            return SourceMarket()
         if not isinstance(meta, dict):
-            return None, {}, {}
+            return SourceMarket()
         token = meta.get("collateralToken")
         assets = meta.get("universe")
         if type(token) is not int or token < 0 or not isinstance(assets, list):
-            return None, {}, {}
+            return SourceMarket()
         lots = {}
         for asset in assets:
             if not isinstance(asset, dict) or asset.get("isDelisted"):
@@ -361,28 +423,33 @@ async def load_source_account_state(
             if not isinstance(name, str) or not name or dex_from_coin(name) != dex:
                 continue
             if name in lots:
-                return None, {}, {}
+                return SourceMarket()
             if type(digits) is int and 0 <= digits <= 6:
                 lots[name] = digits
-        return token, lots, market_fee_terms_from_meta(meta)
+        return SourceMarket(token, lots, market_fee_terms_from_meta(meta))
 
     async def collateral() -> SourceCollateral:
         if unified_equity_cache is None:
-            return await load_source_collateral(client=client, source_wallet=source_wallet)
+            return await load_source_collateral(
+                client=client, source_wallet=source_wallet, known_mode=known_mode
+            )
         key = source_wallet.lower()
         if key not in unified_equity_cache:
             unified_equity_cache[key] = asyncio.create_task(
-                load_source_collateral(client=client, source_wallet=source_wallet)
+                load_source_collateral(
+                    client=client, source_wallet=source_wallet, known_mode=known_mode
+                )
             )
         return await unified_equity_cache[key]
 
     if cached is None:
-        base, wallet, (token, lots, fees) = await asyncio.gather(
-            positions(), collateral(), market()
-        )
+        base, wallet, terms = await asyncio.gather(positions(), collateral(), market())
     else:
-        wallet, (token, lots, fees) = await asyncio.gather(collateral(), market())
-        same_market = (wallet.mode, token) == (cached.account_mode, cached.collateral_token)
+        wallet, terms = await asyncio.gather(collateral(), market())
+        same_market = (wallet.mode, terms.collateral_token) == (
+            cached.account_mode,
+            cached.collateral_token,
+        )
         warm_positions = (
             cached.account_mode is None and source_mode_key(wallet.mode) in UNIFIED_MODES
         )
@@ -390,9 +457,9 @@ async def load_source_account_state(
     state = replace(
         base,
         account_mode=wallet.mode,
-        collateral_token=token,
-        size_decimals=lots,
-        fee_terms=fees,
+        collateral_token=terms.collateral_token,
+        size_decimals=terms.size_decimals,
+        fee_terms=terms.fee_terms,
         perp_equity=ZERO,
     )
     if state.skip_reason:
@@ -402,9 +469,9 @@ async def load_source_account_state(
         return replace(state, skip_reason="source_account_mode_unavailable")
     if mode not in STANDARD_MODES | UNIFIED_MODES:
         return replace(state, skip_reason="source_account_mode_unsupported")
-    if token is None or not lots:
+    if terms.collateral_token is None or not terms.size_decimals:
         return replace(state, skip_reason="source_market_metadata_unavailable")
-    if token != 0:
+    if terms.collateral_token != 0:
         return replace(state, skip_reason="source_collateral_unsupported")
     unified = mode in UNIFIED_MODES
     equity = wallet.spot_usdc if unified else state.dex_account_value
@@ -421,12 +488,15 @@ async def load_source_account_state(
 
 
 async def load_source_collateral(
-    *, client: HyperliquidClient, source_wallet: str
+    *, client: HyperliquidClient, source_wallet: str, known_mode: str | None = None
 ) -> SourceCollateral:
-    try:
-        mode = normalize_user_abstraction(await client.user_abstraction(user=source_wallet))
-    except Exception:
-        return SourceCollateral(None)
+    """Read the mode unless it is known. A unified balance is always a fresh read."""
+    mode = known_mode
+    if mode is None:
+        try:
+            mode = normalize_user_abstraction(await client.user_abstraction(user=source_wallet))
+        except Exception:
+            return SourceCollateral(None)
     if source_mode_key(mode) not in UNIFIED_MODES:
         return SourceCollateral(mode)
     try:

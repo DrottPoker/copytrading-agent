@@ -32,7 +32,6 @@ from app.integrations.redis_client import close_redis_clients, get_redis
 from app.services.copy_execution_cache import (
     AllocationSnapshotCache,
     LiveCopyLaneSyncTracker,
-    SourceAccountStateCache,
 )
 from app.services.copy_policy import record_copy_policy
 from app.services.copy_signal_service import (
@@ -250,7 +249,7 @@ def build_copy_execution_resources(settings: Any) -> CopyExecutionResources:
             max_age_seconds=2 * settings.realtime_subscription_refresh_seconds
         ),
         source_state_cache=(
-            SourceAccountStateCache(max_age_seconds=source_state_max_age)
+            SourceStateCache(max_age_seconds=source_state_max_age)
             if source_state_max_age > 0
             else None
         ),

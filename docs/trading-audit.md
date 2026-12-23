@@ -201,7 +201,8 @@ Do not infer exchange liquidation priority or fills from observed depth.
 Engine `2026-12-12.2` restricts entries to verified standard or unified
 USDC sources. [Source state](../backend/app/services/copy_signal_service.py)
 rechecks [account mode](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes)
-and DEX metadata on each batch. Keep portfolio margin and other collateral
+and DEX metadata on each batch, since engine `2026-12-23` from a read at
+most 15 seconds old. Keep portfolio margin and other collateral
 disabled until borrowing, valuation and eligible balances can be validated
 against exchange examples. Exits require no source equity.
 

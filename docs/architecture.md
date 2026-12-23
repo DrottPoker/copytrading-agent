@@ -325,10 +325,17 @@ work.
 - The source cache stores per-wallet, per-DEX clearinghouse snapshots. Only
   pure entry batches with known leverage and margin mode can reuse snapshots
   younger than `trading_copy_source_state_cache_max_age_seconds`. Each entry
-  batch rechecks wallet mode, market precision, collateral and any unified
-  balance. Mode and spot reads are shared across DEXes within that batch.
-  A change in known mode or token forces a new clearinghouse read. Reuse
-  never extends the original snapshot lifetime. Exits fetch fresh positions.
+  batch verifies wallet mode, market precision and collateral, and reads any
+  unified balance again. Mode and spot reads are shared across DEXes within
+  that batch. A change in known mode or token forces a new clearinghouse
+  read. Reuse never extends the original snapshot lifetime. Exits fetch
+  fresh positions.
+- Since engine `2026-12-23` the same cache shares the account mode per wallet
+  and the market metadata per DEX for the same maximum age, in paper and live.
+  Both cost weight 20, ten times a snapshot, and every page of a fill burst
+  used to read them again. The age counts from the start of the request. A
+  failed or incomplete read is never shared, and a fill in a market the shared
+  metadata does not list reads it again.
 - The `source-state-warmup` loop refetches the state of active sources with
   open positions every `trading_copy_source_state_refresh_seconds` at
   background priority. Unified entries can reuse these positions. Sources that
@@ -1836,6 +1843,13 @@ retains its position and depth. Pending sizes belong to the position ID
 and are read again after any partial fill or skip. A closed position stays
 flat for the remainder of the page. Mixed pages, recovery, flips and
 existing retries keep their individual reads.
+
+A realtime delivery can wait behind earlier pages until recovery has
+decided its fills. Since engine `2026-12-23` each realtime page first drops
+the fills that every current account has a final decision on, before it
+requests any input, and fills the page with the rest. A close waiting for
+a retry is not final. The check takes no lock and only saves requests: the
+locked page still settles a decision made in between.
 
 Risk quote cache hits require fresh marks for the requested markets on
 each DEX. Concurrent readers share a refresh. On entry-only paper pages

@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from app.services.copy_execution_cache import SourceAccountStateCache
 from app.services.copy_signal_service import (
+    SourceStateCache,
     load_source_account_state,
     load_source_account_states,
 )
@@ -31,6 +31,8 @@ class SourceClient:
         self.spot_error = spot_error
         self.user_abstraction_calls = 0
         self.spot_state_calls = 0
+        self.meta_calls = 0
+        self.listed = ["BTC"]
 
     async def clearinghouse_state(self, *, user: str, dex: str | None = None) -> dict[str, Any]:
         return {
@@ -49,9 +51,11 @@ class SourceClient:
     token = 0
 
     async def meta(self, *, dex: str | None = None) -> dict:
+        self.meta_calls += 1
+        names = [f"{dex}:GOLD"] if dex else self.listed
         return {
             "collateralToken": self.token,
-            "universe": [{"name": f"{dex}:GOLD" if dex else "BTC", "szDecimals": 4}],
+            "universe": [{"name": name, "szDecimals": 4} for name in names],
         }
 
     async def user_abstraction(self, *, user: str) -> Any:
@@ -195,19 +199,22 @@ async def test_several_dexes_share_one_collateral_lookup() -> None:
     assert client.spot_state_calls == 1
 
 
-@pytest.mark.asyncio
-async def test_cached_entry_rechecks_mode_token_and_spot_balance() -> None:
-    cache = SourceAccountStateCache(max_age_seconds=60)
-    client = SourceClient(mode="default")
+class EntryReader:
+    """Reads the source for one entry at a time through a shared cache."""
 
-    async def entry():
+    def __init__(self, client: SourceClient) -> None:
+        self.client = client
+        self.now = 0.0
+        self.cache = SourceStateCache(max_age_seconds=15, clock=lambda: self.now)
+
+    async def entry(self, coin: str = "BTC", *, source: str = "0xsource") -> Any:
         states = await load_source_account_states(
-            client=client,
-            source_wallet="0xsource",
-            cache=cache,
+            client=self.client,  # type: ignore[arg-type]
+            source_wallet=source,
+            cache=self.cache,
             fills=[
                 {
-                    "coin": "BTC",
+                    "coin": coin,
                     "size": "1",
                     "price": "100",
                     "rawJson": {"dir": "Open Long", "startPosition": "2"},
@@ -216,19 +223,73 @@ async def test_cached_entry_rechecks_mode_token_and_spot_balance() -> None:
         )
         return states[""]
 
-    assert (await entry()).perp_equity == 1000
-    client.mode = "unifiedAccount"
-    client.spot_usdc_total = "300"
-    assert (await entry()).perp_equity == 300
+
+@pytest.mark.asyncio
+async def test_entries_share_a_recent_mode_and_market_but_never_a_balance() -> None:
+    client = SourceClient(mode="unifiedAccount", spot_usdc_total="300")
+    reader = EntryReader(client)
+
+    assert (await reader.entry()).perp_equity == 300
     client.spot_usdc_total = "900"
-    assert (await entry()).perp_equity == 900
+    reader.now = 15
+    assert (await reader.entry(source="0xSOURCE")).perp_equity == 900
+
+    assert (client.user_abstraction_calls, client.meta_calls) == (1, 1)
+    assert client.spot_state_calls == 2
+    # The market is shared between sources, the mode is not.
+    await reader.entry(source="0xother")
+    assert (client.user_abstraction_calls, client.meta_calls) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_entry_rechecks_mode_and_token_after_the_maximum_age() -> None:
+    client = SourceClient(mode="default", spot_usdc_total="300")
+    reader = EntryReader(client)
+
+    assert (await reader.entry()).perp_equity == 1000
+    client.mode = "unifiedAccount"
+    # Reuse never extends the lifetime of the first read.
+    reader.now = 10
+    assert (await reader.entry()).perp_equity == 1000
+    reader.now = 15.1
+    assert (await reader.entry()).perp_equity == 300
     client.token = 12
-    state = await entry()
+    reader.now = 30.3
+    state = await reader.entry()
     assert state.skip_reason == "source_collateral_unsupported"
     assert state.collateral_token == 12 and state.perp_equity == 0
     client.token = 0
     client.mode = "portfolioMargin"
-    assert (await entry()).skip_reason == "source_account_mode_unsupported"
+    reader.now = 45.5
+    assert (await reader.entry()).skip_reason == "source_account_mode_unsupported"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mode_or_market_read_is_never_shared() -> None:
+    client = SourceClient(mode="default", mode_error=True)
+    client.listed = []
+    reader = EntryReader(client)
+
+    assert (await reader.entry()).skip_reason == "source_account_mode_unavailable"
+    client.mode_error = False
+    assert (await reader.entry()).skip_reason == "source_market_metadata_unavailable"
+    client.listed = ["BTC"]
+
+    assert (await reader.entry()).skip_reason is None
+    assert (client.user_abstraction_calls, client.meta_calls) == (2, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_market_missing_from_the_shared_read_is_looked_up_again() -> None:
+    client = SourceClient(mode="default")
+    reader = EntryReader(client)
+    await reader.entry()
+
+    client.listed = ["BTC", "NEW"]
+    state = await reader.entry("NEW")
+
+    assert state.entry_block("NEW") is None
+    assert (client.user_abstraction_calls, client.meta_calls) == (1, 2)
 
 
 @pytest.mark.parametrize("mode", ["portfolioMargin", "dexAbstraction", "futureAccount"])

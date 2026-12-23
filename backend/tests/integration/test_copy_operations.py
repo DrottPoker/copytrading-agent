@@ -174,7 +174,8 @@ async def test_burst_and_reconnect(integration_sessionmaker: Sessions, count: in
         for t in traces
     )
     print(f"receipt to decision p95: {delays[int(len(delays) * 0.95) - 1]:.3f}s")
-    assert len(statements) == 2
+    # Before the inputs are requested and again under the locks. The replay stops at the first.
+    assert len(statements) == 3
     delta = after - before if before is not None and after is not None else None
     print(f"{count} + replay: {elapsed:.3f}s, {len(statements)} lookups, pg delta {delta}")
 
