@@ -98,6 +98,7 @@
   "promotion": {
     "batch_size": 25,
     "require_backfill": true,
-    "readmit_archived_after_days": 30
+    "readmit_archived_after_days": 30,
+    "readmit_recheck_hours": 24
   }
 }

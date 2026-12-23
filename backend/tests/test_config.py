@@ -298,6 +298,7 @@ def test_strategy_scoring_config_is_loaded_from_files(monkeypatch: pytest.Monkey
     assert settings.discovery_quality_min_closed_trades == 20
     assert settings.discovery_quality_max_drawdown_pct == Decimal("0.4")
     assert settings.discovery_promotion_readmit_archived_after_days == 30
+    assert settings.discovery_promotion_readmit_recheck_hours == 24
     assert settings.wallet_prune_min_closed_trades == 20
     assert settings.wallet_prune_max_drawdown_pct == Decimal("0.5")
 

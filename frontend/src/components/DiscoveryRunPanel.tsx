@@ -23,6 +23,7 @@ import type { OperationStatus, OperationStatusListResponse } from "@/types/opera
 const SKIP_LABELS: Record<string, string> = {
   already_in_candidates: "Already a candidate",
   already_in_pool: "Already in the pool",
+  archived_recently_checked: "Archived, checked recently",
   duplicate_in_source: "Duplicate in source",
   insert_conflict: "Insert conflict",
   invalid_address: "Invalid address",

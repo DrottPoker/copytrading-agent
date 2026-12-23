@@ -355,6 +355,107 @@ async def test_rejected_candidates_are_evaluated_again_after_the_retry_interval(
     assert rows[0].fail_reason is None
 
 
+@pytest.mark.parametrize(
+    ("row", "recheck_hours", "evaluated"),
+    [
+        pytest.param({"hours_ago": 6}, 24, False, id="rejected-today"),
+        pytest.param({"hours_ago": 25}, 24, True, id="rejected-yesterday"),
+        pytest.param({"hours_ago": 6}, 0, True, id="recheck-disabled"),
+        pytest.param({"hours_ago": 0, "status": "discovered"}, 24, False, id="queued"),
+        pytest.param({"hours_ago": 6, "status": "promoted"}, 24, True, id="promoted-before"),
+        pytest.param(
+            {"hours_ago": 6, "status": "accepted", "backfill_status": "failed"},
+            24,
+            True,
+            id="backfill-failed",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_archived_wallet_is_evaluated_once_per_recheck_interval(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    row: dict,
+    recheck_hours: int,
+    evaluated: bool,
+) -> None:
+    now = datetime.now(UTC)
+    values = {"fail_reason": None, **row}
+    updated_at = now - timedelta(hours=values.pop("hours_ago"))
+    async with integration_sessionmaker() as session:
+        run = DiscoveryImportRun(source="hyperliquid_leaderboard_week", requested_limit=10)
+        session.add_all(
+            [
+                run,
+                polled_wallet(
+                    WALLET,
+                    enabled=False,
+                    archived_at=now - timedelta(days=40),
+                    archive_reason="low_score_prune",
+                ),
+                rejected_candidate(WALLET, days_ago=0, updated_at=updated_at, **values),
+            ]
+        )
+        await session.flush()
+
+        result = await upsert_discovery_candidates(
+            session,
+            run_id=run.id,
+            candidates=[
+                DiscoveryCandidate(wallet_address=WALLET, source="hyperliquid_leaderboard_week")
+            ],
+            readmit_archived_after_days=30,
+            readmit_recheck_hours=recheck_hours,
+            retry_rejected_after_days=14,
+        )
+        rows = (await session.execute(select(DiscoveryWalletCandidate))).scalars().all()
+        await session.commit()
+
+    assert result.inserted == int(evaluated)
+    assert result.skip_reasons == ({} if evaluated else {"archived_recently_checked": 1})
+    assert result.skipped == int(not evaluated)
+    assert [(candidate.source, candidate.status) for candidate in rows] == [
+        ("hyperliquid_leaderboard_week", "discovered")
+        if evaluated
+        else ("hyperdash_cohorts", values.get("status", "rejected"))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_archived_wallet_in_several_sources_is_queued_once_per_import(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    sources = ("hyperliquid_leaderboard_day", "hyperliquid_leaderboard_week")
+    async with integration_sessionmaker() as session:
+        runs = [DiscoveryImportRun(source=source, requested_limit=10) for source in sources]
+        session.add_all(
+            [
+                *runs,
+                polled_wallet(
+                    WALLET,
+                    enabled=False,
+                    archived_at=datetime.now(UTC) - timedelta(days=40),
+                    archive_reason="low_score_prune",
+                ),
+            ]
+        )
+        await session.flush()
+
+        results = [
+            await upsert_discovery_candidates(
+                session,
+                run_id=run.id,
+                candidates=[DiscoveryCandidate(wallet_address=WALLET, source=run.source)],
+                readmit_recheck_hours=24,
+            )
+            for run in runs
+        ]
+        rows = (await session.execute(select(DiscoveryWalletCandidate))).scalars().all()
+        await session.commit()
+
+    assert [result.inserted for result in results] == [1, 0]
+    assert [row.source for row in rows] == [sources[0]]
+
+
 @pytest.mark.asyncio
 async def test_a_new_candidate_limit_takes_the_first_ranked_and_leaves_the_rest(
     integration_sessionmaker: async_sessionmaker[AsyncSession],
