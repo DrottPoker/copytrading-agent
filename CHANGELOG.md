@@ -4,6 +4,16 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-23
+
+### Discovery survives a failing source
+
+One failing discovery source, such as a rate limited Hyperdash request, stopped
+the whole import with `greenlet_spawn has not been called`: the rollback after
+the failure expired the finished source runs, and the progress update then read
+them. A failing candidate stopped the backfill the same way. The import now
+records the failure and continues with the remaining sources and candidates.
+
 ## 2026-12-22
 
 ### Backups keep seven days of history

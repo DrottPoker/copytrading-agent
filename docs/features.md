@@ -357,6 +357,9 @@ What it does:
   `source_account_value_usd`, `source_pnl_usd`, `source_roi_pct`, copy score
   when available, and account role.
 - Stores discovery import runs so source quality can be measured over time.
+- A source that fails, for example on a rate limit, is stored as a failed run
+  with its error. The import continues with the remaining sources, and the
+  failed source is read again on the next run.
 - Supports Hyperliquid 1D, 7D, 30D, and all-time leaderboard sources.
 - `hyperliquid_leaderboard_screen` reads every row of the same leaderboard
   download instead of the top rows by PnL, which are mostly accounts far too
@@ -425,6 +428,8 @@ What it does:
   stores fill/trade metrics on the candidate, and applies trade-quality rules.
 - Hyperliquid 429 responses are retried with backoff; if rate limits persist, the
   current backfill batch stops cleanly instead of failing the full API request.
+- Any other error while backfilling a candidate marks only that candidate as
+  failed, and the batch continues with the next one.
 - Each candidate's equity curve is read from Hyperliquid `portfolio` before any
   fill is fetched. The curve costs one request of weight 20, while fills cost
   extra weight for every 20 rows returned, so a full history of 10,000 fills

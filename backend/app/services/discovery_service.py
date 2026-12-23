@@ -27,6 +27,7 @@ from app.schemas.discovery import (
     DiscoveryCandidateListResponse,
     DiscoveryImportResponse,
     DiscoveryImportRunListResponse,
+    DiscoveryImportRunRead,
     DiscoveryPrefilterResponse,
     DiscoveryPromoteItem,
     DiscoveryPromoteResponse,
@@ -825,7 +826,8 @@ async def _run_discovery_import(
     settings: Settings,
     operation_run_id: str,
 ) -> DiscoveryImportResponse:
-    runs: list[DiscoveryImportRun] = []
+    # Plain copies: the rollback after a failing source expires every loaded model.
+    runs: list[DiscoveryImportRunRead] = []
     candidate_models: list[DiscoveryWalletCandidate] = []
     prefilter_response: DiscoveryPrefilterResponse | None = None
     backfill_response: DiscoveryBackfillResponse | None = None
@@ -922,7 +924,7 @@ async def _run_discovery_import(
                     fetch_context.take_pending_subaccount_checks(),
                 )
                 await session.commit()
-                runs.append(run)
+                runs.append(DiscoveryImportRunRead.model_validate(run))
                 await update_discovery_operation_progress(
                     session,
                     operation_payload,
@@ -964,7 +966,7 @@ async def _run_discovery_import(
                 )
                 session.add(failed_run)
                 await session.commit()
-                runs.append(failed_run)
+                runs.append(DiscoveryImportRunRead.model_validate(failed_run))
                 await update_discovery_operation_progress(
                     session,
                     operation_payload,
@@ -1216,7 +1218,7 @@ async def update_discovery_operation_progress(
     await mark_operation_progress(session, key="discovery_import", payload=payload)
 
 
-def discovery_run_progress_counts(runs: list[DiscoveryImportRun]) -> dict[str, int]:
+def discovery_run_progress_counts(runs: list[DiscoveryImportRunRead]) -> dict[str, int]:
     return {
         "fetched": sum(run.fetched_count for run in runs),
         "candidates": sum(run.candidate_count for run in runs),
@@ -2445,7 +2447,7 @@ async def backfill_discovery_candidates(
         filters.append(DiscoveryWalletCandidate.last_import_run_id.in_(run_ids))
 
     result = await session.execute(
-        select(DiscoveryWalletCandidate)
+        select(DiscoveryWalletCandidate.id)
         .where(*filters)
         .order_by(
             DiscoveryWalletCandidate.last_backfilled_at.asc().nulls_first(),
@@ -2455,7 +2457,7 @@ async def backfill_discovery_candidates(
         .limit(limit)
         .with_for_update(skip_locked=True)
     )
-    candidates = list(result.scalars().all())
+    candidate_ids = list(result.scalars().all())
 
     items: list[DiscoveryBackfillItem] = []
     reject_reasons: dict[str, int] = {}
@@ -2466,10 +2468,15 @@ async def backfill_discovery_candidates(
     promoted = 0
     pool_inserted = 0
     pool_duplicate = 0
+    skipped = 0
 
     async with HyperliquidClient(settings) as hyperliquid_client:
-        for candidate in candidates:
-            candidate_id = candidate.id
+        for candidate_id in candidate_ids:
+            # Loaded one at a time: the rollback after a failure expires every loaded model.
+            candidate = await session.get(DiscoveryWalletCandidate, candidate_id)
+            if candidate is None:
+                skipped += 1
+                continue
             candidate_error_item = backfill_error_item_from_candidate(candidate)
             if progress_callback is not None:
                 await progress_callback(
@@ -2650,7 +2657,7 @@ async def backfill_discovery_candidates(
                     )
 
     return DiscoveryBackfillResponse(
-        scanned=len(candidates),
+        scanned=len(candidate_ids),
         backfilled=backfilled,
         accepted=accepted,
         rejected=rejected,
@@ -2658,7 +2665,7 @@ async def backfill_discovery_candidates(
         pool_inserted=pool_inserted,
         pool_duplicate=pool_duplicate,
         failed=failed,
-        skipped=0,
+        skipped=skipped,
         reject_reasons=reject_reasons,
         items=items,
     )
