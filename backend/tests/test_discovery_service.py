@@ -10,10 +10,12 @@ from app.services.discovery_service import (
     HYPERLIQUID_SCREEN_SOURCE,
     HYPERTRACKER_LEADERBOARD_SOURCES,
     HYPERTRACKER_SEGMENT_SOURCES,
+    CandidateTradeMetrics,
     DiscoveryCandidate,
     DiscoveryFetchContext,
     candidate_backfill_covers_pool_import,
     discovery_source_limit,
+    evaluate_candidate_trade_quality,
     fetch_hyperliquid_leaderboard_source,
     hyperdash_cohort_id_from_url,
     hypertracker_leaderboard_candidate,
@@ -600,3 +602,50 @@ def test_only_retries_that_fit_the_new_candidate_limit_lose_their_verdict() -> N
 
     # MASTER_B and MASTER_C fill the two slots, so SUBACCOUNT keeps its rejection.
     assert within_limit == {MASTER_B}
+
+
+@pytest.mark.parametrize(
+    ("measured", "overrides", "fail_reason"),
+    [
+        ({"copy_size_ratio": "0.4999"}, {}, "copy_size_too_small"),
+        ({"cost_coverage_ratio": "1.4999"}, {}, "copy_cost_not_covered"),
+        # The limits themselves pass, as they do in the score.
+        ({"copy_size_ratio": "0.5", "cost_coverage_ratio": "1.5"}, {}, None),
+        # Unknown copy size or cost is no reason to reject.
+        ({}, {}, None),
+        # A cap turned off in scoring is turned off here too.
+        (
+            {"copy_size_ratio": "0", "cost_coverage_ratio": "0"},
+            {
+                "scoring_copyability_small_copy_min_ratio": Decimal("0"),
+                "scoring_copyability_cost_coverage_min_ratio": Decimal("0"),
+            },
+            None,
+        ),
+    ],
+)
+def test_admission_rejects_what_the_score_caps(
+    measured: dict[str, str],
+    overrides: dict[str, Decimal],
+    fail_reason: str | None,
+) -> None:
+    metrics = CandidateTradeMetrics(
+        fill_count=60,
+        closed_trade_count=30,
+        open_trade_count=0,
+        ignored_fill_count=0,
+        net_pnl_usd=Decimal("500"),
+        profit_factor=Decimal("2"),
+        win_rate=Decimal("0.6"),
+        max_drawdown_pct=Decimal("0.1"),
+        average_trade_notional_usd=Decimal("1000"),
+        last_trade_time_ms=1,
+        **{key: Decimal(value) for key, value in measured.items()},
+    )
+
+    decision = evaluate_candidate_trade_quality(
+        metrics, settings=Settings(_env_file=None, **overrides)
+    )
+
+    assert decision.fail_reason == fail_reason
+    assert decision.status == ("accepted" if fail_reason is None else "rejected")

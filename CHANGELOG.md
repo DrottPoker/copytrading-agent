@@ -6,6 +6,28 @@ used to live in the README.
 
 ## 2026-12-23
 
+### Discovery admits wallets by the same rules as the score
+
+Discovery judged a candidate on 90 days of trades and never asked whether its
+trades can be copied at our size and cost. The score counts 60 days and caps such
+wallets at 45, below the copy minimum of 50. Of 276 wallets admitted in the 14
+days before this change, 171 were archived within a day.
+
+- The trade checks count the trades of the scoring window (60 days). The backfill
+  still fetches 90 days, so trades opened before the window keep their entry.
+- `copy_size_too_small` rejects a candidate when fewer than half of its trades
+  reach the minimum order at our allocation, and `copy_cost_not_covered` when its
+  gross PnL is below 1.5 times the cost of copying it. Both limits are read from
+  `backend/config/scoring.json`.
+
+Measured on the first score of those 276 wallets, the rules stop 173, among them
+155 of the 171 that left within a day. Of all 237 admitted wallets with a
+recorded cost coverage that the rules stop, one ever reached a score of 50.
+
+Wallets already in the pool are not judged again. The score and the copy rules
+are unchanged, so the engine version stays the same. No configuration or
+migration changes.
+
 ### Archived wallets are rechecked once a day
 
 An archived wallet is new to discovery again after 30 days. When it was rejected
