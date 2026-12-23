@@ -10,11 +10,17 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.db.models import DiscoveryWalletCandidate, WalletFill, WatchedWallet
+from app.db.models import (
+    DiscoveryImportRun,
+    DiscoveryWalletCandidate,
+    WalletFill,
+    WatchedWallet,
+)
 from app.schemas.fill import WalletFillImportRequest
 from app.services import discovery_service
 from app.services.discovery_service import (
     DiscoverySourceResult,
+    DiscoverySourceUnavailableError,
     backfill_discovery_candidates,
     run_discovery_import,
 )
@@ -269,6 +275,121 @@ async def test_a_discovery_run_finishes_candidates_an_interrupted_run_left_behin
     assert candidates[HEALTHY_WALLET].backfill_status == "succeeded"
     assert candidates[DRAWDOWN_WALLET].backfill_status == "succeeded"
     assert candidates[DRAWDOWN_WALLET].fail_reason == "max_drawdown_too_high"
+
+
+@pytest.mark.asyncio
+async def test_a_failing_source_does_not_stop_the_import(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetch(source: str, **_: object) -> DiscoverySourceResult:
+        if source == "hyperdash_tagged":
+            raise DiscoverySourceUnavailableError("Too many requests.")
+        return DiscoverySourceResult(
+            fetched=3,
+            skipped=3,
+            skip_reasons={"missing_or_invalid_address": 3},
+            candidates=[],
+            metadata={},
+        )
+
+    FakeHyperliquidClient.instances = []
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", FakeHyperliquidClient)
+    monkeypatch.setattr(discovery_service, "fetch_discovery_source", fetch)
+    # The failure sits between two sources: the rollback must not touch the first
+    # run, and the last source must still be imported.
+    sources = ["hyperliquid_leaderboard_week", "hyperdash_tagged", "hyperliquid_leaderboard_day"]
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=HEALTHY_WALLET,
+                source="hyperliquid_leaderboard_week",
+                status="accepted",
+                backfill_status="not_started",
+            )
+        )
+        await session.commit()
+
+        response = await run_discovery_import(session, sources=sources, settings=settings())
+
+    async with integration_sessionmaker() as session:
+        stored = {run.source: run for run in await session.scalars(select(DiscoveryImportRun))}
+
+    assert [(run.source, run.status) for run in response.runs] == [
+        ("hyperliquid_leaderboard_week", "succeeded"),
+        ("hyperdash_tagged", "failed"),
+        ("hyperliquid_leaderboard_day", "succeeded"),
+    ]
+    assert response.fetched == 6
+    assert response.failed_sources == 1
+    # The pipeline after the sources still ran.
+    assert response.backfill is not None and response.backfill.backfilled == 1
+    assert {source: run.status for source, run in stored.items()} == {
+        run.source: run.status for run in response.runs
+    }
+    assert stored["hyperdash_tagged"].error == "Too many requests."
+
+
+class FailingFillsClient(FakeHyperliquidClient):
+    async def user_fills_by_time(self, **_: object) -> list:
+        raise RuntimeError("Fills unavailable.")
+
+
+@pytest.mark.asyncio
+async def test_a_failing_candidate_does_not_stop_the_backfill(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_new_candidates(*_args: object, **_kwargs: object) -> DiscoverySourceResult:
+        return DiscoverySourceResult(
+            fetched=0,
+            skipped=0,
+            skip_reasons={},
+            candidates=[],
+            metadata={},
+        )
+
+    FakeHyperliquidClient.instances = []
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", FailingFillsClient)
+    monkeypatch.setattr(discovery_service, "fetch_discovery_source", no_new_candidates)
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                DiscoveryWalletCandidate(
+                    wallet_address=address,
+                    source="hyperliquid_leaderboard_week",
+                    source_rank=rank,
+                    status="accepted",
+                    backfill_status="not_started",
+                    last_seen_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
+                # Only the healthy wallet passes the equity curve and fetches fills. It
+                # comes first, so the others follow its rollback.
+                for rank, address in enumerate(
+                    (HEALTHY_WALLET, LOSING_WALLET, DRAWDOWN_WALLET), start=1
+                )
+            ]
+        )
+        await session.commit()
+
+        response = await run_discovery_import(
+            session,
+            sources=["hyperliquid_leaderboard_week"],
+            settings=settings(),
+        )
+
+    async with integration_sessionmaker() as session:
+        candidates = {
+            candidate.wallet_address: candidate
+            for candidate in await session.scalars(select(DiscoveryWalletCandidate))
+        }
+
+    assert response.backfill is not None
+    assert (response.backfill.failed, response.backfill.backfilled) == (1, 2)
+    assert candidates[HEALTHY_WALLET].backfill_status == "failed"
+    assert candidates[HEALTHY_WALLET].backfill_error == "Fills unavailable."
+    assert candidates[LOSING_WALLET].backfill_status == "succeeded"
+    assert candidates[DRAWDOWN_WALLET].backfill_status == "succeeded"
 
 
 def closed_trade_fills(start_ms: int, count: int) -> list[dict[str, Any]]:
