@@ -6,6 +6,23 @@ used to live in the README.
 
 ## 2026-12-23
 
+### Archived wallets are rechecked once a day
+
+An archived wallet is new to discovery again after 30 days. When it was rejected
+once more, the next import removed that verdict and evaluated it from scratch,
+so the same wallets were backfilled every six hours. In one import on this day
+they were 56 of 77 backfills, and all were rejected.
+
+- `promotion.readmit_recheck_hours` in `backend/config/discovery.json`, 24 by
+  default, is the least time between two evaluations of such a wallet. Until
+  then a source skips it as `archived_recently_checked`. 0 restores the old
+  behavior.
+- An archived wallet that several sources list is queued once per import and
+  credited to the first source, like every other wallet.
+
+This changes a configuration file, so the automatic deployment holds the
+commit: run `bash infra/deploy-vps.sh` on the VPS.
+
 ### Fill bursts cost fewer requests
 
 Engine `2026-12-23` keeps a burst of source fills from filling the shared API

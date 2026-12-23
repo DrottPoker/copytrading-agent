@@ -461,7 +461,10 @@ What it does:
   candidates, so these would otherwise never be processed.
 - An archived wallet that appears in a discovery source is skipped with
   `archived_cooldown` for 30 days after archiving. After that it is evaluated
-  again from scratch and readmitted to the pool if it passes.
+  again from scratch and readmitted to the pool if it passes. If it is rejected
+  it stays archived, and sources skip it with `archived_recently_checked` for
+  `promotion.readmit_recheck_hours` (24 by default, 0 evaluates it on every
+  import). A failed backfill gives no verdict, so the next import tries again.
 - Equity reject reasons are `max_drawdown_too_high` and
   `equity_return_not_positive`.
 - Trade-quality reject reasons include `no_perp_fills`, `too_few_closed_trades`,
@@ -604,7 +607,8 @@ What it does:
   is skipped.
 - Discovery treats an archived wallet as new again after 30 days
   (`promotion.readmit_archived_after_days`) and readmits it to the pool when it
-  passes the quality checks. Pruning no longer adds wallets to the discovery
+  passes the quality checks. A wallet that fails them is checked again at most
+  once per `promotion.readmit_recheck_hours`. Pruning no longer adds wallets to the discovery
   ignore list.
 - Runs as a dry run by default and supports `dry_run=false` to archive.
 - Returns totals, including archived wallets and deleted orphan fills, and

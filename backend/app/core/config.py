@@ -110,6 +110,7 @@ DISCOVERY_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("promotion", "readmit_archived_after_days"): (
         "discovery_promotion_readmit_archived_after_days"
     ),
+    ("promotion", "readmit_recheck_hours"): "discovery_promotion_readmit_recheck_hours",
 }
 POOL_FILL_IMPORT_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("pool_fill_import", "enabled"): "pool_fill_import_enabled",
@@ -616,6 +617,9 @@ class Settings(BaseSettings):
     discovery_promotion_require_backfill: bool = True
     # Archived wallets re-enter discovery only after this cooldown.
     discovery_promotion_readmit_archived_after_days: int = Field(default=30, ge=0, le=3650)
+    # After the cooldown, an archived wallet that is rejected again waits this long
+    # before a source can bring it back. 0 evaluates it on every import.
+    discovery_promotion_readmit_recheck_hours: int = Field(default=24, ge=0, le=720)
     pool_fill_import_enabled: bool = True
     pool_fill_import_run_on_worker_start: bool = True
     pool_fill_import_start_delay_seconds: int = Field(default=0, ge=0)
