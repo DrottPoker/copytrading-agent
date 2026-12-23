@@ -1189,8 +1189,8 @@ copies serves every rule, cost and random portfolio of a run. See
 Its `ranking` command judges rankings on the same copies. `replay_measures.py`
 computes the frozen candidate from what was known as each day began, and
 `replay_ranking.py` compares it and the stored score with later results. The
-market's move is taken out by subtracting BTC's daily return on the value each
-copy held. The date the candidate was chosen and the conditions it has to meet
+market's move is taken out by subtracting what each copy would have made held in
+BTC, counted from trade to trade while the copies are built. The date the candidate was chosen and the conditions it has to meet
 are constants, so a run cannot pick them after seeing the outcome. See
 [ranking test](development.md#ranking-test).
 

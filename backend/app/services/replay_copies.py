@@ -4,7 +4,8 @@ Each source position, from flat to flat in one coin and side, is mirrored
 ``lag_ms`` after the source at the price the coin last traded at among all
 stored fills. A source that is already flat again by then is never copied, as
 in the copy engine. The result keeps gross profit and turnover apart, so one
-book answers any question about costs, selection and exits.
+book answers any question about costs, selection and exits. What the copies made
+by moving with the benchmark is kept next to it, from trade to trade.
 """
 
 from array import array
@@ -42,6 +43,20 @@ class SourceSpan:
     closed: bool
 
 
+@dataclass(frozen=True, slots=True)
+class PricePath:
+    """The prices a coin traded at, in time order."""
+
+    times: Sequence[int] = ()
+    prices: Sequence[float] = ()
+
+    def at(self, time: int) -> float | None:
+        """The last price at ``time``, None before the first trade."""
+
+        index = bisect_right(self.times, time) - 1
+        return self.prices[index] if index >= 0 else None
+
+
 @dataclass(slots=True)
 class CopiedPosition:
     wallet: str
@@ -70,6 +85,8 @@ class CopyBook:
     positions: list[CopiedPosition] = field(default_factory=list)
     gross: array[float] = field(default_factory=lambda: array("d"))
     turnover: array[float] = field(default_factory=lambda: array("d"))
+    # The part of the gross profit the copy would have made held in the benchmark coin.
+    market: array[float] = field(default_factory=lambda: array("d"))
     # Value held at the end of the day.
     exposure: array[float] = field(default_factory=lambda: array("d"))
     # Notional the source had entered by the end of the day.
@@ -78,6 +95,8 @@ class CopyBook:
     # Typical holding hours by wallet and day, from what was known when the day began.
     hold_hours: dict[tuple[str, int], float] = field(default_factory=dict)
     benchmark: list[float | None] = field(default_factory=list)
+    # Days the benchmark coin traded on; on other days its last price is stale.
+    benchmark_days: set[int] = field(default_factory=set)
 
 
 def build_copy_book(history: ReplayHistory, *, lag_ms: int, window_days: int) -> CopyBook:
@@ -93,7 +112,10 @@ def build_copy_book(history: ReplayHistory, *, lag_ms: int, window_days: int) ->
         snapshots=history.snapshots,
     )
     del series
-    for coin in sorted(history.fills):
+    book.benchmark = [None] * (book.last_day - book.first_day + 1)
+    benchmark = PricePath()
+    # The benchmark comes first: every other copy is measured against its prices.
+    for coin in sorted(history.fills, key=lambda name: (name != BENCHMARK_COIN, name)):
         moves = {wallet: source_moves(series) for wallet, series in history.fills.pop(coin).items()}
         traded = sorted((move.time, move.price) for items in moves.values() for move in items)
         times = [time for time, _ in traded]
@@ -101,6 +123,8 @@ def build_copy_book(history: ReplayHistory, *, lag_ms: int, window_days: int) ->
         closes = daily_closes(times, prices, first_day=book.first_day, last_day=book.last_day)
         if coin == BENCHMARK_COIN:
             book.benchmark = closes
+            book.benchmark_days = {time // DAY_MS for time in times}
+            benchmark = PricePath(times, prices)
         for wallet, items in moves.items():
             add_wallet_copies(
                 book,
@@ -110,6 +134,7 @@ def build_copy_book(history: ReplayHistory, *, lag_ms: int, window_days: int) ->
                 times=times,
                 prices=prices,
                 closes=closes,
+                benchmark=benchmark,
                 archived_ms=history.archived_ms.get(wallet),
             )
     book.hold_hours = typical_hold_by_day(book, window_days=window_days)
@@ -190,6 +215,7 @@ def add_wallet_copies(
     times: Sequence[int],
     prices: Sequence[float],
     closes: Sequence[float | None],
+    benchmark: PricePath,
     archived_ms: int | None,
 ) -> None:
     spans = list(source_spans(moves))
@@ -246,6 +272,7 @@ def add_wallet_copies(
         )
         if trades:
             add_daily_rows(book, position, trades=trades, entries=entries, closes=closes)
+            add_market_profit(book, position, trades=trades, closes=closes, benchmark=benchmark)
         book.positions.append(position)
 
 
@@ -296,6 +323,46 @@ def add_daily_rows(
     book.turnover.extend(turnover)
     book.entered.extend(entered)
     position.rows = days
+
+
+def add_market_profit(
+    book: CopyBook,
+    position: CopiedPosition,
+    *,
+    trades: Sequence[tuple[int, float, float, float]],
+    closes: Sequence[float | None],
+    benchmark: PricePath,
+) -> None:
+    """The profit of each row if the held value had moved with the benchmark.
+
+    Counted between the copy's own trades and the ends of the days, so a copy
+    that opens and closes within a day is measured like any other.
+    """
+
+    held = 0.0
+    before: float | None = None
+    following = 0
+    for row in range(position.rows):
+        index = position.first_day + row - book.first_day
+        day_end = (position.first_day + row + 1) * DAY_MS
+        last_row = row == position.rows - 1
+        earned = 0.0
+        while following < len(trades) and (last_row or trades[following][0] < day_end):
+            time, _, price, size = trades[following]
+            now = benchmark.at(time)
+            earned += held * market_return(before, now)
+            # From here on the copy holds what it traded to, at the coin's own price.
+            held, before = size * price, now
+            following += 1
+        closing = book.benchmark[index]
+        earned += held * market_return(before, closing)
+        size = trades[following - 1][3]
+        held, before = size * (closes[index] or 0.0), closing
+        book.market.append(position.side * earned)
+
+
+def market_return(before: float | None, after: float | None) -> float:
+    return after / before - 1 if before and after else 0.0
 
 
 def daily_closes(

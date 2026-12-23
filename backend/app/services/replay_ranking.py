@@ -14,7 +14,7 @@ from datetime import timedelta
 from enum import StrEnum
 from statistics import StatisticsError, correlation, fmean
 
-from app.services.replay_copies import CopiedPosition, CopyBook
+from app.services.replay_copies import BENCHMARK_COIN, CopiedPosition, CopyBook
 from app.services.replay_history import DAY_MS, day_date, day_number
 from app.services.replay_measures import (
     CANDIDATE_CHOSEN_THROUGH,
@@ -126,6 +126,7 @@ def compare_rankings(
             f"The history ends {day_date(last_day)}, before the first day to judge, "
             f"{day_date(first_day)}."
         )
+    require_benchmark(book, first_day=first_day, last_day=last_day)
     measures = known_measures(book, first_day=first_day, cost_bps=rules.cost_bps)
     if not measures:
         raise ValueError("No wallet has enough closed copies to be ranked on these days.")
@@ -267,23 +268,19 @@ def weekly_correlations(order: DayOrder, later: DayOrder) -> list[float]:
 
 
 def market_neutral_gross(book: CopyBook) -> array[float]:
-    """Daily profit less what the held value made by moving with the benchmark.
+    """Daily profit less what the held value made by moving with the benchmark."""
 
-    The value held as the day began moves with the whole day. On the first day
-    a copy is held for half of it on average.
-    """
+    return array(
+        "d", (gross - market for gross, market in zip(book.gross, book.market, strict=True))
+    )
 
-    moves = [0.0] * (book.last_day - book.first_day + 1)
-    for index, (before, after) in enumerate(
-        zip(book.benchmark, book.benchmark[1:], strict=False), start=1
-    ):
-        if before and after:
-            moves[index] = after / before - 1
-    neutral = array("d", book.gross)
-    for position in book.positions:
-        for offset in range(position.rows):
-            row = position.first_row + offset
-            held = book.exposure[row - 1] if offset else book.exposure[row] / 2
-            move = moves[position.first_day - book.first_day + offset]
-            neutral[row] -= position.side * held * move
-    return neutral
+
+def require_benchmark(book: CopyBook, *, first_day: int, last_day: int) -> None:
+    """Refuse days whose market move is unknown: they would pass for market neutral."""
+
+    for day in range(first_day - 1, last_day + 1):
+        if day not in book.benchmark_days:
+            raise ValueError(
+                f"The history has no {BENCHMARK_COIN} price on {day_date(day)}, so the "
+                "market's own move cannot be taken out."
+            )

@@ -1,7 +1,7 @@
 """The frozen candidate ranking, and what it has to show on days it was not chosen on."""
 
 import json
-from collections.abc import Sequence
+from array import array
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -26,7 +26,6 @@ from app.services.replay_ranking import (
     Verdict,
     compare_rankings,
     later_results,
-    market_neutral_gross,
     weekly_correlations,
 )
 from app.services.strategy_replay import ReplayRules, select_sources
@@ -37,12 +36,13 @@ FREE = ReplayRules(sources=1, retain_rank=1, cost_bps=0)
 Row = tuple[float, float, float]
 
 
-def empty_book(*, days: int, benchmark: Sequence[float] | None = None) -> CopyBook:
+def empty_book(*, days: int) -> CopyBook:
     return CopyBook(
         first_day=0,
         last_day=days - 1,
         lag_ms=0,
-        benchmark=list(benchmark) if benchmark is not None else [100.0] * days,
+        benchmark=[100.0] * days,
+        benchmark_days=set(range(days)),
     )
 
 
@@ -69,6 +69,7 @@ def add_copy(book: CopyBook, wallet: str, first_day: int, *rows: Row, side: int 
         book.turnover.append(traded)
         book.exposure.append(held)
         book.entered.append(traded)
+        book.market.append(0.0)
 
 
 def score_wallets(book: CopyBook, day: int, scores: dict[str, float]) -> None:
@@ -140,13 +141,19 @@ def test_the_candidate_is_the_mean_of_the_ranks() -> None:
     assert order[3]["mixed"] == pytest.approx((4 * 0.25 + 2 * 1.0) / 6)
 
 
-def test_the_market_move_leaves_the_profit_by_side_and_held_value() -> None:
-    book = empty_book(days=3, benchmark=[100.0, 90.0, 99.0])
-    add_copy(book, "a", 1, (-50.0, 1_000.0, 1_000.0), (80.0, 1_080.0, 0.0))
-    add_copy(book, "b", 1, (50.0, 1_000.0, 1_000.0), (-80.0, 1_080.0, 0.0), side=-1)
+def test_the_market_move_is_taken_out_of_the_profit() -> None:
+    book = steady_and_lucky_wallets(days=50)
+    # What the steady wallets earn is what they would have made in BTC.
+    book.market[:] = array(
+        "d", (gross if row % 20 < 10 else 0.0 for row, gross in enumerate(book.gross))
+    )
+    rules = ReplayRules(sources=5, retain_rank=6, cost_bps=0)
 
-    # The coin fell 10% while half the value was held on average, then rose 10%.
-    assert list(market_neutral_gross(book)) == pytest.approx([0.0, -20.0, 0.0, 20.0])
+    report = compare_rankings(book, rules, first_day=0, portfolios=5, seed=1)
+
+    assert report.as_copied.candidate.total > 0
+    assert report.without_market.candidate.total == pytest.approx(0)
+    assert report.without_market.score.total == report.as_copied.score.total
 
 
 def test_a_later_result_counts_the_copies_of_the_next_week() -> None:
@@ -284,6 +291,10 @@ def test_rankings_need_days_wallets_and_random_picks() -> None:
 
     with pytest.raises(ValueError, match="ends 1970-01-30"):
         compare_rankings(book, FREE, first_day=30, portfolios=1, seed=1)
+    book.benchmark_days.remove(24)
+    with pytest.raises(ValueError, match="no BTC price on 1970-01-25"):
+        compare_rankings(book, FREE, first_day=25, portfolios=1, seed=1)
+    book.benchmark_days.add(24)
     with pytest.raises(ValueError, match="random portfolio"):
         compare_rankings(book, FREE, first_day=0, portfolios=0, seed=1)
     book.positions.clear()

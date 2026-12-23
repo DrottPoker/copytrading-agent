@@ -259,9 +259,10 @@ drawdown. The candidate changes nothing in scoring or copying.
   days, after costs and marked to the end of the history. The top sources also
   run as a portfolio with the live places, retain rank and exposure cap, next
   to 300 random portfolios of the same wallets.
-- Read both tables. The second takes out what the copies earned by moving with
-  BTC. BTC fell 47% while the candidate was chosen, and wallets that were merely
-  short looked skilled.
+- Read both tables. The second takes out what the copies would have made held in
+  BTC, from trade to trade. BTC fell 47% while the candidate was chosen, and
+  wallets that were merely short looked skilled. Other coins often move more than
+  BTC, so a part of the market can remain. A day without a BTC price is refused.
 - **Only days from 23 December 2026 test the candidate**, because it was chosen
   on the days before. That is the default start. An earlier `--from` describes
   the past, and the report then says that it is no test.
