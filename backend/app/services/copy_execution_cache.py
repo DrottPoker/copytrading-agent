@@ -125,6 +125,39 @@ class SourceAccountStateCache[T]:
         return due
 
 
+class RecentReadCache[K: Hashable, V]:
+    """Answers that decision batches share while they are young enough.
+
+    The age counts from the start of the request, and an older answer never
+    replaces a newer one. Reading an answer does not extend its lifetime.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_age_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_age_seconds = max_age_seconds
+        self._clock = clock
+        self._entries: dict[K, tuple[V, float]] = {}
+
+    def get(self, key: K) -> V | None:
+        entry = self._entries.get(key)
+        if entry is None or self._clock() - entry[1] > self.max_age_seconds:
+            return None
+        return entry[0]
+
+    def store(self, key: K, value: V, *, requested_at: float) -> None:
+        current = self._entries.get(key)
+        if current is None or current[1] <= requested_at:
+            self._entries[key] = (value, requested_at)
+
+    def retain(self, keys: set[K]) -> None:
+        for key in self._entries.keys() - keys:
+            del self._entries[key]
+
+
 class LiveCopyLaneSyncTracker:
     """Remembers lane synchronizations so unchanged inputs skip the database work.
 

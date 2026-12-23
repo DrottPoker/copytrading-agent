@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -1842,7 +1842,7 @@ class LockedExitInputs:
 async def load_decision_page(
     session: AsyncSession,
     source: str,
-    accounts: list[PaperTradingAccount],
+    account_keys: Collection[str],
     fills: list[dict[str, Any]],
 ) -> DecisionPage:
     page = DecisionPage(set(), set())
@@ -1855,7 +1855,7 @@ async def load_decision_page(
                 PaperCopyFill.sequence_index,
                 PaperCopyFill.retry_position_id,
             ).where(
-                PaperCopyFill.account_key.in_([account.key for account in accounts]),
+                PaperCopyFill.account_key.in_(account_keys),
                 PaperCopyFill.source_wallet == source,
                 PaperCopyFill.source_fill_id.in_(batch),
             )
@@ -1866,6 +1866,34 @@ async def load_decision_page(
             if retry is not None:
                 page.retries.add(key)
     return page
+
+
+def decided_by_all(
+    account_keys: Collection[str], fill: dict[str, Any], decided: Collection[DecisionKey]
+) -> bool:
+    """Whether every account has a decision on each part of the fill."""
+    external_id = str(fill.get("externalFillId") or "")
+    indexes = [part.sequence_index for part in plan_source_fill(fill)] or [0]
+    return all((key, external_id, index) in decided for key in account_keys for index in indexes)
+
+
+async def undecided_fills(
+    session: AsyncSession, source: str, numbered: list[tuple[int, dict[str, Any]]]
+) -> list[tuple[int, dict[str, Any]]]:
+    """Drop fills another path, such as recovery, decided while these waited.
+
+    Saves their exchange requests only. The locked page still settles races.
+    """
+    keys = list(
+        await session.scalars(
+            select(PaperTradingAccount.key).where(paper_source_account_filter(source))
+        )
+    )
+    if not keys:
+        return numbered
+    page = await load_decision_page(session, source, keys, [fill for _, fill in numbered])
+    final = page.recorded - page.retries
+    return [(turn, fill) for turn, fill in numbered if not decided_by_all(keys, fill, final)]
 
 
 async def process_paper_copy_fills(
@@ -1911,12 +1939,8 @@ async def process_paper_copy_fills(
     wallet = source_wallet.lower()
     ordered = sorted_source_fills(fills)
     width = len(ordered)
-    if (
-        width > 1
-        and recovery_page is None
-        and retry_targets is None
-        and all(is_single_entry(row) for row in ordered)
-    ):
+    realtime = recovery_page is None and retry_targets is None
+    if width > 1 and realtime and all(is_single_entry(row) for row in ordered):
         # Size is a hint only. Each transaction rechecks eligibility under lock.
         account_count = await session.scalar(
             select(func.count(PaperTradingAccount.key)).where(paper_source_account_filter(wallet))
@@ -1925,12 +1949,20 @@ async def process_paper_copy_fills(
     updated: set[str] = set()
     total = CopyBatchResult()
     seed = signal_id(wallet, str(ordered[0].get("externalFillId") or ""))
-    offset = int(seed[:8], 16) if seed else 0
-    for group in batched(ordered, width, strict=False):
+    # A fill keeps its turn in the account rotation when earlier ones are dropped.
+    remaining = list(enumerate(ordered, start=int(seed[:8], 16) if seed else 0))
+    while remaining:
+        if realtime:
+            remaining = await undecided_fills(session, wallet, remaining)
+            if not remaining:
+                await session.commit()
+                break
+        group, remaining = remaining[:width], remaining[width:]
         result = await process_paper_page(
             session,
             normalized_source_wallet=wallet,
-            fills=list(group),
+            fills=[fill for _, fill in group],
+            turns=[turn for turn, _ in group],
             resolved_settings=resolved_settings,
             client=client,
             price_cache=price_cache,
@@ -1941,10 +1973,8 @@ async def process_paper_copy_fills(
             retry_targets=retry_targets,
             fee_schedule=fee_schedule,
             accounts_updated=updated,
-            offset=offset,
         )
         total = combine_batch_results(total, result)
-        offset += len(group)
     return replace(total, accounts_updated=len(updated))
 
 
@@ -1966,6 +1996,7 @@ async def process_paper_page(
     *,
     normalized_source_wallet: str,
     fills: list[dict[str, Any]],
+    turns: list[int],
     resolved_settings: Settings,
     client: HyperliquidClient,
     price_cache: MarketPriceCache | None,
@@ -1976,7 +2007,6 @@ async def process_paper_page(
     retry_targets: Mapping[tuple[str, str, int], UUID] | None,
     fee_schedule: MarketFeeSchedule | None,
     accounts_updated: set[str],
-    offset: int,
 ) -> CopyBatchResult:
     batch_start = monotonic_ns()
     started_at = datetime.now(UTC)
@@ -2119,7 +2149,8 @@ async def process_paper_page(
 
     duplicates = 0
     changed = await superseded_inputs(session, recovery_page) if recovery_page else set()
-    page = await load_decision_page(session, normalized_source_wallet, accounts, fills)
+    account_keys = [account.key for account in accounts]
+    page = await load_decision_page(session, normalized_source_wallet, account_keys, fills)
     burst = len(fills) > 1 and recovery_page is None and retry_targets is None and not page.retries
     entry_inputs = {a.key: LockedEntryInputs() for a in accounts} if burst and entry_only else {}
     exit_inputs = (
@@ -2151,7 +2182,7 @@ async def process_paper_page(
         "sourceStateMs": source_clock.elapsed_ms,
         "pricingMs": pricing_clock.elapsed_ms,
     }
-    for index, fill in enumerate(fills, start=offset):
+    for index, fill in zip(turns, fills, strict=True):
         external_id = str(fill.get("externalFillId") or "")
         fill = dict(
             fill,
@@ -2187,11 +2218,7 @@ async def process_paper_page(
         seen.add(external_id)
         if external_id in changed:
             continue
-        if recovery_page and all(
-            (account.key, external_id, index) in completed
-            for account in accounts
-            for index in ([part.sequence_index for part in parts] if parts else [0])
-        ):
+        if recovery_page and decided_by_all(account_keys, fill, completed):
             duplicates += 1
             continue
         if not parts:

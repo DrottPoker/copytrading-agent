@@ -3,6 +3,7 @@
 from app.services.copy_execution_cache import (
     AllocationSnapshotCache,
     LiveCopyLaneSyncTracker,
+    RecentReadCache,
     SourceAccountStateCache,
 )
 
@@ -111,6 +112,26 @@ def test_retain_drops_sources_that_are_no_longer_copied() -> None:
 
     assert cache.get("0xa", "") is not None
     assert cache.get("0xb", "") is None
+
+
+def test_recent_read_ages_from_its_request_and_never_goes_back() -> None:
+    clock = ManualClock()
+    cache: RecentReadCache[str, str] = RecentReadCache(max_age_seconds=15, clock=clock)
+    slow_request_started = clock.now
+
+    clock.now += 10
+    cache.store("a", "newer", requested_at=clock.now)
+    cache.store("a", "older", requested_at=slow_request_started)
+    cache.store("b", "slow", requested_at=slow_request_started)
+    assert cache.get("a") == "newer"
+    assert cache.get("b") == "slow"
+
+    clock.now += 5.1
+    assert cache.get("a") == "newer"
+    assert cache.get("b") is None
+
+    cache.retain({"b"})
+    assert cache.get("a") is None
 
 
 def test_due_for_refresh_fetches_unseen_sources_and_keeps_open_positions_warm() -> None:

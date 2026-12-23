@@ -930,7 +930,8 @@ Execution latency:
   account lifecycle signature are unchanged.
 - Pure entries on coins the source already holds reuse source account state
   younger than `trading_copy_source_state_cache_max_age_seconds` (15 seconds).
-  Exits, flips, and new coins always read fresh state. The
+  Exits, flips, and new coins always read fresh state. The account mode and
+  the market metadata are shared for the same time. The
   `source-state-warmup` loop refreshes active sources with open positions every
   `trading_copy_source_state_refresh_seconds` (5 seconds) at background
   priority. Setting the cache age to 0 disables the cache and the warm-up loop.
@@ -1008,8 +1009,8 @@ What it does:
   the best `trading_copy_source_retain_rank` eligible wallets. The places it
   leaves go to the best ranked other wallets, which always come from the top
   `trading_copy_top_wallet_count`.
-- Rechecks the source account mode and the market's collateral on every
-  entry batch. Standard accounts use per-DEX perp equity. Unified accounts
+- Verifies the source account mode and the market's collateral on every
+  entry batch, from a read at most 15 seconds old. Standard accounts use per-DEX perp equity. Unified accounts
   use a verified USDC balance. Unknown modes, portfolio margin, non-USDC
   markets and missing balances block increases. Exits can still proceed.
 - Prices a coin on a builder dex only from that dex, never from a main dex

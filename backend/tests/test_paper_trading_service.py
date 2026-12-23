@@ -9,7 +9,7 @@ from sqlalchemy.dialects import postgresql
 from app.core.config import Settings
 from app.db.models import PaperPosition, WalletMonitoringStat
 from app.services import paper_trading_service
-from app.services.copy_execution_cache import AllocationSnapshotCache, SourceAccountStateCache
+from app.services.copy_execution_cache import AllocationSnapshotCache
 from app.services.copy_signal_service import (
     ExecutionMarketPrices,
     SourceFillPart,
@@ -710,7 +710,7 @@ def source_fill(direction: str, *, coin: str = "BTC", start_position: str = "1")
 
 
 def state_cache() -> SourceStateCache:
-    return SourceAccountStateCache(max_age_seconds=15)
+    return SourceStateCache(max_age_seconds=15)
 
 
 @pytest.mark.asyncio
@@ -795,7 +795,7 @@ async def test_source_states_for_several_dexes_share_one_unified_equity_lookup()
 async def test_warm_up_fetches_new_sources_and_refreshes_sources_with_positions() -> None:
     client = CountingSourceClient(positions={"": ["BTC"]})
     clock_now = [0.0]
-    cache: SourceStateCache = SourceAccountStateCache(
+    cache = SourceStateCache(
         max_age_seconds=15,
         clock=lambda: clock_now[0],
     )
