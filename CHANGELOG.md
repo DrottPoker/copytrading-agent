@@ -6,6 +6,21 @@ used to live in the README.
 
 ## 2026-12-23
 
+### Ranking test in the strategy replay
+
+`python -m app.cli.strategy_replay ranking` checks whether a ranking of the
+wallets predicts what copying them earns afterwards, as copied and without BTC's
+own move. From 12 October to 22 December 2026 the score did not: its rank
+correlation with the later result was -0.03 and its top ten beat 40% of random
+tens.
+
+The command holds one candidate ranking next to the score, six measures of
+steady profit after copy costs. It was chosen on those days, so only days from
+23 December test it, and the conditions are fixed in advance: 50 days with a
+later result, a weekly t value of 2, better than 90% of the random portfolios
+and a profit after costs. Scoring and copying are unchanged, so the engine version stays the same.
+No configuration or migration changes.
+
 ### Discovery admits wallets by the same rules as the score
 
 Discovery judged a candidate on 90 days of trades and never asked whether its

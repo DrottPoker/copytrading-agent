@@ -2591,6 +2591,10 @@ Score history and evaluation
 - The [strategy replay](development.md#strategy-replay) replays all stored
   source fills under changed selection, holding time and exit rules, next to
   the live rules and random portfolios, within a minute.
+- The [ranking test](development.md#ranking-test) compares the score with a
+  frozen candidate ranking by what copying the wallets earned afterwards, with
+  and without BTC's own move. It counts only days after the candidate was
+  chosen and changes no score.
 - `python -m app.cli.score_backtest` compares the previous UTC day's top
   scores with later outcomes. Both `auto` and `snapshots` require that day's
   row. Explicit `--source recompute` uses assumed base fees and is limited

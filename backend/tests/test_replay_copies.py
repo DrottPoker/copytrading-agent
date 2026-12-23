@@ -206,3 +206,67 @@ def test_a_broken_export_is_refused(tmp_path: Path) -> None:
     other.write_bytes(gzip.compress(b"something else\n"))
     with pytest.raises(ValueError, match="not a strategy replay export"):
         read_history(other)
+
+
+def market_book(*eth_fills: Fill, btc: tuple[Fill, ...]) -> CopyBook:
+    """The source trades ETH while another wallet moves the price of BTC."""
+
+    return build_copy_book(
+        ReplayHistory(
+            snapshots={0: [ScoreSnapshot(wallet=SOURCE, ranks=(80.0,) * 6, account_value=1e4)]},
+            fills={"BTC": {OTHER: series(*btc)}, "ETH": {SOURCE: series(*eth_fills)}},
+        ),
+        lag_ms=0,
+        window_days=60,
+    )
+
+
+def test_a_copy_within_a_day_knows_what_the_market_gave_it() -> None:
+    btc = ((HOUR_MS, 1.0, 100.0, 0.0), (3 * HOUR_MS, 1.0, 110.0, 1.0), (9 * HOUR_MS, 1, 50.0, 2.0))
+    long = market_book((2 * HOUR_MS, 10.0, 20.0, 0.0), (4 * HOUR_MS, -10.0, 23.0, 10.0), btc=btc)
+    short = market_book((2 * HOUR_MS, -10.0, 20.0, 0.0), (4 * HOUR_MS, 10.0, 23.0, -10.0), btc=btc)
+
+    # BTC rose 10% while the copy held 200 USD. What it did later that day is not counted.
+    assert (rows(long, "gross"), rows(long, "market")) == ([30.0], [pytest.approx(20.0)])
+    assert (rows(short, "gross"), rows(short, "market")) == ([-30.0], [pytest.approx(-20.0)])
+
+
+def test_the_market_part_follows_the_held_value_from_trade_to_trade() -> None:
+    result = market_book(
+        (2 * HOUR_MS, 10.0, 20.0, 0.0),
+        (4 * HOUR_MS, 10.0, 30.0, 10.0),
+        (DAY_MS + 5 * HOUR_MS, -20.0, 25.0, 20.0),
+        btc=(
+            (HOUR_MS, 1.0, 100.0, 0.0),
+            (3 * HOUR_MS, 1.0, 110.0, 1.0),
+            (5 * HOUR_MS, 1.0, 99.0, 2.0),
+            (DAY_MS + HOUR_MS, 1.0, 198.0, 3.0),
+            (DAY_MS + 9 * HOUR_MS, 1.0, 10.0, 4.0),
+        ),
+    )
+
+    # 200 USD rose 10%, then 600 USD fell 10%. Overnight 600 USD doubled.
+    assert rows(result, "market") == pytest.approx([20.0 - 60.0, 600.0])
+    assert result.benchmark_days == {0, 1}
+
+
+def test_a_copy_of_the_benchmark_is_all_market() -> None:
+    result = book(
+        (HOUR_MS, 2.0, 100.0, 0.0),
+        (5 * HOUR_MS, -1.0, 130.0, 2.0),
+        (DAY_MS + HOUR_MS, -1.0, 90.0, 1.0),
+        trades=((3 * HOUR_MS, 1.0, 120.0, 0.0), (20 * HOUR_MS, 1.0, 80.0, 1.0)),
+    )
+
+    assert rows(result, "market") == pytest.approx(rows(result, "gross"))
+
+
+def test_without_a_benchmark_price_no_market_part_is_known() -> None:
+    result = market_book(
+        (2 * HOUR_MS, 10.0, 20.0, 0.0),
+        (4 * HOUR_MS, -10.0, 23.0, 10.0),
+        btc=((9 * HOUR_MS, 1.0, 100.0, 0.0),),
+    )
+
+    assert rows(result, "market") == [0.0]
+    assert book((HOUR_MS, 1.0, 100.0, 0.0)).benchmark_days == {0}
