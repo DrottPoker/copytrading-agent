@@ -1303,7 +1303,9 @@ Archived wallets leave the pool list, scoring, polling, realtime selection, and
 copy allocation. `GET /wallets?archived=true` lists them, and enabling an
 archived wallet returns it to the pool. Discovery treats an archived wallet as
 new again after `promotion.readmit_archived_after_days` (30); if it passes the
-quality checks it is readmitted to the pool. Manual wallet deletion still
+quality checks it is readmitted to the pool. If it fails, the rejected candidate
+row holds it back for `promotion.readmit_recheck_hours` (24), so the imports in
+between do not download the same history again. Manual wallet deletion still
 deletes.
 
 - `POST /wallets/prune-all` is the dashboard-facing pruning entrypoint.

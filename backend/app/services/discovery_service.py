@@ -899,6 +899,7 @@ async def _run_discovery_import(
                     readmit_archived_after_days=(
                         settings.discovery_promotion_readmit_archived_after_days
                     ),
+                    readmit_recheck_hours=settings.discovery_promotion_readmit_recheck_hours,
                     retry_rejected_after_days=(settings.discovery_import_retry_rejected_after_days),
                     max_new=source_result.max_new,
                 )
@@ -2138,6 +2139,7 @@ async def upsert_discovery_candidates(
     run_id: UUID,
     candidates: list[DiscoveryCandidate],
     readmit_archived_after_days: int = 30,
+    readmit_recheck_hours: int = 0,
     retry_rejected_after_days: int = 0,
     max_new: int | None = None,
 ) -> DiscoveryUpsertResult:
@@ -2146,8 +2148,10 @@ async def upsert_discovery_candidates(
     A wallet that is in the pool, is a candidate, or was archived recently is
     skipped. Two kinds of earlier verdict expire: an archived wallet past its
     cooldown and, when ``retry_rejected_after_days`` is positive, a rejection
-    that old. Both are evaluated again from scratch. ``max_new`` keeps only the
-    first new candidates in the order the source ranked them.
+    that old. Both are evaluated again from scratch. An archived wallet that is
+    rejected again stays archived, so ``readmit_recheck_hours`` is the least time
+    between two of its evaluations. ``max_new`` keeps only the first new
+    candidates in the order the source ranked them.
     """
 
     deduped: dict[str, DiscoveryCandidate] = {}
@@ -2188,6 +2192,12 @@ async def upsert_discovery_candidates(
             readmittable_addresses.add(address)
         else:
             archived_cooldown_addresses.add(address)
+    recently_checked_addresses = await load_recently_checked_addresses(
+        session,
+        addresses=sorted(readmittable_addresses),
+        recheck_hours=readmit_recheck_hours,
+    )
+    readmittable_addresses -= recently_checked_addresses
     if readmittable_addresses:
         # Archived wallets past the cooldown are evaluated again from scratch.
         await session.execute(
@@ -2204,6 +2214,7 @@ async def upsert_discovery_candidates(
             existing_candidate_addresses
             - existing_pool_addresses
             - archived_cooldown_addresses
+            - recently_checked_addresses
             - ignored_addresses
         ),
         retry_rejected_after_days=retry_rejected_after_days,
@@ -2230,11 +2241,15 @@ async def upsert_discovery_candidates(
         existing_candidate_addresses -= retryable_addresses
     already_pool = existing_pool_addresses & address_set
     already_candidate = (
-        existing_candidate_addresses - existing_pool_addresses - archived_cooldown_addresses
+        existing_candidate_addresses
+        - existing_pool_addresses
+        - archived_cooldown_addresses
+        - recently_checked_addresses
     ) & address_set
     ignored_candidates = ignored_addresses & address_set
     add_count(skip_reasons, "already_in_pool", len(already_pool))
     add_count(skip_reasons, "archived_cooldown", len(archived_cooldown_addresses & address_set))
+    add_count(skip_reasons, "archived_recently_checked", len(recently_checked_addresses))
     add_count(skip_reasons, "already_in_candidates", len(already_candidate))
     add_count(skip_reasons, "ignored_wallet", len(ignored_candidates))
     skipped_addresses = (
@@ -2281,6 +2296,34 @@ async def upsert_discovery_candidates(
         skip_reasons=skip_reasons,
         retried=len(retryable_addresses),
     )
+
+
+async def load_recently_checked_addresses(
+    session: AsyncSession,
+    *,
+    addresses: list[str],
+    recheck_hours: int,
+) -> set[str]:
+    """Addresses with a candidate row evaluated or queued within the last hours.
+
+    A promoted row is the verdict from before the wallet was archived, and a
+    failed backfill gave no verdict, so neither counts.
+    """
+
+    if recheck_hours <= 0 or not addresses:
+        return set()
+    cutoff = datetime.now(UTC) - timedelta(hours=recheck_hours)
+    result = await session.execute(
+        select(DiscoveryWalletCandidate.wallet_address)
+        .where(
+            DiscoveryWalletCandidate.wallet_address.in_(addresses),
+            DiscoveryWalletCandidate.status != "promoted",
+            DiscoveryWalletCandidate.backfill_status != "failed",
+            DiscoveryWalletCandidate.updated_at > cutoff,
+        )
+        .distinct()
+    )
+    return set(result.scalars().all())
 
 
 async def load_retryable_rejected_addresses(
