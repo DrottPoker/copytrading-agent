@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -17,8 +17,10 @@ from app.services.copy_execution_cache import (
 )
 from app.services.copy_signal_service import SourceStateCache
 from app.services.copy_types import CopyBatchResult
+from app.services.discovery_service import DiscoveryStartPlan
 from app.services.exit_watch_service import SourceObservation, WatchedPosition
 from app.services.fill_catch_up_service import FillCatchUpResult
+from app.services.job_lock_service import JobLockAlreadyHeldError
 from app.services.live_copy_state_service import (
     LIVE_COPY_ORIGIN_REALTIME,
     LiveCopyProcessingDeferred,
@@ -711,6 +713,69 @@ async def test_pool_import_scores_only_when_new_fills_exist(
     )
 
     assert calls == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("sources", "unfinished", "next_import_in", "run_on_start", "expected"),
+    [
+        # Everything was read recently: wait for the regular time.
+        ([], 0, 3600, True, [("wait", 3600), ("import", None), ("wait", 21600)]),
+        # A cut off import is finished first, without reading a source again.
+        ([], 3, 3600, True, [("import", []), ("wait", 3600), ("import", None), ("wait", 21600)]),
+        (["new"], 0, 3600, True, [("import", ["new"]), ("wait", 3600)]),
+        # Nothing was read within the interval, so it counts from this start.
+        (["all"], 0, None, True, [("import", ["all"]), ("wait", 21600)]),
+        # The start import outlasted the wait.
+        (["new"], 0, -60, True, [("import", ["new"]), ("wait", 0)]),
+        ([], 3, 3600, False, [("wait", 21600), ("import", None), ("wait", 21600)]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_discovery_import_loop_keeps_its_times_over_a_restart(
+    monkeypatch: pytest.MonkeyPatch,
+    sources: list[str],
+    unfinished: int,
+    next_import_in: int | None,
+    run_on_start: bool,
+    expected: list[tuple[str, Any]],
+) -> None:
+    calls: list[tuple[str, Any]] = []
+
+    async def fake_plan(*_args: object, **_kwargs: object) -> DiscoveryStartPlan:
+        return DiscoveryStartPlan(
+            sources=sources,
+            unfinished_candidates=unfinished,
+            next_import_at=(
+                None
+                if next_import_in is None
+                else datetime.now(UTC) + timedelta(seconds=next_import_in)
+            ),
+        )
+
+    async def fake_import(*_args: object, sources: list[str] | None, **_kwargs: object) -> None:
+        calls.append(("import", sources))
+        raise JobLockAlreadyHeldError("only the call matters here")
+
+    async def fake_sleep(event: asyncio.Event, seconds: float) -> None:
+        # To the nearest ten seconds, since the time to the next import runs down.
+        calls.append(("wait", round(seconds, -1)))
+        if len(calls) >= len(expected):
+            event.set()
+
+    monkeypatch.setattr(monitor_worker, "load_discovery_start_plan", fake_plan)
+    monkeypatch.setattr(monitor_worker, "run_discovery_import", fake_import)
+    monkeypatch.setattr(monitor_worker, "sleep_until_stop", fake_sleep)
+
+    await monitor_worker.run_discovery_import_loop(
+        sessionmaker=dummy_sessionmaker,
+        redis=object(),
+        stop_event=asyncio.Event(),
+        settings=object(),
+        interval_seconds=21600,
+        run_on_start=run_on_start,
+    )
+
+    assert calls == expected
 
 
 @pytest.mark.asyncio

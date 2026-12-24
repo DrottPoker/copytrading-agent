@@ -25,7 +25,9 @@ from app.services.discovery_service import (
     DiscoverySourceResult,
     DiscoverySourceUnavailableError,
     backfill_discovery_candidates,
+    count_unbackfilled_accepted_candidates,
     load_candidate_trade_metrics,
+    load_discovery_start_plan,
     promote_discovery_candidates,
     run_discovery_import,
 )
@@ -306,6 +308,175 @@ async def test_scheduled_import_waits_for_the_interval_of_a_source(
 
     assert fetched == (sources if read else sources[:1])
     assert response.requested_sources == fetched
+
+
+@pytest.mark.parametrize(
+    ("runs", "due", "next_import_in_hours"),
+    [
+        # Hours since the read and its status, per source. None: never read.
+        pytest.param(
+            {"screen": (2, "succeeded"), "vault": (1, "succeeded"), "apps": (2, "succeeded")},
+            [],
+            4,
+            id="all-read-recently",
+        ),
+        pytest.param(
+            {"screen": (2, "succeeded"), "vault": None, "apps": (2, "succeeded")},
+            ["vault"],
+            4,
+            id="a-new-source-is-read-at-once",
+        ),
+        pytest.param(
+            {"screen": (2, "succeeded"), "vault": (2, "failed"), "apps": (2, "failed")},
+            [],
+            4,
+            id="a-failed-read-waits-for-the-next-import",
+        ),
+        pytest.param(
+            {"screen": (7, "succeeded"), "vault": (7, "failed"), "apps": (7, "succeeded")},
+            ["screen", "vault"],
+            None,
+            id="only-a-source-with-its-own-interval-waits",
+        ),
+        pytest.param(
+            {"screen": (1, "succeeded"), "vault": (1, "succeeded"), "apps": (21, "succeeded")},
+            ["apps"],
+            5,
+            id="a-due-source-does-not-pull-the-others-along",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_restart_reads_only_the_sources_not_tried_within_the_interval(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    runs: dict[str, tuple[int, str] | None],
+    due: list[str],
+    next_import_in_hours: int | None,
+) -> None:
+    names = {
+        "screen": "hyperliquid_leaderboard_screen",
+        "vault": "hyperliquid_vault_leaders",
+        "apps": "hyperliquid_builder_fills",
+    }
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        for key, run in runs.items():
+            # An older read never counts as the latest one.
+            for hours_ago, status in [(50, "succeeded"), run] if run else []:
+                session.add(
+                    DiscoveryImportRun(
+                        id=uuid4(),
+                        source=names[key],
+                        status=status,
+                        requested_limit=1,
+                        started_at=now - timedelta(hours=hours_ago),
+                    )
+                )
+        await session.commit()
+
+        plan = await load_discovery_start_plan(
+            session,
+            settings=settings().model_copy(
+                update={
+                    "discovery_default_sources": list(names.values()),
+                    "discovery_import_interval_seconds": 6 * 3600,
+                    "discovery_import_source_min_interval_hours": {names["apps"]: 20},
+                }
+            ),
+        )
+
+    assert plan.sources == [names[key] for key in due]
+    assert plan.unfinished_candidates == 0
+    if next_import_in_hours is None:
+        assert plan.next_import_at is None
+    else:
+        assert plan.next_import_at == now + timedelta(hours=next_import_in_hours)
+
+
+@pytest.mark.asyncio
+async def test_a_check_cut_off_by_a_restart_is_done_again(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetch(source: str, **_: object) -> DiscoverySourceResult:
+        raise AssertionError(f"read {source}")
+
+    monkeypatch.setattr(discovery_service, "fetch_discovery_source", fetch)
+    monkeypatch.setitem(PORTFOLIOS, SMALL_WALLET, PORTFOLIOS[LOSING_WALLET])
+    FakeHyperliquidClient.instances = []
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", FakeHyperliquidClient)
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                DiscoveryWalletCandidate(
+                    wallet_address=address,
+                    source="test",
+                    status=status,
+                    backfill_status=backfill_status,
+                    updated_at=now - age,
+                )
+                for address, status, backfill_status, age in [
+                    (LOSING_WALLET, "accepted", "running", timedelta(hours=2)),
+                    # Another process may still be checking this one.
+                    (HEALTHY_WALLET, "accepted", "running", timedelta(minutes=30)),
+                    (SMALL_WALLET, "discovered", "not_started", timedelta(hours=2)),
+                    (DRAWDOWN_WALLET, "rejected", "not_started", timedelta(hours=2)),
+                ]
+            ]
+        )
+        await session.commit()
+
+        before = await load_discovery_start_plan(session, settings=settings())
+        response = await run_discovery_import(session, sources=[], settings=settings())
+        after = await load_discovery_start_plan(session, settings=settings())
+        states = {
+            candidate.wallet_address: candidate.backfill_status
+            for candidate in await session.scalars(select(DiscoveryWalletCandidate))
+        }
+
+    assert response.requested_sources == []
+    assert (before.unfinished_candidates, after.unfinished_candidates) == (2, 0)
+    assert states == {
+        LOSING_WALLET: "succeeded",
+        HEALTHY_WALLET: "running",
+        SMALL_WALLET: "succeeded",
+        DRAWDOWN_WALLET: "not_started",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_check_is_taken_over_by_one_run_only(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left_for_others: list[int] = []
+
+    class WatchedClient(FakeHyperliquidClient):
+        async def portfolio(self, *, user: str) -> list[Any]:
+            async with integration_sessionmaker() as other:
+                left_for_others.append(await count_unbackfilled_accepted_candidates(other))
+            return await super().portfolio(user=user)
+
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", WatchedClient)
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=LOSING_WALLET,
+                source="test",
+                status="accepted",
+                backfill_status="running",
+                updated_at=datetime.now(UTC) - timedelta(days=2),
+            )
+        )
+        await session.commit()
+
+        assert await count_unbackfilled_accepted_candidates(session) == 1
+        await backfill_discovery_candidates(
+            session, source=None, limit=10, retry_failed=False, settings=settings()
+        )
+
+    assert left_for_others == [0]
 
 
 @pytest.mark.asyncio

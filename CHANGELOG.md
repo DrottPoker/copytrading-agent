@@ -6,6 +6,19 @@ used to live in the README.
 
 ## 2026-12-24
 
+### A restart no longer repeats the discovery import
+
+- A restarted worker read every discovery source again, also one it had read
+  minutes before. It now reads only the sources that no import has tried within
+  the import interval, finishes interrupted candidate checks, and keeps the time
+  of the next full import.
+- A candidate whose check was cut off by a restart stayed in backfill status
+  `running` for good and was never checked. After an hour it now counts as
+  interrupted and is checked again.
+
+Scoring and copying are unchanged, so the engine version stays the same. No
+migration.
+
 ### Discovery reads the sources that give lasting wallets
 
 Sources are now judged by the wallets that stay in the pool for at least 7 days,
