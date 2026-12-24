@@ -1,4 +1,5 @@
 import json
+import re
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -55,6 +56,20 @@ DISCOVERY_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("sources", "hyperliquid", "screen", "require_positive_week_pnl"): (
         "discovery_hyperliquid_screen_require_positive_week_pnl"
     ),
+    ("sources", "hyperliquid", "builder_fills", "url"): "discovery_hyperliquid_builder_fills_url",
+    ("sources", "hyperliquid", "builder_fills", "builders"): (
+        "discovery_hyperliquid_builder_fills_builders"
+    ),
+    ("sources", "hyperliquid", "builder_fills", "days"): "discovery_hyperliquid_builder_fills_days",
+    ("sources", "hyperliquid", "builder_fills", "min_active_days"): (
+        "discovery_hyperliquid_builder_fills_min_active_days"
+    ),
+    ("sources", "hyperliquid", "builder_fills", "min_closing_fills"): (
+        "discovery_hyperliquid_builder_fills_min_closing_fills"
+    ),
+    ("sources", "hyperliquid", "builder_fills", "min_net_pnl_usd"): (
+        "discovery_hyperliquid_builder_fills_min_net_pnl_usd"
+    ),
     ("sources", "hyperdash", "urls", "copytrading"): ("discovery_hyperdash_copytrading_url"),
     ("sources", "hyperdash", "urls", "cohorts"): ("discovery_hyperdash_cohorts_url"),
     ("sources", "hyperdash", "urls", "very_profitable"): (
@@ -67,6 +82,7 @@ DISCOVERY_CONFIG_PATH_MAP: dict[tuple[str, ...], str] = {
     ("sources", "hypertracker", "static_base_url"): ("discovery_hypertracker_static_base_url"),
     ("import", "limit"): "discovery_import_limit",
     ("import", "source_limits"): "discovery_import_source_limits",
+    ("import", "source_min_interval_hours"): "discovery_import_source_min_interval_hours",
     ("import", "retry_rejected_after_days"): "discovery_import_retry_rejected_after_days",
     ("import", "interval_seconds"): "discovery_import_interval_seconds",
     ("import", "run_on_worker_start"): "discovery_import_on_worker_start",
@@ -537,22 +553,18 @@ class Settings(BaseSettings):
     discovery_enabled: bool = True
     discovery_default_sources: list[str] = Field(
         default_factory=lambda: [
-            "hyperliquid_leaderboard_day",
-            "hyperliquid_leaderboard_week",
-            "hyperliquid_leaderboard_month",
+            "hyperliquid_leaderboard_screen",
             "hyperliquid_vault_leaders_week",
             "hyperliquid_vault_leaders",
-            "hypertracker_money_printer",
-            "hypertracker_smart_money",
-            "hypertracker_grinder",
-            "hypertracker_humble_earner",
-            "hypertracker_avg_daily_perp_pnl",
         ],
         max_length=24,
     )
     discovery_import_limit: int = Field(default=100, ge=1, le=500)
     # Per-source override of the import limit, keyed by source name.
     discovery_import_source_limits: dict[str, int] = Field(default_factory=dict)
+    # Least hours between two scheduled reads of a source, for one that is heavy to
+    # read or that changes once a day. Other sources are read in every import.
+    discovery_import_source_min_interval_hours: dict[str, int] = Field(default_factory=dict)
     # A rejected candidate a source lists again is evaluated again after this
     # many days. 0 keeps a rejection permanent.
     discovery_import_retry_rejected_after_days: int = Field(default=14, ge=0, le=3650)
@@ -576,9 +588,20 @@ class Settings(BaseSettings):
     discovery_hyperliquid_screen_min_month_turnover: Decimal = Field(default=Decimal("3"), ge=0)
     discovery_hyperliquid_screen_max_month_turnover: Decimal = Field(default=Decimal("300"), gt=0)
     discovery_hyperliquid_screen_min_all_time_to_month_pnl_ratio: Decimal = Field(
-        default=Decimal("2"), ge=0
+        default=Decimal("0.9"), ge=0
     )
     discovery_hyperliquid_screen_require_positive_week_pnl: bool = True
+    discovery_hyperliquid_builder_fills_url: str | None = None
+    # Wallet apps whose users the hyperliquid_builder_fills source reads: name to
+    # builder address.
+    discovery_hyperliquid_builder_fills_builders: dict[str, str] = Field(default_factory=dict)
+    discovery_hyperliquid_builder_fills_days: int = Field(default=30, ge=1, le=60)
+    # Thresholds over those days.
+    discovery_hyperliquid_builder_fills_min_active_days: int = Field(default=8, ge=1)
+    discovery_hyperliquid_builder_fills_min_closing_fills: int = Field(default=20, ge=1)
+    discovery_hyperliquid_builder_fills_min_net_pnl_usd: Decimal = Field(
+        default=Decimal("1000"), gt=0
+    )
     discovery_import_subaccounts_enabled: bool = True
     discovery_import_max_subaccounts_per_wallet: int = Field(default=10, ge=0, le=50)
     discovery_import_subaccounts_recheck_hours: int = Field(default=24, ge=0, le=720)
@@ -1092,6 +1115,17 @@ class Settings(BaseSettings):
             high_field = f"discovery_hyperliquid_screen_{high_name}"
             if getattr(self, low_field) > getattr(self, high_field):
                 raise ValueError(f"{low_field} must be less than or equal to {high_field}.")
+        for app, address in self.discovery_hyperliquid_builder_fills_builders.items():
+            if re.fullmatch(r"0x[0-9a-fA-F]{40}", address) is None:
+                raise ValueError(
+                    f"discovery_hyperliquid_builder_fills_builders[{app!r}] must be an address."
+                )
+        for source, hours in self.discovery_import_source_min_interval_hours.items():
+            if not 0 <= hours <= 720:
+                raise ValueError(
+                    f"discovery_import_source_min_interval_hours[{source!r}] must be "
+                    "between 0 and 720."
+                )
         for source, source_limit in self.discovery_import_source_limits.items():
             if not 1 <= source_limit <= 500:
                 raise ValueError(

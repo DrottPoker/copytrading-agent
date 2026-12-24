@@ -19,6 +19,7 @@ from app.db.models import (
     WalletFill,
     WatchedWallet,
 )
+from app.integrations.hyperliquid_builder_fills_client import HyperliquidBuilderFillsClient
 from app.integrations.hyperliquid_client import HyperliquidClient, HyperliquidRateLimitError
 from app.integrations.hyperliquid_leaderboard_client import HyperliquidLeaderboardClient
 from app.schemas.discovery import (
@@ -40,6 +41,11 @@ from app.services.fill_import_service import (
     FillImportStorageLimitError,
     import_address_fills,
     target_fills_for_pages,
+)
+from app.services.hyperliquid_builder_fills_source import (
+    BuilderFillsScreen,
+    read_builder_fills,
+    screen_builder_users,
 )
 from app.services.hyperliquid_leaderboard_source import (
     LeaderboardScreen,
@@ -92,6 +98,8 @@ HYPERLIQUID_LEADERBOARD_SOURCES = {
 }
 # Every leaderboard row that passes a local screen, instead of the top rows by PnL.
 HYPERLIQUID_SCREEN_SOURCE = "hyperliquid_leaderboard_screen"
+# Users of the wallet apps whose routed fills Hyperliquid publishes each day.
+HYPERLIQUID_BUILDER_FILLS_SOURCE = "hyperliquid_builder_fills"
 HYPERLIQUID_VAULT_SOURCES = {
     "hyperliquid_vault_leaders_week": "week",
     "hyperliquid_vault_leaders": "month",
@@ -229,6 +237,7 @@ SOURCE_LABELS = {
     "hyperliquid_leaderboard_month": "Hyperliquid 30D leaderboard",
     "hyperliquid_leaderboard_all_time": "Hyperliquid all-time leaderboard",
     HYPERLIQUID_SCREEN_SOURCE: "Hyperliquid leaderboard screen",
+    HYPERLIQUID_BUILDER_FILLS_SOURCE: "Hyperliquid wallet apps",
     "hyperliquid_vault_leaders_week": "Hyperliquid 7D vault leaders",
     "hyperliquid_vault_leaders": "Hyperliquid 30D vault leaders",
     "hyperdash_copytrading": "Hyperdash copytrading",
@@ -478,20 +487,24 @@ async def list_discovery_sources(
         if (
             source in HYPERLIQUID_LEADERBOARD_SOURCES
             or source in HYPERLIQUID_VAULT_SOURCES
-            or source == HYPERLIQUID_SCREEN_SOURCE
+            or source in {HYPERLIQUID_SCREEN_SOURCE, HYPERLIQUID_BUILDER_FILLS_SOURCE}
         ):
             provider = "hyperliquid"
         elif source in HYPERDASH_URL_SETTINGS:
             provider = "hyperdash"
         else:
             provider = "hypertracker"
-        if provider == "hyperliquid":
+        if source == HYPERLIQUID_BUILDER_FILLS_SOURCE:
+            configured = bool(resolved_settings.discovery_hyperliquid_builder_fills_builders)
+        elif provider == "hyperliquid":
             configured = True
         elif provider == "hyperdash":
             configured = bool(hyperdash_url_for_source(source, resolved_settings))
         else:
             configured = bool(hypertracker_static_base_url(resolved_settings))
         notes = None
+        if source == HYPERLIQUID_BUILDER_FILLS_SOURCE and not configured:
+            notes = "Set discovery_hyperliquid_builder_fills_builders before running this source."
         if source in HYPERDASH_URL_SETTINGS and not configured:
             notes = "Set the matching discovery_hyperdash_*_url config before running this source."
         if (
@@ -539,6 +552,12 @@ async def run_discovery_import(
     requested_sources = normalize_requested_sources(
         sources or resolved_settings.discovery_default_sources
     )
+    if not sources:
+        requested_sources = await load_due_sources(
+            session,
+            sources=requested_sources,
+            settings=resolved_settings,
+        )
     requested_limit = limit or resolved_settings.discovery_import_limit
     payload = discovery_operation_payload(
         sources=requested_sources,
@@ -823,6 +842,39 @@ async def run_discovery_candidate_promotion(
         },
     )
     return response
+
+
+async def load_due_sources(
+    session: AsyncSession,
+    *,
+    sources: list[str],
+    settings: Settings,
+) -> list[str]:
+    """The sources without a successful run within their own least interval.
+
+    Only for a run that names no sources: one that does always reads them.
+    """
+
+    now = datetime.now(UTC)
+    intervals = settings.discovery_import_source_min_interval_hours
+    limited = [source for source in sources if intervals.get(source, 0) > 0]
+    if not limited:
+        return sources
+    result = await session.execute(
+        select(DiscoveryImportRun.source, func.max(DiscoveryImportRun.started_at))
+        .where(
+            DiscoveryImportRun.source.in_(limited),
+            DiscoveryImportRun.status == "succeeded",
+        )
+        .group_by(DiscoveryImportRun.source)
+    )
+    last_runs = {source: started_at for source, started_at in result.all()}
+    return [
+        source
+        for source in sources
+        if source not in last_runs
+        or last_runs[source] <= now - timedelta(hours=intervals.get(source, 0))
+    ]
 
 
 async def _run_discovery_import(
@@ -1302,6 +1354,8 @@ async def fetch_discovery_source(
             settings=settings,
             context=context,
         )
+    if source == HYPERLIQUID_BUILDER_FILLS_SOURCE:
+        return await fetch_hyperliquid_builder_fills_source(limit=limit, settings=settings)
     if source in HYPERLIQUID_VAULT_SOURCES:
         return await fetch_hyperliquid_vault_leaders_source(
             source,
@@ -1507,6 +1561,87 @@ def leaderboard_screen(settings: Settings) -> LeaderboardScreen:
             settings.discovery_hyperliquid_screen_min_all_time_to_month_pnl_ratio
         ),
         require_positive_week_pnl=settings.discovery_hyperliquid_screen_require_positive_week_pnl,
+    )
+
+
+async def fetch_hyperliquid_builder_fills_source(
+    *,
+    limit: int,
+    settings: Settings,
+) -> DiscoverySourceResult:
+    """Every user of the configured wallet apps who passes the screen.
+
+    Like the leaderboard screen it returns all matches and lets the import take the
+    first ``limit`` new ones per run.
+    """
+
+    source = HYPERLIQUID_BUILDER_FILLS_SOURCE
+    builders = settings.discovery_hyperliquid_builder_fills_builders
+    if not builders:
+        raise DiscoverySourceUnavailableError("No wallet apps are configured for builder fills.")
+    async with HyperliquidBuilderFillsClient(settings) as client:
+        window = await read_builder_fills(
+            client,
+            builders=builders,
+            days=settings.discovery_hyperliquid_builder_fills_days,
+            fee_rate=float(settings.paper_copy_fee_rate),
+            today=datetime.now(UTC).date(),
+        )
+    if window is None:
+        raise DiscoverySourceUnavailableError("No builder fills files are published.")
+    matches = screen_builder_users(
+        window.users,
+        screen=BuilderFillsScreen(
+            min_active_days=settings.discovery_hyperliquid_builder_fills_min_active_days,
+            min_closing_fills=settings.discovery_hyperliquid_builder_fills_min_closing_fills,
+            min_net_pnl_usd=float(settings.discovery_hyperliquid_builder_fills_min_net_pnl_usd),
+        ),
+    )
+    candidates: list[DiscoveryCandidate] = []
+    skip_reasons: dict[str, int] = {}
+    for rank, (raw_address, user) in enumerate(matches, start=1):
+        try:
+            address = normalize_wallet_address(raw_address)
+        except ValueError:
+            add_count(skip_reasons, "invalid_address")
+            continue
+        net_pnl = Decimal(str(round(user.net_pnl_usd, 2)))
+        candidates.append(
+            DiscoveryCandidate(
+                wallet_address=address,
+                source=source,
+                source_rank=rank,
+                source_label=f"{user.app} user #{rank}",
+                source_cohort=user.app,
+                source_pnl=net_pnl,
+                raw_payload={
+                    "app": user.app,
+                    "activeDays": user.active_days,
+                    "closingFills": user.closing_fills,
+                    "volumeUsd": round(user.volume_usd, 2),
+                    "netPnlUsd": str(net_pnl),
+                },
+            )
+        )
+
+    return DiscoverySourceResult(
+        fetched=len(matches),
+        skipped=len(matches) - len(candidates),
+        skip_reasons=skip_reasons,
+        candidates=candidates,
+        metadata={
+            "provider": "hyperliquid",
+            "sourceType": "builder_fills",
+            "newestDay": window.newest_day.isoformat(),
+            "days": settings.discovery_hyperliquid_builder_fills_days,
+            # An app without a single file has a wrong address or has closed.
+            "filesByApp": window.files_by_app,
+            "fills": window.fills,
+            "users": len(window.users),
+            "matchedUsers": len(matches),
+            "maxNewPerRun": limit,
+        },
+        max_new=limit,
     )
 
 
@@ -2553,6 +2688,12 @@ async def backfill_discovery_candidates(
                 fetched = inserted = duplicate = 0
                 fills_fetched_at: datetime | None = None
                 equity_rejection = evaluate_candidate_equity(equity, settings=settings)
+                if candidate.account_value is None and equity.latest_total_value_usd is not None:
+                    # The prefilter could not judge the size of an unknown account.
+                    candidate.account_value = equity.latest_total_value_usd
+                    equity_rejection = equity_rejection or evaluate_account_value(
+                        candidate.account_value, settings=settings
+                    )
                 if equity_rejection is not None:
                     metrics = replace(
                         EMPTY_CANDIDATE_TRADE_METRICS,
@@ -3540,25 +3681,9 @@ def evaluate_discovery_candidate(
     if roi_decision is not None:
         return roi_decision
 
-    min_account_decision = evaluate_optional_min_decimal(
-        candidate.account_value,
-        settings.discovery_prefilter_min_account_value_usd,
-        missing_reason="missing_account_value",
-        low_reason="account_value_too_small",
-        accept_if_missing=settings.discovery_prefilter_accept_if_metrics_missing,
-    )
-    if min_account_decision is not None:
-        return min_account_decision
-
-    max_account_decision = evaluate_optional_max_decimal(
-        candidate.account_value,
-        settings.discovery_prefilter_max_account_value_usd,
-        missing_reason="missing_account_value",
-        high_reason="account_value_too_large",
-        accept_if_missing=settings.discovery_prefilter_accept_if_metrics_missing,
-    )
-    if max_account_decision is not None:
-        return max_account_decision
+    account_value_decision = evaluate_account_value(candidate.account_value, settings=settings)
+    if account_value_decision is not None:
+        return account_value_decision
 
     copy_score_decision = evaluate_optional_min_decimal(
         candidate.source_copy_score,
@@ -3571,6 +3696,24 @@ def evaluate_discovery_candidate(
         return copy_score_decision
 
     return PrefilterDecision(status="accepted")
+
+
+def evaluate_account_value(
+    value: Decimal | None, *, settings: Settings
+) -> PrefilterDecision | None:
+    return evaluate_optional_min_decimal(
+        value,
+        settings.discovery_prefilter_min_account_value_usd,
+        missing_reason="missing_account_value",
+        low_reason="account_value_too_small",
+        accept_if_missing=settings.discovery_prefilter_accept_if_metrics_missing,
+    ) or evaluate_optional_max_decimal(
+        value,
+        settings.discovery_prefilter_max_account_value_usd,
+        missing_reason="missing_account_value",
+        high_reason="account_value_too_large",
+        accept_if_missing=settings.discovery_prefilter_accept_if_metrics_missing,
+    )
 
 
 def evaluate_source_pnl(value: Decimal | None, *, settings: Settings) -> PrefilterDecision | None:

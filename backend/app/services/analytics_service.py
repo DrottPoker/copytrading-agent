@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -487,9 +487,23 @@ async def load_coin_performance(
     ]
 
 
+# Most wallets that leave the pool do so within days, so a source is judged by the
+# wallets that outlast this, not by how many it gets admitted.
+DURABLE_WALLET_DAYS = 7
+
+
 async def load_discovery_sources(session: AsyncSession) -> list[AnalyticsDiscoverySourceRow]:
     """The discovery funnel per candidate source, for the Overview and Discovery pages."""
 
+    # A readmitted wallet has a new candidate row, so the row describes its last stay.
+    admitted_at = DiscoveryWalletCandidate.last_backfilled_at
+    durable_at = admitted_at + timedelta(days=DURABLE_WALLET_DAYS)
+    in_pool_until = func.coalesce(WatchedWallet.archived_at, func.now())
+    admitted = and_(
+        DiscoveryWalletCandidate.status == "promoted",
+        WatchedWallet.address.is_not(None),
+    )
+    durable = func.count(DiscoveryWalletCandidate.id).filter(admitted, in_pool_until >= durable_at)
     rows = (
         (
             await session.execute(
@@ -511,15 +525,25 @@ async def load_discovery_sources(session: AsyncSession) -> list[AnalyticsDiscove
                     func.count(DiscoveryWalletCandidate.id)
                     .filter(DiscoveryWalletCandidate.backfill_status == "succeeded")
                     .label("backfill_succeeded"),
-                    func.avg(DiscoveryWalletCandidate.source_roi_pct).label("average_roi_pct"),
+                    durable.label("durable"),
+                    func.count(DiscoveryWalletCandidate.id)
+                    .filter(
+                        admitted,
+                        WatchedWallet.archived_at.is_(None),
+                        in_pool_until < durable_at,
+                    )
+                    .label("undecided"),
                     func.avg(DiscoveryWalletCandidate.source_account_value_usd).label(
                         "average_account_value_usd"
                     ),
                     func.max(DiscoveryWalletCandidate.last_seen_at).label("last_seen_at"),
                 )
+                .outerjoin(
+                    WatchedWallet,
+                    WatchedWallet.address == DiscoveryWalletCandidate.wallet_address,
+                )
                 .group_by(DiscoveryWalletCandidate.source)
-                .order_by(func.count(DiscoveryWalletCandidate.id).desc())
-                .limit(12)
+                .order_by(durable.desc(), DiscoveryWalletCandidate.source)
             )
         )
         .mappings()
@@ -534,7 +558,8 @@ async def load_discovery_sources(session: AsyncSession) -> list[AnalyticsDiscove
             rejected=int(row["rejected"] or 0),
             promoted=int(row["promoted"] or 0),
             backfill_succeeded=int(row["backfill_succeeded"] or 0),
-            average_roi_pct=decimal_or_none(row["average_roi_pct"]),
+            durable=int(row["durable"] or 0),
+            undecided=int(row["undecided"] or 0),
             average_account_value_usd=decimal_or_none(row["average_account_value_usd"]),
             last_seen_at=row["last_seen_at"],
         )

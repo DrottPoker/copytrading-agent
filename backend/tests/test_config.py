@@ -251,6 +251,32 @@ def test_discovery_config_screens_the_leaderboard_and_retries_rejections(
     assert settings.discovery_hyperliquid_screen_require_positive_week_pnl is True
 
 
+def test_discovery_config_reads_only_the_sources_that_give_lasting_wallets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_live_env_overrides(monkeypatch)
+    settings = Settings(_env_file=None, **load_app_config())
+
+    assert settings.discovery_default_sources == [
+        "hyperliquid_leaderboard_screen",
+        "hyperliquid_builder_fills",
+        "hyperliquid_vault_leaders_week",
+        "hyperliquid_vault_leaders",
+        "hyperdash_tagged",
+        "hyperdash_cohorts",
+        "hyperdash_cohorts_very_profitable",
+        "hyperdash_cohorts_extremely_profitable",
+        "hyperdash_copytrading",
+    ]
+    assert settings.discovery_hyperliquid_screen_min_all_time_to_month_pnl_ratio == Decimal("0.9")
+    assert len(settings.discovery_hyperliquid_builder_fills_builders) == 10
+    assert settings.discovery_hyperliquid_builder_fills_days == 30
+    assert settings.discovery_hyperliquid_builder_fills_min_net_pnl_usd == Decimal("1000")
+    assert settings.discovery_import_source_limits["hyperliquid_builder_fills"] == 300
+    # Read once a day: every fourth import, with room for a run that starts early.
+    assert settings.discovery_import_source_min_interval_hours == {"hyperliquid_builder_fills": 20}
+
+
 def test_leaderboard_screen_bounds_must_be_ordered() -> None:
     with pytest.raises(ValueError, match="discovery_hyperliquid_screen_min_month_roi"):
         Settings(

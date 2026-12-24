@@ -500,6 +500,12 @@ def test_leaderboard_screen_keeps_copyable_wallets_with_a_track_record() -> None
     assert [row["ethAddress"] for row in selected] == [MASTER_B, MASTER_A]
 
 
+def test_leaderboard_screen_keeps_a_wallet_whose_first_month_is_its_whole_history() -> None:
+    row = screen_row(MASTER_A, month_pnl="6000", all_time_pnl="6000")
+
+    assert screen_leaderboard_rows([row], screen=default_screen()) == [row]
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -514,8 +520,8 @@ def test_leaderboard_screen_keeps_copyable_wallets_with_a_track_record() -> None
         # A market maker: the month's volume is above 300 times the account.
         {"month_vlm": "20000000"},
         {"week_pnl": "-1"},
-        # One good month: the whole history is less than twice the month.
-        {"all_time_pnl": "9000"},
+        # An earlier loss: the whole history made less than the month.
+        {"all_time_pnl": "5000"},
     ],
 )
 def test_leaderboard_screen_rejects_rows_outside_a_threshold(overrides: dict[str, str]) -> None:
