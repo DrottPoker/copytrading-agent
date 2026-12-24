@@ -176,6 +176,7 @@ async def test_candidates_failing_the_equity_curve_never_fetch_fills(
 SMALL_WALLET = "0x" + "7" * 40
 UNIFIED_WALLET = "0x" + "8" * 40
 KNOWN_SIZE_WALLET = "0x" + "9" * 40
+NEW_WALLET = "0x" + "6" * 40
 
 
 def with_total_value(portfolio: list[Any], value: str) -> list[Any]:
@@ -197,9 +198,16 @@ async def test_account_size_is_judged_on_the_curve_when_the_source_gave_none(
     monkeypatch.setitem(PORTFOLIOS, SMALL_WALLET, with_total_value(healthy, "999"))
     monkeypatch.setitem(PORTFOLIOS, UNIFIED_WALLET, with_total_value(moved, "1500"))
     monkeypatch.setitem(PORTFOLIOS, KNOWN_SIZE_WALLET, with_total_value(healthy, "999"))
+    # Too short a history for a return, but the balance is still known.
+    monkeypatch.setitem(PORTFOLIOS, NEW_WALLET, curve([("500", "0"), ("510", "10")]))
     FakeHyperliquidClient.instances = []
     monkeypatch.setattr(discovery_service, "HyperliquidClient", FakeHyperliquidClient)
-    source_values = {SMALL_WALLET: None, UNIFIED_WALLET: None, KNOWN_SIZE_WALLET: Decimal("5000")}
+    source_values = {
+        SMALL_WALLET: None,
+        NEW_WALLET: None,
+        UNIFIED_WALLET: None,
+        KNOWN_SIZE_WALLET: Decimal("5000"),
+    }
     async with integration_sessionmaker() as session:
         session.add_all(
             [
@@ -233,6 +241,8 @@ async def test_account_size_is_judged_on_the_curve_when_the_source_gave_none(
     assert {user for user, _ in client.fill_requests} == {UNIFIED_WALLET, KNOWN_SIZE_WALLET}
     assert candidates[SMALL_WALLET].fail_reason == "account_value_too_small"
     assert candidates[SMALL_WALLET].account_value == Decimal("999.00")
+    assert candidates[NEW_WALLET].fail_reason == "account_value_too_small"
+    assert candidates[NEW_WALLET].account_value == Decimal("510.00")
     assert candidates[UNIFIED_WALLET].account_value == Decimal("1500.00")
     # The prefilter already judged the value the source gave.
     assert candidates[KNOWN_SIZE_WALLET].account_value == Decimal("5000")
