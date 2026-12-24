@@ -405,7 +405,10 @@ work.
 
 Maintenance worker responsibilities:
 
-- Run configured discovery imports every 6 hours by default.
+- Run configured discovery imports every 6 hours by default. A restart keeps
+  those times: `load_discovery_start_plan` finds the sources that no import has
+  tried within the interval and the candidates an interrupted run left behind, and
+  only those are processed at start.
 - Import candidates from the Hyperliquid leaderboard screen, wallet app fills,
   vault leaders, and Hyperdash. The leaderboard screen filters every leaderboard
   row locally and takes a capped number of new candidates per run. The wallet app

@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -459,6 +459,9 @@ async def store_subaccount_checks(
 
 # Upper bound for evaluating candidates earlier runs imported but never prefiltered.
 DISCOVERY_LEFTOVER_PREFILTER_LIMIT = 5000
+# A check takes minutes at most, so one that has run this long was cut off by a
+# restart or a cancellation.
+INTERRUPTED_BACKFILL_AFTER = timedelta(hours=1)
 
 # A candidate rejected on its equity curve before any fill was fetched.
 EMPTY_CANDIDATE_TRADE_METRICS = CandidateTradeMetrics(
@@ -535,6 +538,11 @@ async def run_discovery_import(
     use_lock: bool = True,
     operation_run_id: str | None = None,
 ) -> DiscoveryImportResponse:
+    """Import the named sources, or the default sources that are due without any.
+
+    An empty list reads no source and only finishes what earlier imports left behind.
+    """
+
     if use_lock:
         async with job_lock(session, key="discovery_import", ttl_seconds=12 * 60 * 60):
             return await run_discovery_import(
@@ -549,15 +557,14 @@ async def run_discovery_import(
 
     resolved_settings = settings or get_settings()
     resolved_run_id = operation_run_id or new_operation_run_id()
-    requested_sources = normalize_requested_sources(
-        sources or resolved_settings.discovery_default_sources
-    )
-    if not sources:
+    if sources is None:
         requested_sources = await load_due_sources(
             session,
-            sources=requested_sources,
+            sources=normalize_requested_sources(resolved_settings.discovery_default_sources),
             settings=resolved_settings,
         )
+    else:
+        requested_sources = normalize_requested_sources(sources) if sources else []
     requested_limit = limit or resolved_settings.discovery_import_limit
     payload = discovery_operation_payload(
         sources=requested_sources,
@@ -875,6 +882,53 @@ async def load_due_sources(
         if source not in last_runs
         or last_runs[source] <= now - timedelta(hours=intervals.get(source, 0))
     ]
+
+
+@dataclass(frozen=True)
+class DiscoveryStartPlan:
+    """What a starting worker does before it returns to the regular import times."""
+
+    sources: list[str]
+    unfinished_candidates: int
+    # When the next full import is due; None counts the interval from this start.
+    next_import_at: datetime | None
+
+
+async def load_discovery_start_plan(
+    session: AsyncSession,
+    *,
+    settings: Settings,
+) -> DiscoveryStartPlan:
+    """Read only the default sources that no import has tried within the interval.
+
+    A restart would otherwise read every source again, however recently it was read.
+    """
+
+    interval = timedelta(seconds=settings.discovery_import_interval_seconds)
+    sources = normalize_requested_sources(settings.discovery_default_sources)
+    result = await session.execute(
+        select(DiscoveryImportRun.source, func.max(DiscoveryImportRun.started_at))
+        .where(
+            DiscoveryImportRun.source.in_(sources),
+            DiscoveryImportRun.started_at > datetime.now(UTC) - interval,
+        )
+        .group_by(DiscoveryImportRun.source)
+    )
+    recent_runs = {source: started_at for source, started_at in result.all()}
+    due_sources = await load_due_sources(session, sources=sources, settings=settings)
+    unfinished = await session.scalar(
+        select(func.count()).where(
+            or_(
+                DiscoveryWalletCandidate.status == "discovered",
+                and_(DiscoveryWalletCandidate.status == "accepted", awaiting_backfill()),
+            )
+        )
+    )
+    return DiscoveryStartPlan(
+        sources=[source for source in due_sources if source not in recent_runs],
+        unfinished_candidates=int(unfinished or 0),
+        next_import_at=min(recent_runs.values()) + interval if recent_runs else None,
+    )
 
 
 async def _run_discovery_import(
@@ -2611,9 +2665,11 @@ async def backfill_discovery_candidates(
         DiscoveryWalletCandidate.status == "accepted",
     ]
     if retry_failed:
-        filters.append(DiscoveryWalletCandidate.backfill_status.in_(("not_started", "failed")))
+        filters.append(
+            or_(awaiting_backfill(), DiscoveryWalletCandidate.backfill_status == "failed")
+        )
     else:
-        filters.append(DiscoveryWalletCandidate.backfill_status == "not_started")
+        filters.append(awaiting_backfill())
     if source:
         filters.append(DiscoveryWalletCandidate.source == source)
     if run_ids is not None:
@@ -2865,11 +2921,23 @@ async def backfill_discovery_candidates(
     )
 
 
+def awaiting_backfill() -> ColumnElement[bool]:
+    """Candidates never checked, and those whose check was cut off."""
+
+    return or_(
+        DiscoveryWalletCandidate.backfill_status == "not_started",
+        and_(
+            DiscoveryWalletCandidate.backfill_status == "running",
+            DiscoveryWalletCandidate.updated_at < datetime.now(UTC) - INTERRUPTED_BACKFILL_AFTER,
+        ),
+    )
+
+
 async def count_unbackfilled_accepted_candidates(session: AsyncSession) -> int:
     value = await session.scalar(
         select(func.count()).where(
             DiscoveryWalletCandidate.status == "accepted",
-            DiscoveryWalletCandidate.backfill_status == "not_started",
+            awaiting_backfill(),
         )
     )
     return int(value or 0)
