@@ -763,7 +763,10 @@ class DiscoveryWalletCandidate(Base, TimestampMixin, UpdatedAtMixin):
         Text, nullable=False, server_default=text("'not_started'")
     )
     backfill_error: Mapped[str | None] = mapped_column(Text)
+    # The end of the fetched fill window, not the time of the backfill.
     last_backfilled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the wallet was last admitted to the pool.
+    promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     backfill_fetched_count: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0")
     )

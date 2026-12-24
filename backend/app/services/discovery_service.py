@@ -2965,9 +2965,11 @@ async def promote_backfilled_candidate_to_pool(
         if await readmit_archived_wallets(session, addresses=[candidate.wallet_address]):
             pool_action = "inserted"
 
+    now = datetime.now(UTC)
     candidate.status = "promoted"
     candidate.fail_reason = None
-    candidate.updated_at = datetime.now(UTC)
+    candidate.promoted_at = now
+    candidate.updated_at = now
     await mark_promoted_wallets_polled(session, [candidate], settings=settings)
     return pool_action
 
@@ -3117,6 +3119,7 @@ async def promote_discovery_candidates(
                 duplicate += 1
             candidate.status = "promoted"
             candidate.fail_reason = None
+            candidate.promoted_at = now
             candidate.updated_at = now
             items.append(
                 DiscoveryPromoteItem(

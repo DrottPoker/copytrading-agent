@@ -570,7 +570,8 @@ opening fill. The Discovery and Overview pages read
 `GET /analytics/discovery-sources` for exact per-source funnel counts. A wallet
 counts as durable for its source when `archived_at`, or now for a wallet still in
 the pool, is at least `DURABLE_WALLET_DAYS` after its candidate's
-`last_backfilled_at`, the moment it was admitted.
+`promoted_at`. That is the moment of admission, while `last_backfilled_at` is the
+end of the fetched fill window and can lie well before it.
 
 ## Data Stores
 

@@ -25,6 +25,7 @@ from app.services.discovery_service import (
     DiscoverySourceUnavailableError,
     backfill_discovery_candidates,
     load_candidate_trade_metrics,
+    promote_discovery_candidates,
     run_discovery_import,
 )
 from app.services.fill_import_service import import_address_fills
@@ -333,7 +334,9 @@ async def test_sources_are_judged_by_the_wallets_that_last_in_the_pool(
                     source=source,
                     status="promoted",
                     backfill_status="succeeded",
-                    last_backfilled_at=admitted_at,
+                    # A cut off backfill ends long before the admission.
+                    last_backfilled_at=admitted_at - timedelta(days=40),
+                    promoted_at=admitted_at,
                 )
             )
         # Rejected, and promoted but no longer known to the pool: neither lasted.
@@ -344,7 +347,7 @@ async def test_sources_are_judged_by_the_wallets_that_last_in_the_pool(
                     source="few",
                     status=status,
                     backfill_status="succeeded",
-                    last_backfilled_at=now - timedelta(days=30),
+                    promoted_at=now - timedelta(days=30) if status == "promoted" else None,
                 )
             )
         await session.commit()
@@ -356,6 +359,31 @@ async def test_sources_are_judged_by_the_wallets_that_last_in_the_pool(
         (row.source, row.backfill_succeeded, row.promoted, row.durable, row.undecided)
         for row in rows
     ] == [("few", 7, 6, 2, 1), ("many", 6, 6, 0, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_manual_promotion_starts_the_stay_in_the_pool(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=HEALTHY_WALLET,
+                source="test",
+                status="accepted",
+                backfill_status="succeeded",
+                last_backfilled_at=now - timedelta(days=30),
+            )
+        )
+        await session.commit()
+
+        await promote_discovery_candidates(
+            session, source=None, limit=10, require_backfill=True, settings=settings()
+        )
+        [row] = await load_discovery_sources(session)
+
+    assert (row.promoted, row.durable, row.undecided) == (1, 0, 1)
 
 
 class PagedFillClient:
@@ -670,6 +698,9 @@ async def test_a_promoted_candidate_continues_pool_import_from_its_backfill(
     assert result.pool_inserted == 1
     assert candidate is not None and wallet is not None
     assert candidate.status == "promoted"
+    assert candidate.promoted_at is not None
+    assert candidate.last_backfilled_at is not None
+    assert candidate.promoted_at >= candidate.last_backfilled_at
     # The backfill counts as the first pool poll, so the wallet is not due again yet.
     assert wallet.last_polled_at == candidate.last_backfilled_at
     assert wallet.last_seen_fill_at == datetime.fromtimestamp(latest_fill_ms / 1000, tz=UTC)

@@ -31,8 +31,10 @@ not by how many they get admitted.
   between sources.
 
 This adds the `lz4` package and changes a configuration file, so the automatic
-deployment holds the commit until it is deployed by hand. Scoring and copying are
-unchanged, so the engine version stays the same. No migration changes.
+deployment holds the commit until it is deployed by hand. A migration adds
+`promoted_at` to `discovery_wallet_candidates` and fills it for the wallets
+admitted so far. Scoring and copying are unchanged, so the engine version stays the
+same.
 
 ## 2026-12-23
 
