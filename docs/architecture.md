@@ -571,7 +571,9 @@ opening fill. The Discovery and Overview pages read
 counts as durable for its source when `archived_at`, or now for a wallet still in
 the pool, is at least `DURABLE_WALLET_DAYS` after its candidate's
 `promoted_at`. That is the moment of admission, while `last_backfilled_at` is the
-end of the fetched fill window and can lie well before it.
+end of the fetched fill window and can lie well before it. A wallet that returns
+from the archive, through discovery or by hand, starts a new stay with a new
+`promoted_at`, so archived time never counts.
 
 ## Data Stores
 

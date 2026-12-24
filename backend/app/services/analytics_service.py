@@ -495,7 +495,7 @@ DURABLE_WALLET_DAYS = 7
 async def load_discovery_sources(session: AsyncSession) -> list[AnalyticsDiscoverySourceRow]:
     """The discovery funnel per candidate source, for the Overview and Discovery pages."""
 
-    # A readmitted wallet has a new candidate row, so the row describes its last stay.
+    # Every return to the pool sets promoted_at again, so the row describes the last stay.
     durable_at = DiscoveryWalletCandidate.promoted_at + timedelta(days=DURABLE_WALLET_DAYS)
     in_pool_until = func.coalesce(WatchedWallet.archived_at, func.now())
     admitted = and_(

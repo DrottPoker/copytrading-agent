@@ -18,6 +18,7 @@ from app.db.models import (
     WatchedWallet,
 )
 from app.schemas.fill import WalletFillImportRequest
+from app.schemas.wallet import WalletUpdate
 from app.services import discovery_service
 from app.services.analytics_service import load_discovery_sources
 from app.services.discovery_service import (
@@ -36,6 +37,7 @@ from app.services.wallet_score_service import (
     cost_coverage_ratio,
     load_wallet_score_metrics,
 )
+from app.services.wallet_service import update_wallet
 
 pytestmark = pytest.mark.integration
 
@@ -384,6 +386,47 @@ async def test_a_manual_promotion_starts_the_stay_in_the_pool(
         [row] = await load_discovery_sources(session)
 
     assert (row.promoted, row.durable, row.undecided) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("archived_days_ago", "expected"),
+    [
+        pytest.param(39, (1, 0, 1), id="archived-time-does-not-count"),
+        pytest.param(None, (1, 1, 0), id="never-left-the-pool"),
+    ],
+)
+async def test_enabling_a_wallet_by_hand_restarts_its_stay_only_from_the_archive(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    archived_days_ago: int | None,
+    expected: tuple[int, int, int],
+) -> None:
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                DiscoveryWalletCandidate(
+                    wallet_address=HEALTHY_WALLET,
+                    source="test",
+                    status="promoted",
+                    backfill_status="succeeded",
+                    promoted_at=now - timedelta(days=40),
+                ),
+                WatchedWallet(
+                    address=HEALTHY_WALLET,
+                    enabled=False,
+                    archived_at=(
+                        now - timedelta(days=archived_days_ago) if archived_days_ago else None
+                    ),
+                ),
+            ]
+        )
+        await session.commit()
+
+        await update_wallet(session, HEALTHY_WALLET, WalletUpdate(enabled=True))
+        [row] = await load_discovery_sources(session)
+
+    assert (row.promoted, row.durable, row.undecided) == expected
 
 
 class PagedFillClient:
