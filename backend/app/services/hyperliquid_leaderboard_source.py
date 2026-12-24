@@ -113,7 +113,7 @@ def leaderboard_screen_month_roi(
         week = get_window(row, "week") or {}
         if decimal_value(week.get("pnl")) <= Decimal("0"):
             return None
-    # A month that outweighs the whole history is one good month, not a record.
+    # A month above the whole history earned back an earlier loss.
     all_time = get_window(row, "allTime") or {}
     if decimal_value(all_time.get("pnl")) < month_pnl * screen.min_all_time_to_month_pnl_ratio:
         return None

@@ -72,15 +72,22 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
   const funnel = discoverySources ?? [];
   const totals = funnel.reduce(
     (sum, row) => ({
-      accepted: sum.accepted + row.accepted,
-      backfilled: sum.backfilled + row.backfillSucceeded,
+      checked: sum.checked + row.backfillSucceeded,
+      durable: sum.durable + row.durable,
       promoted: sum.promoted + row.promoted,
       rejected: sum.rejected + row.rejected,
       total: sum.total + row.total,
+      undecided: sum.undecided + row.undecided,
     }),
-    { accepted: 0, backfilled: 0, promoted: 0, rejected: 0, total: 0 },
+    { checked: 0, durable: 0, promoted: 0, rejected: 0, total: 0, undecided: 0 },
   );
   const funnelBySource = new Map(funnel.map((row) => [row.source, row]));
+  // Sources in use first, then by the wallets that proved worth copying.
+  const sourceItems = [...sources.items].sort(
+    (left, right) =>
+      Number(right.enabled) - Number(left.enabled) ||
+      (funnelBySource.get(right.key)?.durable ?? 0) - (funnelBySource.get(left.key)?.durable ?? 0),
+  );
   const healthBySource = new Map((ops?.discoverySources ?? []).map((row) => [row.source, row]));
   const rejectReasons = countBy(rejected.items.map((candidate) => candidate.failReason ?? "unknown"));
   const rejectTotal = rejected.items.length;
@@ -93,7 +100,7 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
     <>
       <PageHeader
         title="Discovery"
-        description="Finds traders on public leaderboards, drops the ones we cannot copy, imports their trade history, and admits the good ones to the wallet pool."
+        description="Finds traders on public leaderboards and in wallet apps, drops the ones we cannot copy, imports their trade history, and admits the good ones to the wallet pool."
         actions={<RefreshControl updatedAt={new Date().toISOString()} />}
       />
 
@@ -101,21 +108,22 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
 
       <StatStrip className="lg:grid-cols-6">
         <Stat label="Candidates" value={formatInteger(totals.total)} sub={`from ${formatInteger(funnel.length)} sources`} />
-        <Stat
-          label="Passed the prefilter"
-          value={formatInteger(totals.accepted + totals.promoted)}
-          sub={totals.total > 0 ? `${formatPercent((totals.accepted + totals.promoted) / totals.total)} of candidates` : "-"}
-        />
         <Stat label="Rejected" value={formatInteger(totals.rejected)} sub="see the reasons below" />
         <Stat
-          label="History imported"
-          hint="Candidates whose trade history was downloaded to check their quality"
-          value={formatInteger(totals.backfilled)}
+          label="Checked"
+          hint="Candidates whose equity curve and trades were checked"
+          value={formatInteger(totals.checked)}
         />
         <Stat
           label="Admitted to the pool"
           tone={totals.promoted > 0 ? "positive" : "neutral"}
           value={formatInteger(totals.promoted)}
+        />
+        <Stat
+          label="Lasted 7 days"
+          hint="Admitted wallets that stayed in the pool for at least 7 days"
+          value={formatInteger(totals.durable)}
+          sub={`${shareOf(totals.durable, totals.promoted - totals.undecided)} of admitted, ${formatInteger(totals.undecided)} too new`}
         />
         <Stat
           label="Sources in use"
@@ -125,7 +133,7 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
       </StatStrip>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(20rem,1fr)]">
-        <Panel title="Sources" meta="where candidates come from and how many make it through">
+        <Panel title="Sources" meta="where candidates come from and how many last in the pool">
           {sources.items.length === 0 ? (
             <EmptyState title="No discovery sources configured" />
           ) : (
@@ -135,21 +143,27 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
                   <tr>
                     <th>Source</th>
                     <th>Health</th>
-                    <th className="num">Candidates</th>
-                    <th className="num">Passed</th>
-                    <th className="num">Admitted</th>
-                    <th className="num" title="Average ROI reported by the source">
-                      Avg ROI
+                    <th className="num" title="Candidates whose equity curve and trades were checked, of all it listed">
+                      Checked
+                    </th>
+                    <th className="num" title="Added to the pool, with the share of checked candidates">
+                      Admitted
+                    </th>
+                    <th
+                      className="num"
+                      title="Admitted wallets that stayed in the pool for at least 7 days, with the share of checked candidates. Wallets admitted since then are not counted yet."
+                    >
+                      Lasted 7 days
                     </th>
                     <th className="num">Avg account</th>
                     <th className="num">Last success</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sources.items.map((item) => {
+                  {sourceItems.map((item) => {
                     const row = funnelBySource.get(item.key);
                     const health = healthBySource.get(item.key);
-                    const passed = row ? row.accepted + row.promoted : 0;
+                    const checked = row?.backfillSucceeded ?? 0;
                     return (
                       <tr key={item.key}>
                         <td>
@@ -181,13 +195,21 @@ export default async function DiscoveryPage({ searchParams }: { searchParams?: P
                             <StatusDot tone="neutral" label="Not run yet" />
                           )}
                         </td>
-                        <td className="num">{formatInteger(row?.total ?? 0)}</td>
                         <td className="num">
-                          {formatInteger(passed)}
-                          <span className="sub">{row && row.total > 0 ? formatPercent(passed / row.total, { decimals: 0 }) : "-"}</span>
+                          {formatInteger(checked)}
+                          <span className="sub">of {formatInteger(row?.total ?? 0)}</span>
                         </td>
-                        <td className="num">{formatInteger(row?.promoted ?? 0)}</td>
-                        <td className="num text-fg-2">{formatPercentNumber(row?.averageRoiPct)}</td>
+                        <td className="num">
+                          {formatInteger(row?.promoted ?? 0)}
+                          <span className="sub">{shareOf(row?.promoted, checked)}</span>
+                        </td>
+                        <td className="num">
+                          {formatInteger(row?.durable ?? 0)}
+                          <span className="sub whitespace-nowrap">
+                            {shareOf(row?.durable, checked)}
+                            {row?.undecided ? `, ${formatInteger(row.undecided)} too new` : ""}
+                          </span>
+                        </td>
                         <td className="num text-fg-2">{formatUsd(row?.averageAccountValueUsd, { compact: true })}</td>
                         <td className="num text-fg-3">
                           <TimeAgo value={health?.lastSuccessAt ?? row?.lastSeenAt} />
@@ -472,6 +494,10 @@ function candidateTone(status: string): Tone {
     return "negative";
   }
   return "neutral";
+}
+
+function shareOf(count: number | undefined, total: number) {
+  return total > 0 ? formatPercent((count ?? 0) / total, { decimals: 1 }) : "-";
 }
 
 function countBy(values: string[]) {

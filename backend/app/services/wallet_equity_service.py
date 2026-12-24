@@ -59,6 +59,9 @@ class WalletEquityMetrics:
     max_drawdown_pct: Decimal | None = None
     average_account_value_usd: Decimal | None = None
     latest_account_value_usd: Decimal | None = None
+    # Spot included, whatever the basis: a unified account can show no perp value.
+    # Read by discovery and not stored.
+    latest_total_value_usd: Decimal | None = None
     point_count: int = 0
     error: str | None = None
 
@@ -200,6 +203,12 @@ def equity_metrics_from_portfolio(
             continue
         total_return, max_drawdown = compound_return_and_drawdown(returns)
         latest_points = week_points or month_points
+        total_month, total_week = PORTFOLIO_PERIODS["total"]
+        latest_total_points = (
+            portfolio_period_points(payload, total_week)
+            or portfolio_period_points(payload, total_month)
+            or latest_points
+        )
         return WalletEquityMetrics(
             status="ok",
             basis=basis,
@@ -212,6 +221,7 @@ def equity_metrics_from_portfolio(
                 / Decimal(len(funded_points))
             ).quantize(USD_QUANT),
             latest_account_value_usd=latest_points[-1].account_value_usd.quantize(USD_QUANT),
+            latest_total_value_usd=latest_total_points[-1].account_value_usd.quantize(USD_QUANT),
             point_count=len(funded_points),
         )
     return WalletEquityMetrics(

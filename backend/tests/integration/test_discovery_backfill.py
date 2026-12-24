@@ -18,12 +18,15 @@ from app.db.models import (
     WatchedWallet,
 )
 from app.schemas.fill import WalletFillImportRequest
+from app.schemas.wallet import WalletUpdate
 from app.services import discovery_service
+from app.services.analytics_service import load_discovery_sources
 from app.services.discovery_service import (
     DiscoverySourceResult,
     DiscoverySourceUnavailableError,
     backfill_discovery_candidates,
     load_candidate_trade_metrics,
+    promote_discovery_candidates,
     run_discovery_import,
 )
 from app.services.fill_import_service import import_address_fills
@@ -34,6 +37,7 @@ from app.services.wallet_score_service import (
     cost_coverage_ratio,
     load_wallet_score_metrics,
 )
+from app.services.wallet_service import update_wallet
 
 pytestmark = pytest.mark.integration
 
@@ -167,6 +171,262 @@ async def test_candidates_failing_the_equity_curve_never_fetch_fills(
     assert candidates[LOSING_WALLET].fail_reason == "equity_return_not_positive"
     # The healthy wallet passed the curve and was judged on its fills (none here).
     assert candidates[HEALTHY_WALLET].fail_reason == "no_perp_fills"
+
+
+SMALL_WALLET = "0x" + "7" * 40
+UNIFIED_WALLET = "0x" + "8" * 40
+KNOWN_SIZE_WALLET = "0x" + "9" * 40
+
+
+def with_total_value(portfolio: list[Any], value: str) -> list[Any]:
+    """Adds the latest value of the whole account, spot included."""
+
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    total = {"accountValueHistory": [[now_ms, value]], "pnlHistory": [[now_ms, "0"]], "vlm": "0"}
+    return [*portfolio, ["week", total]]
+
+
+@pytest.mark.asyncio
+async def test_account_size_is_judged_on_the_curve_when_the_source_gave_none(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    healthy = PORTFOLIOS[HEALTHY_WALLET]
+    # The unified account moved its collateral to spot, so its perp value is zero.
+    moved = curve([("2000", "0"), ("2050", "50"), ("2100", "100"), ("0", "100")])
+    monkeypatch.setitem(PORTFOLIOS, SMALL_WALLET, with_total_value(healthy, "999"))
+    monkeypatch.setitem(PORTFOLIOS, UNIFIED_WALLET, with_total_value(moved, "1500"))
+    monkeypatch.setitem(PORTFOLIOS, KNOWN_SIZE_WALLET, with_total_value(healthy, "999"))
+    FakeHyperliquidClient.instances = []
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", FakeHyperliquidClient)
+    source_values = {SMALL_WALLET: None, UNIFIED_WALLET: None, KNOWN_SIZE_WALLET: Decimal("5000")}
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                DiscoveryWalletCandidate(
+                    wallet_address=address,
+                    source="test",
+                    source_account_value_usd=value,
+                    status="accepted",
+                    backfill_status="not_started",
+                )
+                for address, value in source_values.items()
+            ]
+        )
+        await session.commit()
+
+        await backfill_discovery_candidates(
+            session,
+            source=None,
+            limit=10,
+            retry_failed=False,
+            settings=settings().model_copy(
+                update={"discovery_prefilter_min_account_value_usd": Decimal("1000")}
+            ),
+        )
+        candidates = {
+            candidate.wallet_address: candidate
+            for candidate in await session.scalars(select(DiscoveryWalletCandidate))
+        }
+
+    [client] = FakeHyperliquidClient.instances
+    assert {user for user, _ in client.fill_requests} == {UNIFIED_WALLET, KNOWN_SIZE_WALLET}
+    assert candidates[SMALL_WALLET].fail_reason == "account_value_too_small"
+    assert candidates[SMALL_WALLET].account_value == Decimal("999.00")
+    assert candidates[UNIFIED_WALLET].account_value == Decimal("1500.00")
+    # The prefilter already judged the value the source gave.
+    assert candidates[KNOWN_SIZE_WALLET].account_value == Decimal("5000")
+
+
+@pytest.mark.parametrize(
+    ("last_status", "hours_ago", "named", "read"),
+    [
+        ("succeeded", 19, False, False),
+        ("succeeded", 21, False, True),
+        # A failed read is tried again in the next import.
+        ("failed", 1, False, True),
+        # A run that names the source always reads it.
+        ("succeeded", 1, True, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_scheduled_import_waits_for_the_interval_of_a_source(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    last_status: str,
+    hours_ago: int,
+    named: bool,
+    read: bool,
+) -> None:
+    fetched: list[str] = []
+
+    async def fetch(source: str, **_: object) -> DiscoverySourceResult:
+        fetched.append(source)
+        return DiscoverySourceResult(
+            fetched=0, skipped=0, skip_reasons={}, candidates=[], metadata={}
+        )
+
+    monkeypatch.setattr(discovery_service, "fetch_discovery_source", fetch)
+    sources = ["hyperliquid_leaderboard_screen", "hyperliquid_builder_fills"]
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                DiscoveryImportRun(
+                    id=uuid4(),
+                    source=source,
+                    status=last_status,
+                    requested_limit=1,
+                    started_at=datetime.now(UTC) - timedelta(hours=hours_ago),
+                )
+                for source in sources
+            ]
+        )
+        await session.commit()
+
+        response = await run_discovery_import(
+            session,
+            sources=sources if named else None,
+            settings=settings().model_copy(
+                update={
+                    "discovery_default_sources": sources,
+                    "discovery_import_source_min_interval_hours": {"hyperliquid_builder_fills": 20},
+                }
+            ),
+        )
+
+    assert fetched == (sources if read else sources[:1])
+    assert response.requested_sources == fetched
+
+
+@pytest.mark.asyncio
+async def test_sources_are_judged_by_the_wallets_that_last_in_the_pool(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    # Source, days since admission, days in the pool (None: still there).
+    stays: list[tuple[str, int, int | None]] = [
+        ("few", 30, 8),
+        ("few", 30, 6),
+        ("few", 8, None),
+        ("few", 2, None),
+        ("few", 2, 1),
+        ("many", 30, 1),
+        ("many", 30, 2),
+        ("many", 30, 3),
+        ("many", 30, 4),
+        ("many", 30, 5),
+        ("many", 30, 6),
+    ]
+    async with integration_sessionmaker() as session:
+        for index, (source, admitted_days_ago, days_in_pool) in enumerate(stays):
+            address = f"0x{index:040x}"
+            admitted_at = now - timedelta(days=admitted_days_ago)
+            session.add(
+                WatchedWallet(
+                    address=address,
+                    label=address,
+                    archived_at=(
+                        None if days_in_pool is None else admitted_at + timedelta(days=days_in_pool)
+                    ),
+                )
+            )
+            session.add(
+                DiscoveryWalletCandidate(
+                    wallet_address=address,
+                    source=source,
+                    status="promoted",
+                    backfill_status="succeeded",
+                    # A cut off backfill ends long before the admission.
+                    last_backfilled_at=admitted_at - timedelta(days=40),
+                    promoted_at=admitted_at,
+                )
+            )
+        # Rejected, and promoted but no longer known to the pool: neither lasted.
+        for index, status in enumerate(("rejected", "promoted"), start=100):
+            session.add(
+                DiscoveryWalletCandidate(
+                    wallet_address=f"0x{index:040x}",
+                    source="few",
+                    status=status,
+                    backfill_status="succeeded",
+                    promoted_at=now - timedelta(days=30) if status == "promoted" else None,
+                )
+            )
+        await session.commit()
+
+        rows = await load_discovery_sources(session)
+
+    # The source with fewer admitted wallets comes first, because more of them lasted.
+    assert [
+        (row.source, row.backfill_succeeded, row.promoted, row.durable, row.undecided)
+        for row in rows
+    ] == [("few", 7, 6, 2, 1), ("many", 6, 6, 0, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_manual_promotion_starts_the_stay_in_the_pool(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=HEALTHY_WALLET,
+                source="test",
+                status="accepted",
+                backfill_status="succeeded",
+                last_backfilled_at=now - timedelta(days=30),
+            )
+        )
+        await session.commit()
+
+        await promote_discovery_candidates(
+            session, source=None, limit=10, require_backfill=True, settings=settings()
+        )
+        [row] = await load_discovery_sources(session)
+
+    assert (row.promoted, row.durable, row.undecided) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("archived_days_ago", "expected"),
+    [
+        pytest.param(39, (1, 0, 1), id="archived-time-does-not-count"),
+        pytest.param(None, (1, 1, 0), id="never-left-the-pool"),
+    ],
+)
+async def test_enabling_a_wallet_by_hand_restarts_its_stay_only_from_the_archive(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    archived_days_ago: int | None,
+    expected: tuple[int, int, int],
+) -> None:
+    now = datetime.now(UTC)
+    async with integration_sessionmaker() as session:
+        session.add_all(
+            [
+                DiscoveryWalletCandidate(
+                    wallet_address=HEALTHY_WALLET,
+                    source="test",
+                    status="promoted",
+                    backfill_status="succeeded",
+                    promoted_at=now - timedelta(days=40),
+                ),
+                WatchedWallet(
+                    address=HEALTHY_WALLET,
+                    enabled=False,
+                    archived_at=(
+                        now - timedelta(days=archived_days_ago) if archived_days_ago else None
+                    ),
+                ),
+            ]
+        )
+        await session.commit()
+
+        await update_wallet(session, HEALTHY_WALLET, WalletUpdate(enabled=True))
+        [row] = await load_discovery_sources(session)
+
+    assert (row.promoted, row.durable, row.undecided) == expected
 
 
 class PagedFillClient:
@@ -481,6 +741,9 @@ async def test_a_promoted_candidate_continues_pool_import_from_its_backfill(
     assert result.pool_inserted == 1
     assert candidate is not None and wallet is not None
     assert candidate.status == "promoted"
+    assert candidate.promoted_at is not None
+    assert candidate.last_backfilled_at is not None
+    assert candidate.promoted_at >= candidate.last_backfilled_at
     # The backfill counts as the first pool poll, so the wallet is not due again yet.
     assert wallet.last_polled_at == candidate.last_backfilled_at
     assert wallet.last_seen_fill_at == datetime.fromtimestamp(latest_fill_ms / 1000, tz=UTC)

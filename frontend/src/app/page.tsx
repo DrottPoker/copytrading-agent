@@ -351,7 +351,7 @@ function Pipeline({
 }) {
   const steps = [
     {
-      detail: `from ${pluralize(sourceCount, "leaderboard source")}`,
+      detail: `from ${pluralize(sourceCount, "source")}`,
       href: "/discovery",
       icon: Radar,
       label: "Discovered",
