@@ -203,8 +203,12 @@ class AnalyticsDiscoverySourceRow(CamelModel):
     accepted: int
     rejected: int
     promoted: int
+    # Candidates whose equity curve and trades were checked.
     backfill_succeeded: int
-    average_roi_pct: Decimal | None = None
+    # Admitted wallets that stayed in the pool for at least DURABLE_WALLET_DAYS.
+    durable: int
+    # Admitted wallets still in the pool, but for fewer days than that.
+    undecided: int
     average_account_value_usd: Decimal | None = None
     last_seen_at: datetime | None = None
 

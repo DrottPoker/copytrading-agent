@@ -121,6 +121,21 @@ def test_short_or_unfunded_history_is_insufficient() -> None:
     assert metrics(unfunded).status == "insufficient"
 
 
+def test_latest_total_value_is_known_without_enough_history() -> None:
+    short = daily([("1000", "0"), ("1010", "10")])
+    total = daily([("4000", "0"), ("4010", "10")])
+
+    # Spot included when the payload has it, else the perp value.
+    both = metrics([["perpMonth", period(short)], ["month", period(total)]])
+    perp_only = metrics([["perpMonth", period(short)]])
+    empty = metrics([])
+
+    assert {both.status, perp_only.status, empty.status} == {"insufficient"}
+    assert both.latest_total_value_usd == Decimal("4010.00")
+    assert perp_only.latest_total_value_usd == Decimal("1010.00")
+    assert empty.latest_total_value_usd is None
+
+
 def test_week_history_replaces_the_month_tail_for_finer_drawdown() -> None:
     month_points = daily([("1000", "0"), ("1000", "0"), ("1000", "0"), ("1000", "0")])
     week_start = START_MS + 2 * DAY_MS

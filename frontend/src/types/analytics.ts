@@ -188,7 +188,10 @@ export type AnalyticsDiscoverySourceRow = {
   rejected: number;
   promoted: number;
   backfillSucceeded: number;
-  averageRoiPct: string | null;
+  /** Admitted wallets that stayed in the pool for at least 7 days. */
+  durable: number;
+  /** Admitted wallets still in the pool, but for fewer than 7 days. */
+  undecided: number;
   averageAccountValueUsd: string | null;
   lastSeenAt: string | null;
 };

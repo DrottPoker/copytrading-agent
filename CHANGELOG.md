@@ -4,6 +4,38 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-24
+
+### Discovery reads the sources that give lasting wallets
+
+Sources are now judged by the wallets that stay in the pool for at least 7 days,
+not by how many they get admitted.
+
+- New source `hyperliquid_builder_fills`: users of ten wallet apps, from the files
+  of routed fills that Hyperliquid publishes each day. On 24 December it read
+  8 million fills of 138,644 users and found 1,369 matches, 1,226 of them never
+  seen before. Of a sample of 201 matches 19 passed the equity checks and the
+  account size limit, and 11 the trade checks as well.
+- The leaderboard screen asks for an all-time PnL of 0.9 times the month PnL
+  instead of twice, so wallets with a short history are checked too.
+- The 1D, 7D, and 30D leaderboards and the five HyperTracker sources are off by
+  default. They took 3,701 of 8,288 candidate checks and gave 10 of 223 lasting
+  wallets. They can still be imported by hand.
+- A candidate whose source gives no account value is held to the account size
+  limits with the value from its equity curve.
+- `import.source_min_interval_hours` is the least time between two scheduled reads
+  of a source, 20 hours for the wallet apps.
+- The Discovery page shows checked, admitted, and lasting wallets per source, best
+  first. `GET /analytics/discovery-sources` returns every source instead of twelve,
+  with `durable` and `undecided` in place of the average ROI, whose unit differed
+  between sources.
+
+This adds the `lz4` package and changes a configuration file, so the automatic
+deployment holds the commit until it is deployed by hand. A migration adds
+`promoted_at` to `discovery_wallet_candidates` and fills it for the wallets
+admitted so far. Scoring and copying are unchanged, so the engine version stays the
+same.
+
 ## 2026-12-23
 
 ### Ranking test in the strategy replay

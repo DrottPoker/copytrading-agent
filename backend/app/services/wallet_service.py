@@ -1,8 +1,8 @@
-from sqlalchemy import ColumnElement, func, or_, select, text
+from sqlalchemy import ColumnElement, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import WalletScore, WatchedWallet
+from app.db.models import DiscoveryWalletCandidate, WalletScore, WatchedWallet
 from app.schemas.wallet import WalletCreate, WalletOverview, WalletUpdate, normalize_wallet_address
 from app.services.realtime_subscription_state_service import (
     load_realtime_subscription_state,
@@ -176,12 +176,27 @@ async def update_wallet(
         setattr(wallet, key, value)
     if updates.get("enabled") is True:
         # Re-enabling an archived wallet returns it to the pool.
+        if wallet.archived_at is not None:
+            await restart_pool_stay(session, wallet.address)
         wallet.archived_at = None
         wallet.archive_reason = None
 
     await session.commit()
     await session.refresh(wallet)
     return wallet
+
+
+async def restart_pool_stay(session: AsyncSession, address: str) -> None:
+    """Count the stay in the pool from now, so archived time never counts toward it."""
+
+    await session.execute(
+        update(DiscoveryWalletCandidate)
+        .where(
+            DiscoveryWalletCandidate.wallet_address == address,
+            DiscoveryWalletCandidate.status == "promoted",
+        )
+        .values(promoted_at=func.now())
+    )
 
 
 async def delete_wallet(session: AsyncSession, address: str) -> None:

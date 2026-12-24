@@ -2,17 +2,10 @@
   "enabled": true,
   "sources": {
     "default": [
-      "hyperliquid_leaderboard_day",
-      "hyperliquid_leaderboard_week",
-      "hyperliquid_leaderboard_month",
       "hyperliquid_leaderboard_screen",
+      "hyperliquid_builder_fills",
       "hyperliquid_vault_leaders_week",
       "hyperliquid_vault_leaders",
-      "hypertracker_money_printer",
-      "hypertracker_smart_money",
-      "hypertracker_grinder",
-      "hypertracker_humble_earner",
-      "hypertracker_avg_daily_perp_pnl",
       "hyperdash_tagged",
       "hyperdash_cohorts",
       "hyperdash_cohorts_very_profitable",
@@ -31,8 +24,27 @@
         "max_month_roi": 1.5,
         "min_month_turnover": 3,
         "max_month_turnover": 300,
-        "min_all_time_to_month_pnl_ratio": 2,
+        "min_all_time_to_month_pnl_ratio": 0.9,
         "require_positive_week_pnl": true
+      },
+      "builder_fills": {
+        "url": null,
+        "builders": {
+          "Phantom": "0xb84168cf3be63c6b8dad05ff5d755e97432ff80b",
+          "Fomo": "0x2a2b6b093a9813fbd8cddae800c3d17d46460d17",
+          "Pump.fun": "0x95985ed24b5d1047cd09c380c7d9cb7d6f2c22ae",
+          "Trust Wallet": "0x5af1b5f44207784dcb850bbb4143c5dcd1885f71",
+          "MetaMask": "0xe95a5e31904e005066614247d309e00d8ad753aa",
+          "CoinDCX": "0x7cc0fd2b76835ab96aa4a3501a9f65e75677e781",
+          "Rabby": "0xad9be64fd7a35d99a138b87cb212baefbcdcf045",
+          "Liquid": "0x6d4e7f472e6a491b98cbeed327417e310ae8ce48",
+          "Coinbase Wallet": "0x5aafc1f252d544f744d17a4e734afd6efc47ede4",
+          "Axiom": "0x1cc34f6af34653c515b47a83e1de70ba9b0cda1f"
+        },
+        "days": 30,
+        "min_active_days": 8,
+        "min_closing_fills": 20,
+        "min_net_pnl_usd": 1000
       }
     },
     "hyperdash": {
@@ -52,9 +64,13 @@
     "limit": 100,
     "source_limits": {
       "hyperliquid_leaderboard_screen": 150,
+      "hyperliquid_builder_fills": 300,
       "hyperdash_cohorts": 300,
       "hyperdash_cohorts_very_profitable": 300,
       "hyperdash_cohorts_extremely_profitable": 300
+    },
+    "source_min_interval_hours": {
+      "hyperliquid_builder_fills": 20
     },
     "retry_rejected_after_days": 14,
     "interval_seconds": 21600,

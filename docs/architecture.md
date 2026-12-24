@@ -406,10 +406,14 @@ work.
 Maintenance worker responsibilities:
 
 - Run configured discovery imports every 6 hours by default.
-- Import candidates from Hyperliquid leaderboard, HyperTracker segment,
-  HyperTracker leaderboard, and Hyperdash discovery sources. The leaderboard
-  screen source filters every leaderboard row locally and takes a capped number
-  of new candidates per run. A rejected candidate that a source lists again is
+- Import candidates from the Hyperliquid leaderboard screen, wallet app fills,
+  vault leaders, and Hyperdash. The leaderboard screen filters every leaderboard
+  row locally and takes a capped number of new candidates per run. The wallet app
+  source does the same with the users in Hyperliquid's published builder fills.
+  It holds one day of files in memory at a time and parses them in a thread, so
+  the other jobs of the worker keep running, and
+  `import.source_min_interval_hours` keeps scheduled imports from reading it more
+  than about once a day. A rejected candidate that a source lists again is
   evaluated again after `import.retry_rejected_after_days`.
 - Fetch each source once per run: the leaderboard windows share one
   leaderboard download and one subaccount lookup per master, both vault sources
@@ -563,7 +567,13 @@ counts as a skipped entry or exit. `paper_analytics_service.py` builds the paper
 sections; its round trips come from the same reconstruction as the Trading
 page, and the capture rate matches each source trade to the paper rows of its
 opening fill. The Discovery and Overview pages read
-`GET /analytics/discovery-sources` for exact per-source funnel counts.
+`GET /analytics/discovery-sources` for exact per-source funnel counts. A wallet
+counts as durable for its source when `archived_at`, or now for a wallet still in
+the pool, is at least `DURABLE_WALLET_DAYS` after its candidate's
+`promoted_at`. That is the moment of admission, while `last_backfilled_at` is the
+end of the fetched fill window and can lie well before it. A wallet that returns
+from the archive, through discovery or by hand, starts a new stay with a new
+`promoted_at`, so archived time never counts.
 
 ## Data Stores
 
@@ -1284,12 +1294,12 @@ sequenceDiagram
   participant DB as Postgres
   participant Redis as Redis
 
-  Worker->>Stats: Fetch leaderboard, vault, HyperTracker, and Hyperdash discovery sources
+  Worker->>Stats: Fetch leaderboard, builder fills, vault, and Hyperdash discovery sources
   Stats-->>Worker: source candidates
   Worker->>DB: upsert discovery candidates with dedupe
   Worker->>DB: run source-metric prefilter
   Worker->>HL: portfolio for each accepted candidate
-  Worker->>DB: reject on equity drawdown or return before any fill is fetched
+  Worker->>DB: reject on equity drawdown, return, or unknown account size before any fill is fetched
   Worker->>HL: userFillsByTime for candidates that pass the equity checks
   HL-->>Worker: recent perp fills
   Worker->>DB: insert fills, reconstruct source trades, and run the trade checks

@@ -274,7 +274,12 @@ What it does:
   without a fill in 24 hours, and the wallets without current drawdown data. A
   quiet wallet is not a failed poll.
 - The discovery funnel by source is on the Discovery and Overview pages, which
-  read it from `GET /analytics/discovery-sources`.
+  read it from `GET /analytics/discovery-sources`. The Discovery page lists the
+  sources in use first, by the wallets that lasted: admitted wallets that stayed
+  in the pool for at least 7 days, also as a share of the candidates checked.
+  Wallets admitted more recently and still in the pool are shown as too new. Most
+  wallets that leave the pool do so within days, so admissions alone say little
+  about a source.
 - Refreshes automatically every 30 seconds while the browser tab is visible.
 
 ### Wallet Pool Management
@@ -367,23 +372,42 @@ What it does:
   `sources.hyperliquid.screen` when its account value is 5,000 to 2,000,000
   USD, its month PnL is at least 1,000 USD with a month ROI of 5% to 150%, its
   week PnL is positive, its month volume is 3 to 300 times its account value,
-  and its all-time PnL is at least twice its month PnL. The screen uses only
+  and its all-time PnL is at least 0.9 times its month PnL. The last rule lets a
+  wallet in whose good month is its whole history, but not one whose month only
+  earned back an earlier loss. The screen uses only
   the download, so it spends no Hyperliquid request budget. Matches are ranked
   by month ROI. The source returns all of them and the import takes at most
   its limit of new candidates per run (150 by default), reported as
   `over_new_candidate_limit` for the rest, so later runs work through the
   list. It does not expand subaccounts.
+- `hyperliquid_builder_fills` finds users of wallet apps such as Phantom and
+  MetaMask, most of whom are too small or too new for the leaderboard.
+  Hyperliquid publishes each app's routed fills as one file per day, a day or
+  more afterwards. The source reads the newest 30 published days of the apps in
+  `sources.hyperliquid.builder_fills.builders` and keeps users with fills on at
+  least 8 days, at least 20 closing fills, and at least 1,000 USD of realized
+  PnL after the app's fee and an estimated exchange fee. It counts perps only,
+  and only what went through those apps. Users whose profit is large compared
+  with their average trade come first, since a profit smaller than one trade is
+  mostly a large leveraged bet. Like the screen it returns every match and the
+  import takes at most its limit of new ones per run (300 by default). The files
+  come from Hyperliquid's statistics site and spend no request budget. Each run's
+  metadata reports `filesByApp`: an app with 0 files has a wrong address or has
+  closed.
+- `import.source_min_interval_hours` sets the least time between two scheduled
+  reads of a source. The wallet app files are about 310 MB and change once a day,
+  so they are read again after 20 hours. A failed read is tried again in the next
+  import, and an import started for named sources always reads them.
 - `import.source_limits` overrides `import.limit` per source. The defaults
   read 300 rows from each Hyperdash profitable cohort, which page 100 rows at
   a time. A limit passed to the import endpoint applies to every source.
-- Defaults to Hyperliquid 1D, 7D, and 30D leaderboard discovery, the
-  leaderboard screen, Hyperliquid 7D and 30D vault leaders, leaderboard
-  subaccounts of the windowed sources, HyperTracker PnL
-  segments, HyperTracker avg daily perp PnL leaderboard, and configured
-  Hyperdash profitable cohorts.
-  All-time leaderboard discovery remains available manually, but is not enabled
-  by default because current activity is more useful for copy trading.
-- Imports leaderboard subaccounts as candidates by default.
+- Defaults to the leaderboard screen, the wallet apps, Hyperliquid 7D and 30D
+  vault leaders, and the configured Hyperdash groups and cohorts.
+- The 1D, 7D, 30D, and all-time leaderboards and the HyperTracker sources can be
+  imported by hand but are off by default. Until December 2026 the three windowed
+  leaderboards and HyperTracker took 45% of all candidate checks and gave 10 of
+  the 223 wallets that stayed in the pool for 7 days.
+- The windowed leaderboard sources also import the subaccounts of their wallets.
 - The leaderboard windows share one leaderboard download per discovery run, and
   both vault sources share one vault list. Each master's subaccounts are looked
   up once per run, even when several windows list it. A master whose
@@ -409,10 +433,10 @@ What it does:
   `discovery_hyperdash_*_url` config values before use.
 - Imports Hyperdash profitable, very profitable, and extremely profitable
   cohorts by default.
-- Imports public HyperTracker segment wallet snapshots for Money Printer,
+- Can import public HyperTracker segment wallet snapshots for Money Printer,
   Smart Money, Grinder, and Humble Earner from the configured
   `discovery_hypertracker_static_base_url`.
-- Imports the public HyperTracker avg daily perp PnL leaderboard from the same
+- Can import the public HyperTracker avg daily perp PnL leaderboard from the same
   static base URL.
 - Runs a configurable source-metadata prefilter after import by default.
 - Keeps discovery tunables in organized `backend/config/discovery.json` sections:
@@ -438,6 +462,11 @@ What it does:
   (on by default) a curve without a positive return rejects it with
   `equity_return_not_positive`, both without fetching fills. Without readable
   equity history these checks are skipped and the trade checks decide.
+- A source that gives no account value, such as the wallet apps, leaves the
+  prefilter nothing to judge. The candidate's latest total account value, spot
+  included, is then read from the same curve, stored on the candidate, and held
+  to the prefilter's limits (`account_value_too_small` below 1,000 USD). This
+  holds also when the history is too short for the drawdown and return checks.
 - The trade checks measure a candidate the way the score does: on the trades of
   the scoring window (`window.days` in `scoring.json`, 60 days), although the
   backfill fetches 90 days. The longer history gives a trade that was opened
