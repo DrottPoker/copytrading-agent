@@ -41,7 +41,7 @@ from app.services.copy_signal_service import (
     warm_source_state_cache,
 )
 from app.services.copy_types import CopyAllocationCache, CopyBatchResult
-from app.services.discovery_service import run_discovery_import
+from app.services.discovery_service import load_discovery_start_plan, run_discovery_import
 from app.services.exit_watch_service import (
     ExitFillCatchUp,
     ExitTrigger,
@@ -1271,66 +1271,98 @@ async def run_discovery_import_loop(
     interval_seconds: int,
     run_on_start: bool,
 ) -> None:
-    if not run_on_start:
-        await sleep_until_stop(stop_event, interval_seconds)
+    wait_seconds: float = interval_seconds
+    if run_on_start:
+        async with sessionmaker() as session:
+            plan = await load_discovery_start_plan(session, settings=settings)
+        logger.info(
+            "discovery start sources=%s unfinished_candidates=%s next_import_at=%s",
+            ",".join(plan.sources) or "none",
+            plan.unfinished_candidates,
+            plan.next_import_at,
+        )
+        if plan.sources or plan.unfinished_candidates:
+            await run_discovery_import_once(
+                sessionmaker=sessionmaker,
+                redis=redis,
+                settings=settings,
+                sources=plan.sources,
+            )
+        if plan.next_import_at is not None:
+            wait_seconds = max(0.0, (plan.next_import_at - datetime.now(UTC)).total_seconds())
 
+    await sleep_until_stop(stop_event, wait_seconds)
     while not stop_event.is_set():
-        try:
-            async with sessionmaker() as session:
-                result = await run_discovery_import(session, settings=settings)
-            logger.info(
-                "discovery import completed sources=%s fetched=%s candidates=%s "
-                "inserted=%s skipped=%s failed_sources=%s backfilled=%s pool_inserted=%s",
-                ",".join(result.requested_sources),
-                result.fetched,
-                result.candidate_count,
-                result.inserted,
-                result.skipped,
-                result.failed_sources,
-                result.backfill.backfilled if result.backfill else 0,
-                result.backfill.pool_inserted if result.backfill else 0,
-            )
-            await publish_event(
-                redis,
-                event_type="discovery_import",
-                channel="events:system",
-                message=(
-                    "Discovery import completed: "
-                    f"{result.candidate_count} candidates, {result.inserted} inserted, "
-                    f"{result.backfill.pool_inserted if result.backfill else 0} added to pool."
-                ),
-                payload={
-                    "sources": result.requested_sources,
-                    "fetched": result.fetched,
-                    "candidateCount": result.candidate_count,
-                    "inserted": result.inserted,
-                    "updated": result.updated,
-                    "skipped": result.skipped,
-                    "failedSources": result.failed_sources,
-                    "prefilterAccepted": result.prefilter.accepted if result.prefilter else 0,
-                    "prefilterRejected": result.prefilter.rejected if result.prefilter else 0,
-                    "backfilled": result.backfill.backfilled if result.backfill else 0,
-                    "poolInserted": result.backfill.pool_inserted if result.backfill else 0,
-                    "poolDuplicate": result.backfill.pool_duplicate if result.backfill else 0,
-                    "backfillFailed": result.backfill.failed if result.backfill else 0,
-                    "limit": result.limit,
-                },
-            )
-        except OperationCanceledError:
-            logger.info("discovery import canceled at a safe checkpoint")
-        except JobLockAlreadyHeldError as exc:
-            logger.info("discovery import skipped: %s", exc)
-        except Exception as exc:
-            logger.exception("discovery import failed")
-            await publish_event(
-                redis,
-                event_type="discovery_import_error",
-                channel="events:system",
-                message="Discovery import failed.",
-                payload={"error": str(exc)},
-            )
-
+        await run_discovery_import_once(
+            sessionmaker=sessionmaker,
+            redis=redis,
+            settings=settings,
+            sources=None,
+        )
         await sleep_until_stop(stop_event, interval_seconds)
+
+
+async def run_discovery_import_once(
+    *,
+    sessionmaker: Any,
+    redis: Any,
+    settings: Any,
+    sources: list[str] | None,
+) -> None:
+    try:
+        async with sessionmaker() as session:
+            result = await run_discovery_import(session, sources=sources, settings=settings)
+        logger.info(
+            "discovery import completed sources=%s fetched=%s candidates=%s "
+            "inserted=%s skipped=%s failed_sources=%s backfilled=%s pool_inserted=%s",
+            ",".join(result.requested_sources),
+            result.fetched,
+            result.candidate_count,
+            result.inserted,
+            result.skipped,
+            result.failed_sources,
+            result.backfill.backfilled if result.backfill else 0,
+            result.backfill.pool_inserted if result.backfill else 0,
+        )
+        await publish_event(
+            redis,
+            event_type="discovery_import",
+            channel="events:system",
+            message=(
+                "Discovery import completed: "
+                f"{result.candidate_count} candidates, {result.inserted} inserted, "
+                f"{result.backfill.pool_inserted if result.backfill else 0} added to pool."
+            ),
+            payload={
+                "sources": result.requested_sources,
+                "fetched": result.fetched,
+                "candidateCount": result.candidate_count,
+                "inserted": result.inserted,
+                "updated": result.updated,
+                "skipped": result.skipped,
+                "failedSources": result.failed_sources,
+                "prefilterAccepted": result.prefilter.accepted if result.prefilter else 0,
+                "prefilterRejected": result.prefilter.rejected if result.prefilter else 0,
+                "backfilled": result.backfill.backfilled if result.backfill else 0,
+                "poolInserted": result.backfill.pool_inserted if result.backfill else 0,
+                "poolDuplicate": result.backfill.pool_duplicate if result.backfill else 0,
+                "backfillFailed": result.backfill.failed if result.backfill else 0,
+                "limit": result.limit,
+            },
+        )
+    except OperationCanceledError:
+        logger.info("discovery import canceled at a safe checkpoint")
+    except JobLockAlreadyHeldError as exc:
+        logger.info("discovery import skipped: %s", exc)
+    except Exception as exc:
+        logger.exception("discovery import failed")
+        await publish_event(
+            redis,
+            event_type="discovery_import_error",
+            channel="events:system",
+            message="Discovery import failed.",
+            payload={"error": str(exc)},
+        )
 
 
 async def run_pool_fill_import_loop(

@@ -501,7 +501,13 @@ What it does:
   for example after a deploy, a worker restart, or a rate-limit pause: imported
   candidates that were never prefiltered are evaluated, and every accepted
   candidate without fills is backfilled. Later imports skip existing
-  candidates, so these would otherwise never be processed.
+  candidates, so these would otherwise never be processed. A candidate left in
+  backfill status `running` counts as interrupted after an hour.
+- A restarted worker does not read every source again. With
+  `import.run_on_worker_start` it reads at once only the default sources that no
+  import has tried within `import.interval_seconds` (6 hours), finishes what an
+  interrupted run left behind, and runs the next full import at its regular time.
+  A source that failed recently waits for that import too.
 - An archived wallet that appears in a discovery source is skipped with
   `archived_cooldown` for 30 days after archiving. After that it is evaluated
   again from scratch and readmitted to the pool if it passes. If it is rejected
