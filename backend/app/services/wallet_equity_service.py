@@ -60,7 +60,7 @@ class WalletEquityMetrics:
     average_account_value_usd: Decimal | None = None
     latest_account_value_usd: Decimal | None = None
     # Spot included, whatever the basis: a unified account can show no perp value.
-    # Read by discovery and not stored.
+    # Also set when the history is insufficient. Read by discovery and not stored.
     latest_total_value_usd: Decimal | None = None
     point_count: int = 0
     error: str | None = None
@@ -203,12 +203,6 @@ def equity_metrics_from_portfolio(
             continue
         total_return, max_drawdown = compound_return_and_drawdown(returns)
         latest_points = week_points or month_points
-        total_month, total_week = PORTFOLIO_PERIODS["total"]
-        latest_total_points = (
-            portfolio_period_points(payload, total_week)
-            or portfolio_period_points(payload, total_month)
-            or latest_points
-        )
         return WalletEquityMetrics(
             status="ok",
             basis=basis,
@@ -221,14 +215,28 @@ def equity_metrics_from_portfolio(
                 / Decimal(len(funded_points))
             ).quantize(USD_QUANT),
             latest_account_value_usd=latest_points[-1].account_value_usd.quantize(USD_QUANT),
-            latest_total_value_usd=latest_total_points[-1].account_value_usd.quantize(USD_QUANT),
+            latest_total_value_usd=latest_total_value_usd(payload),
             point_count=len(funded_points),
         )
     return WalletEquityMetrics(
         status="insufficient",
+        latest_total_value_usd=latest_total_value_usd(payload),
         point_count=best_point_count,
         error="Portfolio history is too short or the account was not funded.",
     )
+
+
+def latest_total_value_usd(payload: Any) -> Decimal | None:
+    """The newest account value, spot included when the payload has it."""
+
+    for basis in ("total", "perp"):
+        month_period, week_period = PORTFOLIO_PERIODS[basis]
+        points = portfolio_period_points(payload, week_period) or portfolio_period_points(
+            payload, month_period
+        )
+        if points:
+            return points[-1].account_value_usd.quantize(USD_QUANT)
+    return None
 
 
 async def fetch_wallet_equity_metrics(

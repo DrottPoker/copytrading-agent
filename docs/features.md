@@ -465,7 +465,8 @@ What it does:
 - A source that gives no account value, such as the wallet apps, leaves the
   prefilter nothing to judge. The candidate's latest total account value, spot
   included, is then read from the same curve, stored on the candidate, and held
-  to the prefilter's limits (`account_value_too_small` below 1,000 USD).
+  to the prefilter's limits (`account_value_too_small` below 1,000 USD). This
+  holds also when the history is too short for the drawdown and return checks.
 - The trade checks measure a candidate the way the score does: on the trades of
   the scoring window (`window.days` in `scoring.json`, 60 days), although the
   backfill fetches 90 days. The longer history gives a trade that was opened
