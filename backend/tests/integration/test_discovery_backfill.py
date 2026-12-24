@@ -25,6 +25,7 @@ from app.services.discovery_service import (
     DiscoverySourceResult,
     DiscoverySourceUnavailableError,
     backfill_discovery_candidates,
+    count_unbackfilled_accepted_candidates,
     load_candidate_trade_metrics,
     load_discovery_start_plan,
     promote_discovery_candidates,
@@ -442,6 +443,40 @@ async def test_a_check_cut_off_by_a_restart_is_done_again(
         SMALL_WALLET: "succeeded",
         DRAWDOWN_WALLET: "not_started",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_check_is_taken_over_by_one_run_only(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left_for_others: list[int] = []
+
+    class WatchedClient(FakeHyperliquidClient):
+        async def portfolio(self, *, user: str) -> list[Any]:
+            async with integration_sessionmaker() as other:
+                left_for_others.append(await count_unbackfilled_accepted_candidates(other))
+            return await super().portfolio(user=user)
+
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", WatchedClient)
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=LOSING_WALLET,
+                source="test",
+                status="accepted",
+                backfill_status="running",
+                updated_at=datetime.now(UTC) - timedelta(days=2),
+            )
+        )
+        await session.commit()
+
+        assert await count_unbackfilled_accepted_candidates(session) == 1
+        await backfill_discovery_candidates(
+            session, source=None, limit=10, retry_failed=False, settings=settings()
+        )
+
+    assert left_for_others == [0]
 
 
 @pytest.mark.asyncio

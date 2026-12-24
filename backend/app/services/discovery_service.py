@@ -2731,6 +2731,9 @@ async def backfill_discovery_candidates(
                 )
             candidate.backfill_status = "running"
             candidate.backfill_error = None
+            # Taking over a cut off check changes nothing else, and its old time would let
+            # another run take it as well.
+            candidate.updated_at = datetime.now(UTC)
             await session.commit()
 
             try:
