@@ -208,6 +208,14 @@ class CopySizeMetrics:
 
 
 @dataclass(frozen=True)
+class CopyFit:
+    """How well copying a wallet works at our size and cost; None where unknown."""
+
+    copy_size_ratio: Decimal | None
+    cost_coverage_ratio: Decimal | None
+
+
+@dataclass(frozen=True)
 class WalletScoreExplanation:
     gross_score: Decimal
     final_score_before_cap: Decimal
@@ -1120,6 +1128,47 @@ def metric_with_copy_cost(
         ZERO,
     )
     return replace(metric, copy_cost_usd=copy_cost_usd)
+
+
+async def measure_copy_fit(
+    session: AsyncSession,
+    *,
+    trades: ReconstructedWalletTrades,
+    equity: WalletEquityMetrics,
+    settings: Settings,
+) -> CopyFit:
+    """Copy size and cost coverage of a wallet outside the pool, by the score's own steps.
+
+    Discovery judges a candidate on these before it enters the pool, so a wallet
+    the score would cap is never admitted. Without readable equity history the
+    size stays unknown: scoring then falls back to the live account value.
+    """
+
+    metric = metrics_with_reconstructed_trades(
+        base_metrics_from_row(
+            {
+                "wallet_address": trades.wallet_address,
+                "fill_count": 0,
+                "first_fill_time_ms": None,
+                "last_activity_time_ms": None,
+                "liquidation_fill_count": 0,
+                "liquidation_event_count": 0,
+                "liquidation_notional_usd": ZERO,
+            }
+        ),
+        trades,
+        settings=settings,
+    )
+    [metric] = await metrics_with_copy_cost([metric], settings=settings)
+    metric = metric_with_copy_scale(
+        metric_with_equity(metric, equity),
+        reference_equity_usd=await resolve_copy_reference_equity(session, settings=settings),
+        settings=settings,
+    )
+    return CopyFit(
+        copy_size_ratio=copy_size_metrics(metric, settings=settings).ratio,
+        cost_coverage_ratio=cost_coverage_ratio(metric),
+    )
 
 
 async def metrics_with_current_drawdowns(

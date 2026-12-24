@@ -498,6 +498,44 @@ async def reconstruct_wallet_trades(
     return trades_by_wallet
 
 
+def wallet_trades_in_window(
+    trades: ReconstructedWalletTrades,
+    *,
+    window_start_ms: int,
+    start_24h_ms: int,
+    start_7d_ms: int,
+) -> ReconstructedWalletTrades:
+    """The trades a scoring run counts: closed since the window start, and every open one.
+
+    Same selection and order as ``load_materialized_wallet_trades``, for a wallet
+    whose trades are not materialized. A trade opened before the window and closed
+    inside it counts in full, so ``trades`` must cover the whole stored history.
+    """
+
+    windowed = ReconstructedWalletTrades(wallet_address=trades.wallet_address)
+    for item in sorted(
+        trades.items,
+        key=lambda item: (item.closed_at_ms or item.opened_at_ms, item.id),
+    ):
+        if item.status == "open":
+            windowed.record_open_trade_item(item)
+        elif item.closed_at_ms is not None and item.closed_at_ms >= window_start_ms:
+            windowed.record_closed_trade_item(
+                item,
+                start_24h_ms=start_24h_ms,
+                start_7d_ms=start_7d_ms,
+            )
+    ignored = [fill for fill in trades.ignored_fills if fill.timestamp_ms >= window_start_ms]
+    windowed.ignored_fills = ignored
+    windowed.unmatched_close_fill_count = sum(
+        1 for fill in ignored if fill.reason == "unmatched_close"
+    )
+    windowed.preexisting_open_fill_count = sum(
+        1 for fill in ignored if fill.reason == "preexisting_open"
+    )
+    return windowed
+
+
 async def list_reconstructed_source_trades(
     session: AsyncSession,
     *,

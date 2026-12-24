@@ -68,6 +68,7 @@ from app.services.operation_status_service import (
 from app.services.source_trade_reconstruction_service import (
     ReconstructedWalletTrades,
     reconstruct_wallet_trades,
+    wallet_trades_in_window,
 )
 from app.services.wallet_cleanup_service import delete_wallet_data_rows
 from app.services.wallet_equity_service import (
@@ -77,6 +78,11 @@ from app.services.wallet_equity_service import (
 )
 from app.services.wallet_ignore_service import load_ignored_wallet_addresses
 from app.services.wallet_labels import MAX_WALLET_LABEL_LENGTH, unique_wallet_labels
+from app.services.wallet_score_service import (
+    cost_coverage_score_cap,
+    measure_copy_fit,
+    small_copy_score_cap,
+)
 
 HYPERLIQUID_LEADERBOARD_SOURCES = {
     "hyperliquid_leaderboard_day": "day",
@@ -304,6 +310,9 @@ class CandidateTradeMetrics:
     max_drawdown_pct: Decimal | None
     average_trade_notional_usd: Decimal
     last_trade_time_ms: int | None
+    # None until measured, or when the wallet has no readable equity or copy cost.
+    copy_size_ratio: Decimal | None = None
+    cost_coverage_ratio: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -2572,17 +2581,18 @@ async def backfill_discovery_candidates(
                     metrics = await load_candidate_trade_metrics(
                         session,
                         address=candidate.wallet_address,
-                        days=settings.discovery_candidate_backfill_days,
+                        equity=equity,
+                        settings=settings,
                     )
                     decision = evaluate_candidate_trade_quality(metrics, settings=settings)
                     if decision.status == "accepted":
-                        metrics = await candidate_metrics_with_equity(
+                        # Scoring reads the curve from here instead of fetching it again.
+                        await store_wallet_equity_metrics(
                             session,
-                            metrics=metrics,
                             address=candidate.wallet_address,
-                            equity=equity,
+                            metrics=equity,
+                            fetched_at=datetime.now(UTC),
                         )
-                        decision = evaluate_candidate_trade_quality(metrics, settings=settings)
                 update_candidate_backfill_state(
                     candidate,
                     metrics=metrics,
@@ -3135,10 +3145,17 @@ async def load_candidate_trade_metrics(
     session: AsyncSession,
     *,
     address: str,
-    days: int,
+    equity: WalletEquityMetrics,
+    settings: Settings,
 ) -> CandidateTradeMetrics:
+    """Measure a candidate on the window, trades, copy size and copy cost the score uses.
+
+    Without readable equity history the drawdown and copy size stay unknown and the
+    candidate is not rejected for them; scoring applies its own fallback later.
+    """
+
     now = datetime.now(UTC)
-    window_start_ms = int((now - timedelta(days=days)).timestamp() * 1000)
+    window_start_ms = int((now - timedelta(days=settings.scoring_window_days)).timestamp() * 1000)
     start_24h_ms = int((now - timedelta(days=1)).timestamp() * 1000)
     start_7d_ms = int((now - timedelta(days=7)).timestamp() * 1000)
     fill_count = int(
@@ -3152,15 +3169,22 @@ async def load_candidate_trade_metrics(
         )
         or 0
     )
+    # The whole stored history, so a trade opened before the window keeps its entry.
     trades_by_wallet = await reconstruct_wallet_trades(
         session,
-        window_start_ms=window_start_ms,
+        window_start_ms=0,
         start_24h_ms=start_24h_ms,
         start_7d_ms=start_7d_ms,
         include_disabled=True,
         wallet_address=address,
     )
-    trades = trades_by_wallet.get(address, ReconstructedWalletTrades(wallet_address=address))
+    trades = wallet_trades_in_window(
+        trades_by_wallet.get(address, ReconstructedWalletTrades(wallet_address=address)),
+        window_start_ms=window_start_ms,
+        start_24h_ms=start_24h_ms,
+        start_7d_ms=start_7d_ms,
+    )
+    copy_fit = await measure_copy_fit(session, trades=trades, equity=equity, settings=settings)
     closed_trade_count = trades.closed_trade_count
     ignored_fill_count = trades.unmatched_close_fill_count + trades.preexisting_open_fill_count
     profit_factor = calculate_profit_factor(trades.gross_profit_usd, trades.gross_loss_usd)
@@ -3177,9 +3201,11 @@ async def load_candidate_trade_metrics(
         net_pnl_usd=trades.net_pnl_usd,
         profit_factor=profit_factor,
         win_rate=win_rate,
-        max_drawdown_pct=None,
+        max_drawdown_pct=equity.max_drawdown_pct if equity.is_ok else None,
         average_trade_notional_usd=trades.average_trade_notional_usd,
         last_trade_time_ms=trades.last_trade_time_ms,
+        copy_size_ratio=copy_fit.copy_size_ratio,
+        cost_coverage_ratio=copy_fit.cost_coverage_ratio,
     )
 
 
@@ -3205,28 +3231,6 @@ def evaluate_candidate_equity(
     ):
         return PrefilterDecision(status="rejected", fail_reason="equity_return_not_positive")
     return None
-
-
-async def candidate_metrics_with_equity(
-    session: AsyncSession,
-    *,
-    metrics: CandidateTradeMetrics,
-    address: str,
-    equity: WalletEquityMetrics,
-) -> CandidateTradeMetrics:
-    """Add the candidate's equity-curve drawdown and keep the curve for scoring.
-
-    Without readable equity history the drawdown stays unknown and the candidate
-    is not rejected for it; scoring applies its own fallback later.
-    """
-
-    await store_wallet_equity_metrics(
-        session,
-        address=address,
-        metrics=equity,
-        fetched_at=datetime.now(UTC),
-    )
-    return replace(metrics, max_drawdown_pct=equity.max_drawdown_pct if equity.is_ok else None)
 
 
 def update_candidate_backfill_state(
@@ -3398,6 +3402,19 @@ def evaluate_candidate_trade_quality(
         > settings.discovery_quality_max_average_trade_notional_usd
     ):
         return PrefilterDecision(status="rejected", fail_reason="avg_trade_notional_too_large")
+    # Either cap keeps the score below the copy minimum, so the wallet would only
+    # take up the pool until low-score pruning archives it.
+    if small_copy_score_cap(metrics.copy_size_ratio, settings=settings) is not None:
+        return PrefilterDecision(status="rejected", fail_reason="copy_size_too_small")
+    if (
+        cost_coverage_score_cap(
+            metrics.cost_coverage_ratio,
+            copy_source=False,
+            settings=settings,
+        )
+        is not None
+    ):
+        return PrefilterDecision(status="rejected", fail_reason="copy_cost_not_covered")
     return PrefilterDecision(status="accepted")
 
 

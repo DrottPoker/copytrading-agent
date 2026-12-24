@@ -1186,6 +1186,14 @@ coin to bound memory. Gross profit and turnover stay apart, so one set of
 copies serves every rule, cost and random portfolio of a run. See
 [strategy replay](development.md#strategy-replay).
 
+Its `ranking` command judges rankings on the same copies. `replay_measures.py`
+computes the frozen candidate from what was known as each day began, and
+`replay_ranking.py` compares it and the stored score with later results. The
+market's move is taken out by subtracting what each copy would have made held in
+BTC, counted from trade to trade while the copies are built. The date the candidate was chosen and the conditions it has to meet
+are constants, so a run cannot pick them after seeing the outcome. See
+[ranking test](development.md#ranking-test).
+
 `python -m app.cli.score_backtest` is diagnostic. Both `auto` and `snapshots`
 use only the previous completed UTC day's score, excluding late rewrites.
 Explicit `recompute` uses reconstructed closes before the cutoff, available
@@ -1285,11 +1293,23 @@ sequenceDiagram
   Worker->>HL: userFillsByTime for candidates that pass the equity checks
   HL-->>Worker: recent perp fills
   Worker->>DB: insert fills, reconstruct source trades, and run the trade checks
+  Worker->>DB: reject copies too small or too costly by the score's own caps
   Worker->>DB: store the equity curve for candidates that pass
   Worker->>DB: insert approved candidates into wallet pool or readmit archived ones
   Worker->>DB: mark their backfill as the first pool poll
   Worker->>Redis: publish discovery import/backfill events
 ```
+
+Admission and score share their measurements. `load_candidate_trade_metrics`
+selects the trades with `wallet_trades_in_window`, which counts the same trades
+as `load_materialized_wallet_trades` does for a scoring run, and
+`measure_copy_fit` in `wallet_score_service` runs the score's own steps for copy
+size and copy cost. A candidate is rejected when `small_copy_score_cap` or
+`cost_coverage_score_cap` would cap its score, since a capped score stays below
+the copy minimum. `test_admission_measures_a_candidate_exactly_as_the_score_does`
+compares the two on a real database. Two inputs are known only to a scoring run:
+the live positions, and the live account value that replaces a missing equity
+curve.
 
 ### Wallet Pool Pruning
 

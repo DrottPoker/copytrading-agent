@@ -235,6 +235,51 @@ python -m app.cli.strategy_replay run --input history.replay.csv.gz --min-hold-h
   `strategy_replay.py` the selection and the portfolio. The holding time comes
   from `source_holding.py`, which scoring uses as well.
 
+### Ranking test
+
+The replay also judges how the sources are ranked: does a wallet that ranks
+high today earn more for its copies afterwards?
+
+```bash
+python -m app.cli.strategy_replay ranking --input history.replay.csv.gz
+```
+
+On 12 October to 22 December 2026 the score did not. Its rank correlation with
+the later result was -0.03, and its top ten beat 40% of random tens. The command
+compares it with one candidate, defined in `replay_measures.py`: the mean daily
+rank of six measures of steady profit after copy costs over 60 days. They are
+the t value of the mean return per copy, the win rate, the median return, the
+profit factor, the daily Sharpe ratio with open copies marked, and the largest
+drawdown. The candidate changes nothing in scoring or copying.
+
+- Both rankings order the same wallets: those with at least 20 closed copies in
+  the window and an account of at least 1,000 USD. The measures use only what
+  was known as the day began.
+- The later result of a wallet counts the copies opened during the next seven
+  days, after costs and marked to the end of the history. The top sources also
+  run as a portfolio with the live places, retain rank and exposure cap, next
+  to 300 random portfolios of the same wallets.
+- Read both tables. The second takes out what the copies would have made held in
+  BTC, from trade to trade. BTC fell 47% while the candidate was chosen, and
+  wallets that were merely short looked skilled. Other coins often move more than
+  BTC, so a part of the market can remain. A day without a BTC price is refused.
+- **Only days from 23 December 2026 test the candidate**, because it was chosen
+  on the days before. That is the default start. An earlier `--from` describes
+  the past, and the report then says that it is no test.
+- The conditions were fixed before the first new day and are constants in
+  `replay_ranking.py`: at least 50 days with a later result for 12 wallets or
+  more, a weekly t value of 2 without BTC's move, better than 90% of the random
+  portfolios both ways, and a profit after costs as copied. The last six days of
+  a history have no result yet, so this takes 56 days or more. Until then the
+  report says too early.
+- Judge once, on the first export with enough days. Reading it every week until
+  it passes finds luck. A candidate that holds has earned a paper experiment,
+  not a place in the live score. One that does not hold is dropped.
+- To change a measure, a limit or the window, move `CANDIDATE_CHOSEN_THROUGH` to
+  the last day you looked at. The new candidate needs new days.
+- Do not use Delete old history on the System page before the export. It removes
+  fills older than 90 days, and the first test days need the 60 days before them.
+
 ## Dashboard layout
 
 Use the theme and text size controls at the bottom of the navigation menu.

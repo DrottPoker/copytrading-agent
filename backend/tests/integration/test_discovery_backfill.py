@@ -1,5 +1,6 @@
 """Discovery candidate backfill: equity precheck and fill paging on a real database."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -22,10 +23,17 @@ from app.services.discovery_service import (
     DiscoverySourceResult,
     DiscoverySourceUnavailableError,
     backfill_discovery_candidates,
+    load_candidate_trade_metrics,
     run_discovery_import,
 )
 from app.services.fill_import_service import import_address_fills
 from app.services.pool_fill_import_service import load_due_pool_fill_targets
+from app.services.wallet_equity_service import equity_metrics_from_portfolio
+from app.services.wallet_score_service import (
+    copy_size_metrics,
+    cost_coverage_ratio,
+    load_wallet_score_metrics,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -392,19 +400,33 @@ async def test_a_failing_candidate_does_not_stop_the_backfill(
     assert candidates[DRAWDOWN_WALLET].backfill_status == "succeeded"
 
 
-def closed_trade_fills(start_ms: int, count: int) -> list[dict[str, Any]]:
+def round_trip_fills(
+    tid: int,
+    open_ms: int,
+    *,
+    close_ms: int | None = None,
+    size: str = "5",
+    exit_price: str = "102",
+) -> list[dict[str, Any]]:
+    """One long entered at 100. At size 5 the healthy wallet's copy is about 24 USD."""
+
+    pnl = (Decimal(exit_price) - Decimal("100")) * Decimal(size)
+    return [
+        hyperliquid_fill(tid, open_ms) | {"sz": size},
+        hyperliquid_fill(tid + 1, close_ms or open_ms + 1_800_000)
+        | {"px": exit_price, "sz": size, "side": "A", "dir": "Close Long"}
+        | {"startPosition": size, "closedPnl": str(pnl)},
+    ]
+
+
+def closed_trade_fills(start_ms: int, count: int, **trade: str) -> list[dict[str, Any]]:
     """Profitable long round trips, one per hour, that pass the trade quality checks."""
 
-    fills: list[dict[str, Any]] = []
-    for index in range(count):
-        open_ms = start_ms + index * 3_600_000
-        fills.append(hyperliquid_fill(2 * index + 1, open_ms))
-        fills.append(
-            hyperliquid_fill(2 * index + 2, open_ms + 1_800_000)
-            | {"px": "102", "side": "A", "dir": "Close Long", "startPosition": "1"}
-            | {"closedPnl": "2"}
-        )
-    return fills
+    return [
+        fill
+        for index in range(count)
+        for fill in round_trip_fills(2 * index + 1, start_ms + index * 3_600_000, **trade)
+    ]
 
 
 class FillServingHyperliquidClient(FakeHyperliquidClient):
@@ -463,3 +485,150 @@ async def test_a_promoted_candidate_continues_pool_import_from_its_backfill(
     assert wallet.last_polled_at == candidate.last_backfilled_at
     assert wallet.last_seen_fill_at == datetime.fromtimestamp(latest_fill_ms / 1000, tz=UTC)
     assert due == []
+
+
+def days_ago_ms(days: float) -> int:
+    return int((datetime.now(UTC) - timedelta(days=days)).timestamp() * 1000)
+
+
+@pytest.mark.parametrize(
+    ("fills", "fail_reason"),
+    [
+        # 25 trades in the 90 days fetched, but only 10 of them in the 60 days scored.
+        pytest.param(
+            lambda: (
+                closed_trade_fills(days_ago_ms(80), 15)
+                + [
+                    fill | {"tid": fill["tid"] + 1000}
+                    for fill in closed_trade_fills(days_ago_ms(10), 10)
+                ]
+            ),
+            "too_few_closed_trades",
+            id="old-trades",
+        ),
+        # A 100 USD trade is about 5 USD at our size, below the 10 USD minimum order.
+        pytest.param(
+            lambda: closed_trade_fills(days_ago_ms(10), 25, size="1"),
+            "copy_size_too_small",
+            id="small-copies",
+        ),
+        # 5 bps gross per round trip does not pay for a taker fee on both sides.
+        pytest.param(
+            lambda: closed_trade_fills(days_ago_ms(10), 25, exit_price="100.05"),
+            "copy_cost_not_covered",
+            id="thin-edge",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_wallet_the_score_would_cap_is_not_admitted(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    fills: Callable[[], list[dict[str, Any]]],
+    fail_reason: str,
+) -> None:
+    FillServingHyperliquidClient.fills = fills()
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", FillServingHyperliquidClient)
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=HEALTHY_WALLET,
+                source="test",
+                status="accepted",
+                backfill_status="not_started",
+            )
+        )
+        await session.commit()
+
+        result = await backfill_discovery_candidates(
+            session,
+            source=None,
+            limit=10,
+            retry_failed=False,
+            settings=settings().model_copy(update={"discovery_candidate_backfill_days": 90}),
+        )
+        stored_fills = await session.scalar(select(func.count()).select_from(WalletFill))
+        pool_wallets = await session.scalar(select(func.count()).select_from(WatchedWallet))
+
+    assert result.reject_reasons == {fail_reason: 1}
+    assert (stored_fills, pool_wallets) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_admission_measures_a_candidate_exactly_as_the_score_does(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Trades of mixed size: closed before the window, opened before it and closed
+    # inside, closed inside, and one still open with part of it closed.
+    fills = [
+        *round_trip_fills(1, days_ago_ms(85)),
+        *round_trip_fills(3, days_ago_ms(65), close_ms=days_ago_ms(50), size="7"),
+        *closed_trade_fills(days_ago_ms(20), 14),
+        *closed_trade_fills(days_ago_ms(10), 9, size="1"),
+        *round_trip_fills(5, days_ago_ms(1), size="4"),
+    ]
+    fills[-1] |= {"sz": "2", "closedPnl": "4"}
+    FillServingHyperliquidClient.fills = [
+        fill | {"tid": index, "hash": f"0x{index:064x}"} for index, fill in enumerate(fills)
+    ]
+    monkeypatch.setattr(discovery_service, "HyperliquidClient", FillServingHyperliquidClient)
+    config = settings().model_copy(
+        update={"discovery_candidate_backfill_days": 90, "scoring_current_drawdown_enabled": False}
+    )
+    async with integration_sessionmaker() as session:
+        session.add(
+            DiscoveryWalletCandidate(
+                wallet_address=HEALTHY_WALLET,
+                source="test",
+                status="accepted",
+                backfill_status="not_started",
+            )
+        )
+        await session.commit()
+        result = await backfill_discovery_candidates(
+            session, source=None, limit=10, retry_failed=False, settings=config
+        )
+        admission = await load_candidate_trade_metrics(
+            session,
+            address=HEALTHY_WALLET,
+            equity=equity_metrics_from_portfolio(
+                PORTFOLIOS[HEALTHY_WALLET],
+                min_points=config.scoring_equity_min_points,
+                min_coverage_days=config.scoring_equity_min_coverage_days,
+                min_account_value_usd=config.scoring_equity_min_account_value_usd,
+            ),
+            settings=config,
+        )
+        [score] = await load_wallet_score_metrics(
+            session,
+            settings=config,
+            now=datetime.now(UTC),
+            include_disabled=False,
+        )
+
+    assert result.pool_inserted == 1
+    assert (admission.closed_trade_count, admission.open_trade_count) == (24, 1)
+    assert admission.copy_size_ratio == Decimal("0.6250")
+    assert admission.cost_coverage_ratio is not None
+    assert (
+        admission.fill_count,
+        admission.closed_trade_count,
+        admission.open_trade_count,
+        admission.ignored_fill_count,
+        admission.net_pnl_usd,
+        admission.average_trade_notional_usd,
+        admission.max_drawdown_pct,
+        admission.copy_size_ratio,
+        admission.cost_coverage_ratio,
+    ) == (
+        score.fill_count,
+        score.trade_count,
+        score.open_trade_count,
+        score.ignored_fill_count,
+        score.net_pnl_usd,
+        score.average_trade_notional_usd,
+        score.equity_max_drawdown_pct,
+        copy_size_metrics(score, settings=config).ratio,
+        cost_coverage_ratio(score),
+    )

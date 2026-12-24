@@ -7,7 +7,7 @@ days and sources. The replay compares rules; it does not forecast an account.
 """
 
 import random
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import fmean, stdev
 
@@ -107,9 +107,7 @@ class ReplayResult:
             sum(self.days[start : start + DAYS_PER_WEEK])
             for start in range(0, len(self.days) - DAYS_PER_WEEK + 1, DAYS_PER_WEEK)
         ]
-        if len(weeks) < 2 or (spread := stdev(weeks)) == 0:
-            return None
-        return float(fmean(weeks) / spread * len(weeks) ** 0.5)
+        return t_value(weeks)
 
     def without_best(self, count: int) -> float:
         best = sorted(self.by_source.values(), reverse=True)[:count]
@@ -124,6 +122,14 @@ class ReplayResult:
         draw = random.Random(seed)
         totals = sorted(sum(draw.choices(values, k=len(values))) for _ in range(BOOTSTRAP_SAMPLES))
         return totals[int(BOOTSTRAP_SAMPLES * 0.025)], totals[int(BOOTSTRAP_SAMPLES * 0.975)]
+
+
+def t_value(values: Sequence[float]) -> float | None:
+    """The mean over its standard error; None when the values cannot tell."""
+
+    if len(values) < 2 or (spread := stdev(values)) == 0:
+        return None
+    return float(fmean(values) / spread * len(values) ** 0.5)
 
 
 @dataclass(frozen=True)
@@ -206,17 +212,24 @@ def positions_by_opening(book: CopyBook) -> dict[tuple[str, int], list[int]]:
 
 
 def select_sources(
-    book: CopyBook, rules: ReplayRules, *, picks_seed: int | None = None
+    book: CopyBook,
+    rules: ReplayRules,
+    *,
+    picks_seed: int | None = None,
+    order: Mapping[int, Mapping[str, float]] | None = None,
+    first_day: int | None = None,
 ) -> Selection:
     """The copied sources of each day, ranked, or random with a seed.
 
     A random portfolio draws from every wallet with a score, so it tests the
-    other rules apart from the ranking.
+    other rules apart from the ranking. ``order`` gives the wallets to choose
+    from by day, with the values that rank them, in place of the scores and
+    their minimum. The selection starts empty on ``first_day``.
     """
 
-    first_day, last_day = replay_days(book)
+    replay_first, last_day = replay_days(book)
+    first_day = max(first_day, replay_first) if first_day is not None else replay_first
     draw = random.Random(picks_seed) if picks_seed is not None else None
-    ranking = RANKINGS.index(rules.rank)
     selection: Selection = {}
     copied: list[str] = []
     values: dict[str, float] = {}
@@ -229,41 +242,50 @@ def select_sources(
     for day in range(first_day, last_day + 1):
         # A day without snapshots keeps the sources of the day before.
         if snapshots := book.snapshots.get(day - 1):
+            ordered = order.get(day, {}) if order is not None else None
             pool = {
                 item.wallet: item
                 for item in snapshots
                 if item.account_value >= MIN_ACCOUNT_VALUE_USD
                 and (item.wallet, day) in book.hold_hours
                 and (not rules.replace_quick or holds_long_enough(item.wallet, day))
+                and (ordered is None or item.wallet in ordered)
             }
             if draw is not None:
                 renew = (day - first_day) % RANDOM_PICK_DAYS == 0
                 copied = random_sources(pool, [] if renew else copied, rules.sources, draw)
             else:
-                copied = ranked_sources(pool, copied, rules, key=lambda item: item.ranks[ranking])
+                values_by_wallet = (
+                    {wallet: ordered[wallet] for wallet in pool}
+                    if ordered is not None
+                    else ranking_values(pool, rules)
+                )
+                copied = ranked_sources(values_by_wallet, copied, rules)
             values = {wallet: pool[wallet].account_value for wallet in copied}
             quick = frozenset(wallet for wallet in copied if not holds_long_enough(wallet, day))
         selection[day] = DaySources(account_values=values, quick=quick)
     return selection
 
 
+def ranking_values(pool: Mapping[str, ScoreSnapshot], rules: ReplayRules) -> dict[str, float]:
+    """What ranks the wallets that reach the minimum score."""
+
+    ranking = RANKINGS.index(rules.rank)
+    return {
+        wallet: item.ranks[ranking]
+        for wallet, item in pool.items()
+        if item.ranks[0] >= rules.min_score
+        and item.ranks[0] > 0
+        and item.ranks[ranking] == item.ranks[ranking]
+    }
+
+
 def ranked_sources(
-    pool: Mapping[str, ScoreSnapshot],
-    copied: Sequence[str],
-    rules: ReplayRules,
-    *,
-    key: Callable[[ScoreSnapshot], float],
+    values: Mapping[str, float], copied: Sequence[str], rules: ReplayRules
 ) -> list[str]:
     """The live selection: copied sources keep their place up to the retain rank."""
 
-    ranked = sorted(
-        (
-            item.wallet
-            for item in pool.values()
-            if item.ranks[0] >= rules.min_score and item.ranks[0] > 0 and key(item) == key(item)
-        ),
-        key=lambda wallet: (-key(pool[wallet]), wallet),
-    )
+    ranked = sorted(values, key=lambda wallet: (-values[wallet], wallet))
     kept = [wallet for wallet in ranked[: rules.retain_rank] if wallet in copied][: rules.sources]
     newcomers = [wallet for wallet in ranked if wallet not in kept]
     return [*kept, *newcomers[: rules.sources - len(kept)]]
@@ -344,10 +366,11 @@ def replay_portfolio(
     )
 
 
-def benchmark_return(book: CopyBook) -> float | None:
-    """What holding the benchmark coin returned over the replayed days."""
+def benchmark_return(book: CopyBook, *, first_day: int | None = None) -> float | None:
+    """What holding the benchmark coin returned from ``first_day``, or over the replayed days."""
 
-    first_day, last_day = replay_days(book)
+    replay_first, last_day = replay_days(book)
+    first_day = first_day if first_day is not None else replay_first
     if not book.benchmark or first_day == book.first_day:
         return None
     start = book.benchmark[first_day - 1 - book.first_day]
