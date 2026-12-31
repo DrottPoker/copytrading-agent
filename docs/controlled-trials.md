@@ -11,7 +11,8 @@ enrollment. The default installation keeps the register read-only.
 
 **Research data in this database** shows the API flags and the evidence
 written by the workers. The check compares the latest score run with its
-declared membership count, verifies its age against two scoring intervals,
+declared membership count, verifies its age against two scoring intervals
+(the pool import interval while that import runs, two hours by default),
 and checks the next selection's timing, policy, environment, fingerprint,
 activation and member links. Older runs without a count are unverified.
 Recent coverage uses at most the newest 500 events from the past day.
