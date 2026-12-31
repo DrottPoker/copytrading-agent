@@ -418,6 +418,20 @@ def test_pool_reimport_runs_an_hour_after_the_previous_run(
     assert settings.pool_fill_import_min_wallet_interval_seconds == 1800
 
 
+@pytest.mark.parametrize(("pool_import", "expected"), [(True, 3600), (False, 600)])
+def test_the_scoring_round_follows_the_pool_import_while_it_runs(
+    pool_import: bool, expected: int
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        pool_fill_import_enabled=pool_import,
+        pool_fill_import_interval_seconds=3600,
+        scoring_interval_seconds=600,
+    )
+
+    assert settings.scoring_round_interval_seconds == expected
+
+
 @pytest.mark.parametrize(
     ("app_env", "domain", "expected"),
     [

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete, func, select, update
@@ -40,6 +41,7 @@ from app.services.paper_trading_service import (
     load_copy_source_allocations,
     refresh_copy_allocations,
 )
+from app.services.research_evidence import evidence
 from app.services.score_backtest_service import BacktestConfig, run_score_backtest
 from app.services.source_trade_reconstruction_service import load_source_trade_refresh_candidates
 from app.services.wallet_cleanup_service import prune_min_closed_trades_wallets
@@ -954,6 +956,8 @@ async def test_history_records_exact_generations_and_preserves_selection(
         scoring_equity_enabled=False,
         scoring_current_drawdown_enabled=False,
         decision_history_enabled=True,
+        pool_fill_import_enabled=True,
+        pool_fill_import_interval_seconds=3600,
         trading_copy_top_wallet_count=1,
         trading_copy_source_retain_rank=1,
         trading_copy_min_source_score=Decimal("1"),
@@ -1010,8 +1014,6 @@ async def test_history_records_exact_generations_and_preserves_selection(
         )
         frame = await session.scalar(select(SelectionFrame))
         assert frame and frame.state["eligible"][WALLET]["slotReason"] == "admitted"
-        from app.services.research_evidence import evidence
-
         summary = await evidence(session, settings)
         assert summary["issues"] == []
         assert summary["members"] == 3
@@ -1033,6 +1035,11 @@ async def test_history_records_exact_generations_and_preserves_selection(
         assert frozen["controls"] == [OTHER_WALLET]
         assert len(frozen["runs"]) == 1
         assert frozen["members"][WALLET]["inputs"]["features"]["trade_count"] == 1
+        # Scores follow the pool import, so one round later they are still current.
+        for minutes, expected in ((75, []), (125, ["stale_score"])):
+            later = frame.observed_at + timedelta(minutes=minutes)
+            aged = await freeze_study(session, start=later, **kwargs)
+            assert aged["members"][WALLET]["issues"] == expected
         await refresh_copy_allocations(session, settings=settings)
         await session.commit()
         assert await freeze_study(session, start=start, **kwargs) == frozen
@@ -1080,6 +1087,41 @@ async def test_history_records_exact_generations_and_preserves_selection(
             with pytest.raises(DBAPIError, match="append-only"):
                 await session.execute(statement)
             await session.rollback()
+
+
+@pytest.mark.parametrize(
+    ("pool_import", "age_minutes", "stale"),
+    [(True, 75, False), (True, 125, True), (False, 15, False), (False, 25, True)],
+)
+async def test_research_evidence_ages_scores_by_the_interval_in_use(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    pool_import: bool,
+    age_minutes: int,
+    stale: bool,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        pool_fill_import_enabled=pool_import,
+        pool_fill_import_interval_seconds=3600,
+        scoring_interval_seconds=600,
+    )
+    completed = datetime.now(UTC) - timedelta(minutes=age_minutes)
+    async with integration_sessionmaker() as session:
+        session.add(
+            ScoreRun(
+                id=uuid4(),
+                operation_id="aged",
+                cutoff_at=completed - timedelta(minutes=5),
+                completed_at=completed,
+                policy="fixed",
+                inputs={},
+            )
+        )
+        await session.commit()
+
+        issues = (await evidence(session, settings))["issues"]
+
+    assert ("Score generation stale or out of order" in issues) is stale
 
 
 async def test_cutoff_day_and_late_daily_rewrites_cannot_change_selection(
