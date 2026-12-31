@@ -1,8 +1,9 @@
 """How a Hyperliquid account holds its collateral.
 
 Scoring and follower account helpers group spot-based modes for reporting.
-Source copy sizing in copy_signal_service uses a stricter allowlist. USDC
-alone cannot establish the value of a multi-asset portfolio.
+Copying a source uses the stricter allowlist ``COPYABLE_MODES``, both when the
+sources are selected and when a copy is sized. USDC alone cannot establish the
+value of a multi-asset portfolio.
 """
 
 import re
@@ -25,6 +26,20 @@ STANDARD_USER_ABSTRACTION_KEYS = {
     "standard",
     "standardaccount",
 }
+# The account modes a source can be copied from, in the spelling of source_mode_key.
+STANDARD_MODES = frozenset({"default", "disabled", "standard", "standardaccount", "classic"})
+UNIFIED_MODES = frozenset({"unified", "unifiedaccount"})
+COPYABLE_MODES = STANDARD_MODES | UNIFIED_MODES
+
+
+def source_mode_key(value: str | None) -> str:
+    return value.casefold() if value else ""
+
+
+def source_mode_blocks_copying(value: str | None) -> bool:
+    """Whether every entry from the source would be refused. An unread mode is not known to."""
+
+    return value is not None and source_mode_key(value) not in COPYABLE_MODES
 
 
 def normalize_user_abstraction(value: Any) -> str | None:

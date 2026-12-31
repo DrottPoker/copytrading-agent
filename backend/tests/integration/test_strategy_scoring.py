@@ -16,6 +16,8 @@ from app.core.config import Settings
 from app.db.models import (
     DiscoveryImportRun,
     DiscoveryWalletCandidate,
+    PaperPosition,
+    PaperTradingAccount,
     ScoreRun,
     ScoreRunMember,
     SelectionFrame,
@@ -840,6 +842,106 @@ async def test_wallets_below_the_minimum_score_are_never_copy_sources(
         allocations = await load_copy_source_allocations(session, settings=settings)
 
     assert [allocation.source_wallet for allocation in allocations] == [ranked_wallet(1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode_check_runs", "expected"),
+    [
+        (True, (1, 3, 4)),
+        # Nothing refreshes the stored mode then, so it must not shut a wallet out for good.
+        (False, (1, 2, 3)),
+    ],
+)
+async def test_a_wallet_that_cannot_be_copied_takes_no_place(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+    mode_check_runs: bool,
+    expected: tuple[int, ...],
+) -> None:
+    settings = Settings(
+        trading_copy_top_wallet_count=3,
+        trading_copy_source_retain_rank=4,
+        trading_copy_min_source_score=Decimal("50"),
+        scoring_current_drawdown_enabled=mode_check_runs,
+        live_trading_enabled=False,
+    )
+    async with integration_sessionmaker() as session:
+        await seed_ranked_pool(
+            session,
+            scores={1: "90", 2: "80", 3: "70", 4: "69", 5: "60"},
+            copied={1, 2},
+        )
+        # The mode of rank 4 has never been read. The entry check reads it.
+        for rank, mode in {1: "default", 2: "portfolioMargin", 3: "unifiedAccount"}.items():
+            await session.execute(
+                update(WatchedWallet)
+                .where(WatchedWallet.address == ranked_wallet(rank))
+                .values(user_abstraction=mode)
+            )
+
+        allocations = await load_copy_source_allocations(session, settings=settings)
+
+    assert [allocation.source_wallet for allocation in allocations if allocation.active] == [
+        ranked_wallet(rank) for rank in expected
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_open_copy_is_followed_out_after_the_account_type_changed(
+    integration_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    settings = Settings(
+        trading_copy_top_wallet_count=2,
+        trading_copy_source_retain_rank=2,
+        trading_copy_min_source_score=Decimal("50"),
+        live_trading_enabled=False,
+    )
+    async with integration_sessionmaker() as session:
+        await seed_ranked_pool(session, scores={1: "90", 2: "80", 3: "70"}, copied={1, 2})
+        await session.execute(
+            update(WatchedWallet)
+            .where(WatchedWallet.address == ranked_wallet(1))
+            .values(user_abstraction="portfolioMargin")
+        )
+        session.add(
+            PaperTradingAccount(
+                key="paper",
+                label="Paper",
+                starting_balance_usd=Decimal("1000"),
+                cash_balance_usd=Decimal("1000"),
+                equity_usd=Decimal("1000"),
+                enabled=True,
+            )
+        )
+        await session.flush()
+        session.add(
+            PaperPosition(
+                account_key="paper",
+                source_wallet=ranked_wallet(1),
+                coin="BTC",
+                side="long",
+                size=Decimal("1"),
+                entry_price=Decimal("100"),
+                notional_usd=Decimal("100"),
+                opened_at=datetime.now(UTC),
+            )
+        )
+        await session.flush()
+
+        allocations = await load_copy_source_allocations(session, settings=settings)
+
+    assert {
+        allocation.source_wallet: (
+            allocation.active,
+            allocation.has_realtime_slot,
+            allocation.status_reason,
+        )
+        for allocation in allocations
+    } == {
+        ranked_wallet(2): (True, True, "copy_candidate"),
+        ranked_wallet(3): (True, True, "copy_candidate"),
+        ranked_wallet(1): (False, True, "source_account_mode_unsupported"),
+    }
 
 
 async def test_history_records_exact_generations_and_preserves_selection(

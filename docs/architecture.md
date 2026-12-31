@@ -1497,6 +1497,10 @@ value. Portfolio margin and other unverified modes cannot increase exposure.
 
 When current drawdown scoring is enabled, paper allocation only selects top
 score wallets whose latest `wallet_scores.current_drawdown_status` is `ok`.
+Since engine `2026-12-31` it also leaves out wallets whose stored
+`watched_wallets.user_abstraction` is a mode that entries refuse. Selection and
+entries share the allowlist `COPYABLE_MODES` in `hyperliquid_account_mode.py`, and
+live reads its sources from the same allocations.
 The trading worker reads source per-coin leverage from Hyperliquid `clearinghouseState`
 and uses `notional / leverage` for margin accounting. Increases require positive
 integer leverage and a known cross or isolated mode in both engines.

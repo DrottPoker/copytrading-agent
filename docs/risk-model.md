@@ -290,6 +290,8 @@ Scoring decides which wallets we copy, so it is the first line of defense:
   until 40 closed trades, so a short lucky streak cannot reach the top.
 - A wallet with a large open drawdown right now is penalized and capped, and
   allocation only selects wallets whose current drawdown state is `ok`.
+- A wallet with an account type that cannot be copied, such as portfolio margin,
+  takes none of the ten places.
 - No wallet scoring below 50 becomes a copy source
   (`trading_copy_min_source_score`), so a weak pool leaves places empty instead
   of copying its least bad wallets.
@@ -365,10 +367,9 @@ results since a reset mix policies and lists them per policy.
   move an account past a limit before it trips.
 - **Open positions.** With the hard stop off, no limit closes a position. A
   source that holds a loser keeps the copy open however far the account falls.
-- **Portfolio margin sources.** Their collateral can be HYPE, BTC, or USDT as
-  well as USDC. Sizing reads only the USDC balance, which understates the
-  equity of a source holding the other assets and makes its copies larger.
-  The exposure caps still bound them.
+- **Changed account types.** A source that moves to portfolio margin keeps its
+  place until scoring reads the account type again, up to a day later. Its new
+  entries are refused at once, so the place gives no copies in the meantime.
 - **Leverage.** The copy uses the source's leverage setting. Exposure caps
   bound the size, but a highly leveraged copy can still be liquidated on a move
   the account could have survived at lower leverage.
