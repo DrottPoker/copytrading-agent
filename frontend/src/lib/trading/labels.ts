@@ -121,6 +121,7 @@ export function formatSourceStatusReason(reason: string | null) {
     score_below_copy_minimum: "score is below the minimum for copy sources",
     score_not_positive: "score is not positive",
     score_unavailable: "score unavailable",
+    source_account_mode_unsupported: "the wallet's account type cannot be copied",
     waiting_for_realtime_slot: "waiting for a realtime slot",
     wallet_cooldown: "wallet in cooldown",
     wallet_disabled_or_missing: "wallet disabled or missing",

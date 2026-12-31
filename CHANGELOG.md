@@ -4,6 +4,21 @@ Notable changes, newest first. Dates are UTC. The historical development phases
 at the end describe how the system was built and keep the detailed notes that
 used to live in the README.
 
+## 2026-12-31
+
+### Wallets that cannot be copied take no place in the top ten
+
+- Entries from wallets with portfolio margin, or another account type we do not
+  support, have always been refused, but the selection of copy sources did not look
+  at the type. One such wallet held one of the ten places for 28 of 82 hours in
+  production, and each of its 384 opening fills was skipped. The selection now leaves
+  these wallets out and gives the place to the next one, for paper and live alike.
+- An open copy of a wallet that changes its account type is still followed out. The
+  source shows the reason "the wallet's account type cannot be copied".
+
+The engine version is `2026-12-31`, so paper results before and after the change stay
+apart. Scoring is unchanged. No migration and no configuration change.
+
 ## 2026-12-24
 
 ### A restart no longer repeats the discovery import

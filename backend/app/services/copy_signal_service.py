@@ -22,7 +22,10 @@ from app.integrations.hyperliquid_client import HyperliquidClient
 from app.integrations.hyperliquid_info_budget import RequestPriority
 from app.services.copy_execution_cache import RecentReadCache, SourceAccountStateCache
 from app.services.hyperliquid_account_mode import (
+    COPYABLE_MODES,
+    UNIFIED_MODES,
     normalize_user_abstraction,
+    source_mode_key,
 )
 from app.services.market_fees import MarketFeeTerms, market_fee_terms_from_meta
 from app.services.market_price_cache import MarketPriceCache
@@ -59,7 +62,7 @@ class SourceAccountState:
             return self.skip_reason
         if not self.account_mode:
             return "source_account_mode_unavailable"
-        if source_mode_key(self.account_mode) not in STANDARD_MODES | UNIFIED_MODES:
+        if source_mode_key(self.account_mode) not in COPYABLE_MODES:
             return "source_account_mode_unsupported"
         if (
             self.collateral_token is None
@@ -151,12 +154,6 @@ class SourceCollateral:
 
 
 UnifiedEquityCache = dict[str, "asyncio.Task[SourceCollateral]"]
-STANDARD_MODES = frozenset({"default", "disabled", "standard", "standardaccount", "classic"})
-UNIFIED_MODES = frozenset({"unified", "unifiedaccount"})
-
-
-def source_mode_key(value: str | None) -> str:
-    return value.casefold() if value else ""
 
 
 def source_fill_from_wallet_fill(fill: WalletFill) -> dict[str, Any]:
@@ -467,7 +464,7 @@ async def load_source_account_state(
     mode = source_mode_key(wallet.mode)
     if not mode:
         return replace(state, skip_reason="source_account_mode_unavailable")
-    if mode not in STANDARD_MODES | UNIFIED_MODES:
+    if mode not in COPYABLE_MODES:
         return replace(state, skip_reason="source_account_mode_unsupported")
     if terms.collateral_token is None or not terms.size_decimals:
         return replace(state, skip_reason="source_market_metadata_unavailable")

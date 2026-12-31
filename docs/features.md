@@ -1057,6 +1057,13 @@ What it does:
   scores in the enabled wallet pool, 10 by default.
 - When current drawdown scoring is enabled, allocation only uses wallets whose
   latest score has `current_drawdown_status = "ok"`.
+- With the same check on, a wallet whose account mode cannot be copied, such as
+  portfolio margin, is no copy source either, so it takes no place from a wallet
+  that can. Scoring reads the mode again after
+  `risk.current_drawdown.user_abstraction_refresh_hours`, 24 by default, so a wallet
+  that changes its mode comes back by itself. A mode that has not been read yet does
+  not shut a wallet out: the entry check below decides. A retained source with such a
+  mode shows the reason `source_account_mode_unsupported`, and its exits are followed.
 - Wallets scoring below `trading_copy_min_source_score` are never copy sources.
   A retained source below it shows the reason `score_below_copy_minimum`.
 - A wallet that is an active copy source keeps its place while it ranks within
