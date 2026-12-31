@@ -30,6 +30,7 @@ from app.services.copy_policy import (
     copy_policy_settings,
 )
 from app.services.copy_types import CopySourceAllocation
+from app.services.hyperliquid_account_mode import source_mode_blocks_copying
 from app.services.market_fees import MarketFeeTerms
 from app.services.paper_experiments import account_experiment_rules
 
@@ -67,8 +68,11 @@ def admission_reason(
         return "unscored"
     if score["score"] <= 0:
         return "nonpositive_score"
-    if settings.scoring_current_drawdown_enabled and score["current_drawdown_status"] != "ok":
-        return "drawdown_unavailable"
+    if settings.scoring_current_drawdown_enabled:
+        if score["current_drawdown_status"] != "ok":
+            return "drawdown_unavailable"
+        if source_mode_blocks_copying(wallet.get("user_abstraction")):
+            return "account_mode_unsupported"
     if score["score"] < settings.trading_copy_min_source_score:
         return "below_threshold"
     return "eligible"
@@ -125,6 +129,7 @@ async def append_score_run(
             WatchedWallet.last_seen_fill_at,
             WatchedWallet.fill_revision,
             WatchedWallet.copy_eligibility_started_at,
+            WatchedWallet.user_abstraction,
             WatchedWallet.user_abstraction_checked_at,
             SourceTradeSyncState.synced_at,
             SourceTradeSyncState.fill_revision.label("synced_revision"),
@@ -287,6 +292,7 @@ async def append_selection(
                 WatchedWallet.enabled,
                 WatchedWallet.archived_at,
                 WatchedWallet.polling_tier,
+                WatchedWallet.user_abstraction,
                 WalletScore.score,
                 WalletScore.current_drawdown_status,
             )

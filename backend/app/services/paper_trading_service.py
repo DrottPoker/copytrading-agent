@@ -122,6 +122,7 @@ from app.services.copy_types import (
 )
 from app.services.decision_history import append_selection
 from app.services.execution_trace import PricingClock, paper_decision, paper_trace
+from app.services.hyperliquid_account_mode import COPYABLE_MODES, source_mode_blocks_copying
 from app.services.live_copy_state_service import (
     POSITION_EPSILON as LIVE_POSITION_EPSILON,
 )
@@ -4020,6 +4021,13 @@ async def load_copy_source_allocations(
     candidate_filters = []
     if settings.scoring_current_drawdown_enabled:
         candidate_filters.append(ranked_pool.c.current_drawdown_status == "ok")
+        # The same check keeps the stored account mode fresh, so it is only trusted with it.
+        candidate_filters.append(
+            or_(
+                WatchedWallet.user_abstraction.is_(None),
+                func.lower(WatchedWallet.user_abstraction).in_(COPYABLE_MODES),
+            )
+        )
     if settings.trading_copy_min_source_score > ZERO:
         candidate_filters.append(ranked_pool.c.score >= settings.trading_copy_min_source_score)
     candidate_result = await session.execute(
@@ -4059,6 +4067,7 @@ async def load_copy_source_allocations(
             WalletScore.current_drawdown_status.label("current_drawdown_status"),
             WatchedWallet.enabled.label("wallet_enabled"),
             WatchedWallet.polling_tier.label("polling_tier"),
+            WatchedWallet.user_abstraction.label("account_mode"),
             ranked_pool.c.pool_rank.label("pool_rank"),
             func.max(PaperCopyAllocation.allocation_pct).label("allocation_pct"),
         )
@@ -4076,6 +4085,7 @@ async def load_copy_source_allocations(
             WalletScore.current_drawdown_status,
             WatchedWallet.enabled,
             WatchedWallet.polling_tier,
+            WatchedWallet.user_abstraction,
             ranked_pool.c.pool_rank,
         )
         .order_by(
@@ -4187,8 +4197,11 @@ def paper_retained_status_reason(
         return "score_unavailable"
     if score <= ZERO:
         return "score_not_positive"
-    if settings.scoring_current_drawdown_enabled and row["current_drawdown_status"] != "ok":
-        return "current_drawdown_blocked"
+    if settings.scoring_current_drawdown_enabled:
+        if row["current_drawdown_status"] != "ok":
+            return "current_drawdown_blocked"
+        if source_mode_blocks_copying(row["account_mode"]):
+            return "source_account_mode_unsupported"
     if score < settings.trading_copy_min_source_score:
         return "score_below_copy_minimum"
     if pool_rank is not None and pool_rank > settings.trading_copy_top_wallet_count:

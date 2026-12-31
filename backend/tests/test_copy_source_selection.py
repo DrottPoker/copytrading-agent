@@ -1,10 +1,14 @@
 """Copy sources keep their place near the cut-off instead of flipping every scoring."""
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
 
 from app.core.config import Settings
+from app.services.copy_signal_service import SourceAccountState
+from app.services.decision_history import admission_reason
+from app.services.hyperliquid_account_mode import source_mode_blocks_copying
 from app.services.paper_trading_service import (
     paper_retained_status_reason,
     select_copy_candidates,
@@ -89,6 +93,7 @@ def test_retained_source_below_the_minimum_score_is_explained() -> None:
         "wallet_enabled": True,
         "polling_tier": "pool",
         "current_drawdown_status": "ok",
+        "account_mode": "default",
     }
 
     reason = paper_retained_status_reason(
@@ -98,3 +103,46 @@ def test_retained_source_below_the_minimum_score_is_explained() -> None:
     )
 
     assert reason == "score_below_copy_minimum"
+
+
+@pytest.mark.parametrize(
+    ("mode", "blocks"),
+    [
+        ("default", False),
+        ("disabled", False),
+        ("unifiedAccount", False),
+        ("portfolioMargin", True),
+        ("dexAbstraction", True),
+        ("somethingNew", True),
+    ],
+)
+def test_selection_and_entry_agree_on_the_account_mode(mode: str, blocks: bool) -> None:
+    """A source that is selected can be copied, and one that is left out cannot."""
+
+    state = SourceAccountState(
+        dex="",
+        perp_equity=Decimal("1000"),
+        leverage_by_coin={},
+        positions_by_coin={},
+        account_mode=mode,
+        collateral_token=0,
+        size_decimals={"BTC": 5},
+    )
+
+    assert source_mode_blocks_copying(mode) is blocks
+    assert (state.entry_block("BTC") == "source_account_mode_unsupported") is blocks
+
+
+def test_an_unread_account_mode_does_not_block_the_selection() -> None:
+    assert source_mode_blocks_copying(None) is False
+
+
+@pytest.mark.parametrize(
+    ("check_runs", "expected"), [(True, "account_mode_unsupported"), (False, "eligible")]
+)
+def test_history_names_the_account_mode_as_the_reason(check_runs: bool, expected: str) -> None:
+    wallet = {"enabled": True, "polling_tier": "pool", "user_abstraction": "portfolioMargin"}
+    score = {"score": Decimal("80"), "current_drawdown_status": "ok"}
+    settings = Settings(scoring_current_drawdown_enabled=check_runs)
+
+    assert admission_reason(wallet, score, settings) == expected
