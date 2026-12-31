@@ -1311,6 +1311,14 @@ class Settings(BaseSettings):
         )
 
     @property
+    def scoring_round_interval_seconds(self) -> int:
+        """The pause between two scorings, which follow the pool import while that runs."""
+
+        if self.pool_fill_import_enabled:
+            return self.pool_fill_import_interval_seconds
+        return self.scoring_interval_seconds
+
+    @property
     def system_mode(self) -> str:
         if self.live_trading_enabled:
             return "live_small"

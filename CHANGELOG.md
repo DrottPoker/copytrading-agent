@@ -19,6 +19,15 @@ used to live in the README.
 The engine version is `2026-12-31`, so paper results before and after the change stay
 apart. Scoring is unchanged. No migration and no configuration change.
 
+### Studies judge the age of a score by the real scoring interval
+
+- Decision studies and the research data check called a score stale after 20 minutes,
+  twice `scoring_interval_seconds`. That setting only applies when the pool import is
+  off. Scoring otherwise follows the hourly import, so most scores would have been
+  called stale. The limit is now twice the interval in use, two hours by default.
+
+Copying and scoring are unchanged. No migration and no configuration change.
+
 ## 2026-12-24
 
 ### A restart no longer repeats the discovery import

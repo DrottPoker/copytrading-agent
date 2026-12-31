@@ -183,7 +183,8 @@ python -m app.cli.decision_study replay --file cohort.study.jsonl
   trade and be at most two sampling intervals old. The equity estimate
   starts from the score's recorded current account value. It excludes
   unrelated positions, deposits and withdrawals. Missing capital, stale
-  scores (over two scoring intervals), changed policies, entry gaps,
+  scores (over two intervals between scorings, where scoring follows the
+  pool import while that runs), changed policies, entry gaps,
   unsupported fills or missing marks prevent a return. Historical import
   warnings remain visible. Inspect per-wallet issues and cohort coverage.
   Group means require complete coverage. A partial window is provisional.

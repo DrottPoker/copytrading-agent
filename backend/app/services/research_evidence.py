@@ -152,7 +152,8 @@ async def evidence(session: AsyncSession, settings: Settings) -> dict[str, Any]:
             issues.append("Score membership not verified")
         if (
             not latest.cutoff_at <= latest.completed_at <= now
-            or now - latest.completed_at > timedelta(seconds=2 * settings.scoring_interval_seconds)
+            or now - latest.completed_at
+            > timedelta(seconds=2 * settings.scoring_round_interval_seconds)
         ):
             issues.append("Score generation stale or out of order")
         if (

@@ -2605,8 +2605,10 @@ Phase A behavior:
   samples cannot rank high. The sample-cap max score is configurable.
 - Runs after maintenance worker pool reimport only when that import persisted
   new fills.
-- If pool maintenance is disabled, the standalone scoring loop uses
-  `scoring_interval_seconds`.
+- A scoring therefore starts after `pool_fill_import_interval_seconds`, one hour
+  by default, plus the time the import takes. If pool maintenance is disabled, the
+  standalone scoring loop uses `scoring_interval_seconds` instead. The studies judge
+  the age of a score by whichever of the two is in use.
 - Can be triggered manually with Score wallets on the Wallets page or from the
   background jobs on the Overview and System pages. Wallet detail pages explain
   each component and open a dialog with every scoring input, its weight, and

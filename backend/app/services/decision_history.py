@@ -188,7 +188,7 @@ async def append_score_run(
         "network": settings.hyperliquid_network,
         "engine": COPY_ENGINE_VERSION,
         "version": settings.app_version,
-        "scoreIntervalSeconds": settings.scoring_interval_seconds,
+        "scoreIntervalSeconds": settings.scoring_round_interval_seconds,
         "memberCount": len(records),
         "windowDays": settings.scoring_window_days,
         "slots": settings.trading_copy_top_wallet_count,
